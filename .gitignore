@@ -1,0 +1,36 @@
+# Binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# IDE / OS
+.DS_Store
+.vscode/
+.idea/
+*.iws
+*.iml
+*.ipr
+.history/
+
+# Carbon Panel build artifacts
+/carbon-server/target/
+/carbon-ui/node_modules/
+/carbon-ui/tsconfig.tsbuildinfo
+/build/
+
+# Keep embedded UI bundle tracked
+!carbon-ui/dist/
+!carbon-ui/dist/**
+
+# Local secrets & config (never commit)
+*.token
+config.json
+cloudflare.json
+deploys.json
+crons.json
+.env
+.env.*
