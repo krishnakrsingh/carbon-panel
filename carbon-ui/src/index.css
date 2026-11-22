@@ -1,0 +1,47 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+@layer base {
+  html, body, #root {
+    height: 100%;
+    font-family: var(--font-sans);
+    background-color: #fafafa;
+    color: #171717;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+}
+
+.login-mesh {
+  background:
+    radial-gradient(circle at 20% 28%, #00dfd8 0%, transparent 45%),
+    radial-gradient(circle at 75% 18%, #007cf0 0%, transparent 46%),
+    radial-gradient(circle at 80% 72%, #7928ca 0%, transparent 48%),
+    radial-gradient(circle at 28% 76%, #ff0080 0%, transparent 45%),
+    radial-gradient(circle at 55% 50%, #f9cb28 0%, transparent 40%);
+  filter: blur(56px);
+  opacity: 0.34;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #d4d4d8;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #a1a1aa;
+}
