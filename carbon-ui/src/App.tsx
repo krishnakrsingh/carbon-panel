@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   Archive,
+  Bot,
   Box,
   Clock,
   Cpu,
@@ -28,6 +29,7 @@ import { OverviewPage, type HistoryPoint } from './pages/Overview';
 import { AppStorePage } from './pages/AppStore';
 import { ContainersPage } from './pages/Containers';
 import { DatabasesPage } from './pages/Databases';
+import { AgentsPage } from './pages/Agents';
 import { FirewallPage, PackagesPage, ProcessesPage, ServicesPage, SystemLogsPage } from './pages/SystemPages';
 import {
   ActivityPage,
@@ -81,6 +83,7 @@ const NAV_GROUPS: { label: string; items: { id: PageId; label: string; icon: Rea
     label: 'Admin',
     items: [
       { id: 'hardware', label: 'Hardware & Wi-Fi', icon: Wifi },
+      { id: 'agents', label: 'AI Agents', icon: Bot },
       { id: 'activity', label: 'Activity', icon: Activity },
       { id: 'settings', label: 'Settings', icon: Settings },
     ],
@@ -375,6 +378,7 @@ export function App() {
           {page === 'terminal' && <TerminalPage />}
           {page === 'cron' && <CronPage toast={toast} />}
           {page === 'hardware' && <HardwarePage />}
+          {page === 'agents' && <AgentsPage toast={toast} />}
           {page === 'activity' && <ActivityPage />}
           {page === 'settings' && <SettingsPage toast={toast} />}
         </main>

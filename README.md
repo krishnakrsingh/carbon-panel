@@ -20,7 +20,7 @@ Manage containers, apps, databases, processes, systemd logs, firewall rules, fil
 Carbon Panel pairs a **React 19 + TypeScript + Vite + Tailwind CSS v4 + Lucide + Recharts** web dashboard with a lean, single-binary Linux API server (`carbon-server`) that embeds the entire compiled frontend. It runs cleanly on full cloud VPS instances and low-power ARM64 boards alike with zero external runtime dependencies.
 
 > **Live Verified Footprint** (Arduino UNO Q · Debian 13 Trixie `aarch64` · 3.6 GiB RAM):
-> - **18 pages** across 5 workspace groups
+> - **19 pages** across 5 workspace groups
 > - **18 curated App Store apps** ready for one-click Docker Compose deploy
 > - **~400 MiB total OS + Docker + Cloudflared + Carbon Panel RAM used** (`3.2 GiB` available)
 > - **Content-hashed static bundle** — no stale CDN/browser cache mismatches
@@ -48,6 +48,7 @@ Carbon Panel pairs a **React 19 + TypeScript + Vite + Tailwind CSS v4 + Lucide +
 | **Cron Jobs** | Create, run on demand, inspect output, and delete scheduled shell tasks. |
 | **Hardware & Wi-Fi** | Network interfaces (`ip -br addr`), cached `nmcli` Wi-Fi list with signal levels, USB devices (`lsusb`), and `arduino-cli` detection. |
 | **Activity & Settings** | Audit trail of panel actions, password rotation, Cloudflare API configuration, and global `Ctrl+K` command palette. |
+| **AI Agents (MCP)** | Built-in **Model Context Protocol** server at `/mcp` (Streamable HTTP) so Claude Code, OpenCode, Antigravity and Cursor can deploy and operate the host. **57 tools**, **2 prompts** (`deploy_project`, `diagnose_host`) and a set of read-only **resources** (`carbon://system/…`), grouped by scoped bearer tokens (`read` / `files` / `deploy` / `exec` / `admin`); mutating calls audit-logged; guarded shell exec (timeout + output cap + concurrency limit); paste-ready per-client connection snippets. |
 
 ---
 
@@ -64,6 +65,54 @@ flowchart LR
 ```
 
 For full details see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+---
+
+## AI Agents (MCP)
+
+Carbon Panel ships a **Model Context Protocol** server inside the same binary, so an AI coding agent can inspect and operate the host directly — read telemetry and logs, write files, `docker compose up` a full project, register deploys and open Cloudflare Tunnel routes.
+
+- **Transport** — Streamable HTTP at `POST/GET /mcp` (one server session per client).
+- **Auth** — scoped bearer tokens (`Authorization: Bearer cbn_…`). Tokens are SHA-256 hashed at rest in `/etc/carbon-panel/mcp-tokens.json`, optionally expiring, and revocable at any time.
+- **Scopes** — `read` (telemetry, containers, logs, packages, files-read), `files` (filesystem writes), `deploy` (compose, services, deploy pipelines, cron, backups, tunnels), `exec` (guarded `run_command`), `admin` (power, process signals). `admin` implies every scope; `tools/list` is filtered so a token only ever sees the tools it may call.
+- **Safety** — every tool reuses the same hardened domain handlers the web UI calls (allowlists, path sandboxing, protected-process guards). Mutating calls are written to the panel activity log; `run_command` is bounded by a wall-clock timeout, output cap and a global concurrency semaphore, and killed by process group on timeout.
+- **Prompts & resources** — beyond tools, tokens holding the `read` scope also get two agent-facing **prompts** (`deploy_project`, `diagnose_host`) that compose a tool-aware plan from their arguments, and a set of read-only **resources** (`carbon://system/telemetry`, `carbon://system/activity`, `carbon://system/services`, `carbon://system/ports`, `carbon://mcp/info`, plus the `carbon://journal/{unit}` template) that stream live host state as JSON. Non-`read` tokens receive an empty list and a `-32602` error on direct access.
+
+### 1. Mint a token
+
+From the panel, open **Admin → AI Agents**, or use the CLI:
+
+```bash
+sudo carbon mcp-token create --name opencode --scopes read,files,deploy,exec --days 90
+# prints the cbn_… token exactly once — copy it now
+sudo carbon mcp-token list
+sudo carbon mcp-token revoke --id <token-id>
+```
+
+### 2. Connect a client
+
+Point the client at `https://<your-panel-host>/mcp`. The **AI Agents** page renders ready-to-paste snippets; the essentials are:
+
+| Client | Where | Key fields |
+|---|---|---|
+| **Claude Code** | `.mcp.json` | `{ "mcpServers": { "carbon": { "type": "http", "url": "…/mcp", "headers": { "Authorization": "Bearer cbn_…" } } } }` — or `claude mcp add --transport http carbon …/mcp --header "Authorization: Bearer cbn_…"` |
+| **OpenCode** | `~/.config/opencode/opencode.json` | `{ "mcp": { "servers": { "carbon": { "type": "remote", "url": "…/mcp", "oauth": false, "headers": { "Authorization": "Bearer cbn_…" } } } } }` |
+| **Antigravity** | `~/.gemini/config/mcp_config.json` | `{ "mcpServers": { "carbon": { "serverUrl": "…/mcp", "headers": { "Authorization": "Bearer cbn_…" } } } }` |
+| **Cursor / other HTTP clients** | client config | `{ "mcpServers": { "carbon": { "url": "…/mcp", "headers": { "Authorization": "Bearer cbn_…" } } } }` |
+
+### 3. Configuration
+
+| Env var | Default | Purpose |
+|---|---|---|
+| `CARBON_MCP_WORKSPACE` | first of `/root`, `/home/arduino`, `/srv`, `/opt` | Default `run_command` working directory (agents deploy projects here) |
+| `CARBON_MCP_EXEC_TIMEOUT` | `300` | Default command timeout (seconds) |
+| `CARBON_MCP_EXEC_MAX_TIMEOUT` | `1800` | Hard ceiling a caller may request |
+| `CARBON_MCP_EXEC_MAX_OUTPUT` | `1048576` | Max captured stdout/stderr bytes (1 MiB) |
+| `CARBON_MCP_EXEC_CONCURRENCY` | `4` | Max concurrent `run_command` invocations |
+| `CARBON_MCP_MAX_BODY` | `16777216` | Max MCP request body (16 MiB) |
+| `CARBON_MCP_ALLOWED_HOSTS` | _unset_ | Comma-separated `Host` allowlist for DNS-rebinding protection when the panel is behind a domain (unset ⇒ validation disabled, bearer token is the sole gate) |
+
+See [docs/API.md](docs/API.md#ai-agents-mcp) for the token REST endpoints.
 
 ---
 

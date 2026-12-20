@@ -98,3 +98,65 @@ All `/api/*` endpoints require a valid `carbon_session` cookie except `/healthz`
 | `GET` | `/api/tunnels/routes` | List tunnel ingress routes |
 | `POST` | `/api/tunnels/publish` | Add ingress route + DNS CNAME (+ optional Access app) |
 | `DELETE` | `/api/tunnels/route?hostname=` | Remove tunnel route |
+
+## AI Agents (MCP)
+
+Carbon Panel embeds a **Model Context Protocol** server (official `rmcp` SDK) at the root path `/mcp`, using the **Streamable HTTP** transport. It is authenticated independently of the panel session by a scoped bearer token (`Authorization: Bearer cbn_…`); unauthenticated or expired requests receive `401` with a `WWW-Authenticate: Bearer` header before any session is created. Tools are grouped by scope and `tools/list` is filtered to the calling token's entitlements.
+
+| Method | Path | Description |
+|---|---|---|
+| `POST`/`GET` | `/mcp` | MCP Streamable HTTP endpoint (bearer-token authenticated) |
+
+### Token management (session-authenticated)
+
+These endpoints require the normal `carbon_session` cookie — only a logged-in operator can mint or revoke agent credentials. The plaintext token is returned exactly once, on creation.
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/mcp/info` | Endpoint URL, transport, scopes, workspace, exec limits |
+| `GET` | `/api/mcp/tokens` | List tokens (never returns the secret or its hash) |
+| `POST` | `/api/mcp/tokens` | `{ name, scopes: ["read","deploy",…], expires_days? }` → `201 { token, record }` |
+| `DELETE` | `/api/mcp/tokens/{id}` | Revoke a token by id |
+
+### CLI
+
+```bash
+carbon mcp-token create --name opencode --scopes read,files,deploy,exec --days 90
+carbon mcp-token list
+carbon mcp-token revoke --id <token-id>
+```
+
+### Scopes
+
+| Scope | Grants |
+|---|---|
+| `read` | Telemetry, containers/stacks/images/volumes/networks/stats/logs, processes, journal, ports, firewall, services list, packages, databases, deploy/cron/backup/tunnel listings, activity |
+| `files` | Directory listing, file read/search, and all filesystem mutations (write, mkdir, move, delete, chmod, compress, extract) |
+| `deploy` | Compose deploy, image pull, container create/action, service action, deploy pipelines, cron jobs, backups, apt index refresh, tunnel route publish/remove |
+| `exec` | `run_command` (guarded shell, timeout + output cap + concurrency limit) |
+| `admin` | `signal_process`, `system_power`; implies every other scope |
+
+`whoami` is available to any authenticated token. Every mutating tool call is written to the panel activity log with the token name.
+
+### Prompts & resources
+
+Tokens holding the `read` scope also expose an agent-facing **prompt** surface and a set of read-only **resources**. Both are advertised during the MCP handshake; a token without `read` receives empty lists from `prompts/list` / `resources/list` and an `invalid_request` (`-32602`) error on a direct `prompts/get` or `resources/read`.
+
+**Prompts** (`prompts/list`, `prompts/get`) compose a tool-aware plan from their arguments:
+
+| Prompt | Arguments | Purpose |
+|---|---|---|
+| `deploy_project` | `path`, `runtime?` (`auto`/`docker`/`compose`/`node`/`python`/`systemd`), `port?`, `notes?` | Plan a deployment of a local project or git repository onto this host: inspect manifests → choose runtime → deploy → verify → publish a tunnel route → report. |
+| `diagnose_host` | `target?`, `symptom?` | Evidence-first investigation of a service/container/port/performance problem, returning ranked hypotheses with the evidence gathered. |
+
+**Resources** (`resources/list`, `resources/templates/list`, `resources/read`) expose live host state as JSON:
+
+| Resource URI | Returns |
+|---|---|
+| `carbon://system/telemetry` | Live CPU / RAM / disk / network telemetry |
+| `carbon://system/activity` | Recent panel activity log entries |
+| `carbon://system/services` | systemd service list |
+| `carbon://system/ports` | Listening TCP/UDP ports |
+| `carbon://mcp/info` | Server name/version, scopes, workspace, exec limits |
+| `carbon://journal/{unit}` _(template)_ | Last 200 journal lines for a systemd unit (`resources/templates/list`) |
+

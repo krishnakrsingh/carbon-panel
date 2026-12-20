@@ -5,9 +5,12 @@ use axum::{
     Json,
 };
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path, process::Command};
+use std::{fs, process::Command};
 
-const CF_CONFIG_PATH: &str = "/etc/carbon-panel/cloudflare.json";
+/// Path to the persisted Cloudflare Tunnel config (`<config-dir>/cloudflare.json`).
+fn cf_config_path() -> std::path::PathBuf {
+    crate::paths::config_file("cloudflare.json")
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CloudflareConfig {
@@ -32,24 +35,26 @@ pub struct DeleteRouteQuery {
 }
 
 fn load_cf_config() -> Option<CloudflareConfig> {
-    if !Path::new(CF_CONFIG_PATH).exists() {
+    let path = cf_config_path();
+    if !path.exists() {
         return None;
     }
-    fs::read_to_string(CF_CONFIG_PATH)
+    fs::read_to_string(&path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
 }
 
 fn save_cf_config(cfg: &CloudflareConfig) -> Result<(), String> {
-    if let Some(parent) = Path::new(CF_CONFIG_PATH).parent() {
+    let path = cf_config_path();
+    if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    fs::write(CF_CONFIG_PATH, json).map_err(|e| e.to_string())?;
+    fs::write(&path, json).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(CF_CONFIG_PATH, fs::Permissions::from_mode(0o600));
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
     }
     Ok(())
 }

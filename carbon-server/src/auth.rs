@@ -17,14 +17,17 @@ use sha2::Sha256;
 use std::{
     collections::HashMap,
     fs,
-    path::Path,
     sync::{Arc, Mutex},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
 type HmacSha256 = Hmac<Sha256>;
 
-pub const CONFIG_PATH: &str = "/etc/carbon-panel/config.json";
+/// Path to the persisted panel configuration (`<config-dir>/config.json`).
+pub fn config_path() -> std::path::PathBuf {
+    crate::paths::config_file("config.json")
+}
+
 const COOKIE_NAME: &str = "carbon_session";
 const SESSION_TTL_SECS: u64 = 7 * 24 * 3600;
 
@@ -44,8 +47,9 @@ pub struct AuthState {
 
 impl AuthState {
     pub fn load_or_default() -> Self {
-        let cfg = if Path::new(CONFIG_PATH).exists() {
-            fs::read_to_string(CONFIG_PATH)
+        let path = config_path();
+        let cfg = if path.exists() {
+            fs::read_to_string(&path)
                 .ok()
                 .and_then(|s| serde_json::from_str::<PanelConfig>(&s).ok())
                 .unwrap_or_else(|| default_config("admin", "admin"))
@@ -147,15 +151,16 @@ pub fn default_config(user: &str, password: &str) -> PanelConfig {
 }
 
 pub fn save_config(cfg: &PanelConfig) -> Result<(), String> {
-    if let Some(parent) = Path::new(CONFIG_PATH).parent() {
+    let path = config_path();
+    if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    fs::write(CONFIG_PATH, json).map_err(|e| e.to_string())?;
+    fs::write(&path, json).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(CONFIG_PATH, fs::Permissions::from_mode(0o600));
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
     }
     Ok(())
 }

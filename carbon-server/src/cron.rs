@@ -7,12 +7,14 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    path::Path,
     process::Command,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const CRON_PATH: &str = "/etc/carbon-panel/crons.json";
+/// Path to the persisted cron jobs (`<config-dir>/crons.json`).
+fn cron_path() -> std::path::PathBuf {
+    crate::paths::config_file("crons.json")
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CronJob {
@@ -41,21 +43,23 @@ fn now_secs() -> u64 {
 }
 
 pub fn load_jobs() -> Vec<CronJob> {
-    if !Path::new(CRON_PATH).exists() {
+    let path = cron_path();
+    if !path.exists() {
         return Vec::new();
     }
-    fs::read_to_string(CRON_PATH)
+    fs::read_to_string(&path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
 
 fn save_jobs(jobs: &[CronJob]) -> Result<(), String> {
-    if let Some(parent) = Path::new(CRON_PATH).parent() {
+    let path = cron_path();
+    if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let json = serde_json::to_string_pretty(jobs).map_err(|e| e.to_string())?;
-    fs::write(CRON_PATH, json).map_err(|e| e.to_string())
+    fs::write(&path, json).map_err(|e| e.to_string())
 }
 
 fn exec_job(job: &mut CronJob) {

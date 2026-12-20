@@ -7,8 +7,10 @@ mod deploys;
 mod docker;
 mod files;
 mod journal;
+mod mcp;
 mod network;
 mod packages;
+mod paths;
 mod processes;
 mod services;
 mod telemetry;
@@ -72,7 +74,7 @@ fn run_cli() -> Option<i32> {
             let mut cfg = auth::default_config(&user, &password);
             cfg.bind = bind;
             match auth::save_config(&cfg) {
-                Ok(_) => { println!("Initialized Carbon Panel config for '{user}' at {}", auth::CONFIG_PATH); Some(0) }
+                Ok(_) => { println!("Initialized Carbon Panel config for '{user}' at {}", auth::config_path().display()); Some(0) }
                 Err(e) => { eprintln!("failed to save config: {e}"); Some(1) }
             }
         }
@@ -95,9 +97,112 @@ fn run_cli() -> Option<i32> {
                 Err(e) => { eprintln!("failed to save config: {e}"); Some(1) }
             }
         }
+        "mcp-token" => Some(run_mcp_token_cli(&args)),
         _ => {
-            eprintln!("Usage: carbon [serve | version | init --user U --password P --bind ADDR | reset-password --password P]");
+            eprintln!("Usage: carbon [serve | version | init --user U --password P --bind ADDR | reset-password --password P | mcp-token <create|list|revoke>]");
             Some(1)
+        }
+    }
+}
+
+/// Manage MCP bearer tokens from the CLI, mirroring the Settings UI.
+fn run_mcp_token_cli(args: &[String]) -> i32 {
+    let store = mcp::TokenStore::load();
+    match args.get(2).map(|s| s.as_str()).unwrap_or("") {
+        "create" => {
+            let mut name = String::new();
+            let mut scopes: Vec<String> = Vec::new();
+            let mut days: Option<u64> = None;
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--name" if i + 1 < args.len() => { name = args[i + 1].clone(); i += 2; }
+                    "--scopes" if i + 1 < args.len() => {
+                        scopes = args[i + 1]
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        i += 2;
+                    }
+                    "--days" if i + 1 < args.len() => { days = args[i + 1].parse().ok(); i += 2; }
+                    _ => i += 1,
+                }
+            }
+            if scopes.is_empty() {
+                scopes = vec!["read".to_string()];
+            }
+            let expires = mcp::TokenStore::expiry_from_days(days);
+            match store.create(&name, scopes, expires) {
+                Ok((record, token)) => {
+                    activity::record(
+                        "mcp.token.create",
+                        &format!("CLI created MCP token '{}'", record.name),
+                        "ok",
+                    );
+                    println!("MCP token created for '{}'", record.name);
+                    println!("  id:      {}", record.id);
+                    println!("  scopes:  {}", record.scopes.join(", "));
+                    match record.expires_epoch {
+                        Some(exp) => println!("  expires: {exp} (epoch)"),
+                        None => println!("  expires: never"),
+                    }
+                    println!("\nToken (shown once, store it securely):\n{token}\n");
+                    0
+                }
+                Err(e) => { eprintln!("error: {e}"); 1 }
+            }
+        }
+        "list" => {
+            let tokens = store.list();
+            if tokens.is_empty() {
+                println!("No MCP tokens yet.");
+                println!("Create one with: carbon mcp-token create --name \"agent\" --scopes read,deploy");
+                return 0;
+            }
+            println!("{:<14} {:<20} {:<28} {:<8} {}", "ID", "NAME", "SCOPES", "ACTIVE", "DISPLAY");
+            for t in tokens {
+                println!(
+                    "{:<14} {:<20} {:<28} {:<8} {}",
+                    t.id, t.name, t.scopes.join(","), t.is_active(), t.display
+                );
+            }
+            0
+        }
+        "revoke" => {
+            let mut id = String::new();
+            let mut i = 3;
+            while i < args.len() {
+                if args[i] == "--id" && i + 1 < args.len() {
+                    id = args[i + 1].clone();
+                    i += 2;
+                } else {
+                    if id.is_empty() && !args[i].starts_with("--") {
+                        id = args[i].clone();
+                    }
+                    i += 1;
+                }
+            }
+            if id.is_empty() {
+                eprintln!("error: --id is required");
+                return 1;
+            }
+            match store.revoke(&id) {
+                Ok(true) => {
+                    activity::record("mcp.token.revoke", &format!("CLI revoked MCP token {id}"), "ok");
+                    println!("Revoked MCP token {id}");
+                    0
+                }
+                Ok(false) => { eprintln!("token not found: {id}"); 1 }
+                Err(e) => { eprintln!("error: {e}"); 1 }
+            }
+        }
+        _ => {
+            eprintln!("Usage: carbon mcp-token <create|list|revoke>");
+            eprintln!("  create --name NAME [--scopes read,deploy] [--days N]");
+            eprintln!("  list");
+            eprintln!("  revoke --id ID");
+            1
         }
     }
 }
@@ -114,6 +219,10 @@ async fn main() {
     let addr: SocketAddr = bind.parse().expect("invalid bind address");
 
     cron::spawn_scheduler();
+
+    // Install the MCP control plane: shared scoped-token store, guarded exec
+    // limits and the agent workspace. Must run before any /mcp route is served.
+    mcp::init(std::sync::Arc::new(mcp::McpState::new(mcp::TokenStore::load())));
 
     let protected = Router::new()
         .route("/api/auth/password", post(auth::change_password))
@@ -195,6 +304,8 @@ async fn main() {
         .route("/api/crons/{id}/run", post(cron::run_cron_now))
         // PTY Terminal (xterm.js)
         .route("/api/terminal/ws", get(terminal::terminal_ws))
+        // MCP token management (operator-only; inherits the session guard below)
+        .merge(mcp::rest_router())
         .route_layer(middleware::from_fn_with_state(auth_state.clone(), auth::require_auth));
 
     let app = Router::new()
@@ -204,6 +315,8 @@ async fn main() {
         .route("/api/auth/me", get(auth::me))
         // Public HMAC-verified GitHub webhook endpoint
         .route("/api/hooks/deploy/{id}", post(deploys::webhook_deploy))
+        // MCP Streamable-HTTP endpoint — carries its own bearer-token middleware.
+        .merge(mcp::router(mcp::state()))
         .merge(protected)
         .fallback(ui::static_handler)
         .with_state(auth_state);

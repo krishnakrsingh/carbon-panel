@@ -50,6 +50,7 @@ export type PageId =
   | 'cron'
   | 'hardware'
   | 'activity'
+  | 'agents'
   | 'settings';
 
 let onAuthExpired: (() => void) | null = null;

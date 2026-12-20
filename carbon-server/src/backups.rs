@@ -73,7 +73,7 @@ pub async fn create_backup(Json(body): Json<CreateBackupBody>) -> impl IntoRespo
     let archive_path = format!("{BACKUP_DIR}/{archive_name}");
 
     let source_path = match target.as_str() {
-        "config" => "/etc/carbon-panel".to_string(),
+        "config" => crate::paths::config_dir().to_string_lossy().into_owned(),
         "compose" => "/home/arduino/server-data/compose".to_string(),
         other if other.starts_with('/') && !other.contains("..") => other.to_string(),
         _ => {

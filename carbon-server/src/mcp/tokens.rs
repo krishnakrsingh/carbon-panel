@@ -1,0 +1,283 @@
+//! Scoped bearer API tokens for the MCP control plane.
+//!
+//! Tokens are minted once and shown to the operator a single time. Only a
+//! SHA-256 digest of the secret half is persisted (the token is a 256-bit
+//! random value, so a fast digest is sufficient — there is no low-entropy
+//! password to brute-force). The store lives at a `0600` file and is the
+//! source of truth for which agents may reach `/mcp`.
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    sync::{Arc, Mutex},
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
+
+use crate::auth::{constant_time_eq, random_hex};
+
+/// Path to the persisted MCP bearer tokens (`<config-dir>/mcp-tokens.json`).
+fn tokens_path() -> std::path::PathBuf {
+    crate::paths::config_file("mcp-tokens.json")
+}
+
+/// Prefix on every minted token so they are identifiable in logs and secrets
+/// scanners. Format: `cbn_<id>_<secret>`.
+pub const TOKEN_PREFIX: &str = "cbn_";
+
+/// All scopes a token may carry. `admin` implies every other scope.
+pub const SCOPES: [&str; 5] = ["read", "deploy", "files", "exec", "admin"];
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn sha256_hex(input: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(input.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// A persisted token record. The plaintext secret is never stored.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ApiToken {
+    pub id: String,
+    pub name: String,
+    /// Non-secret display form, e.g. `cbn_1a2b3c4d5e6f_a1b2c3d4`.
+    pub display: String,
+    /// SHA-256 hex digest of the secret half.
+    pub hash: String,
+    pub scopes: Vec<String>,
+    pub created_epoch: u64,
+    #[serde(default)]
+    pub last_used_epoch: u64,
+    #[serde(default)]
+    pub expires_epoch: Option<u64>,
+    #[serde(default)]
+    pub revoked: bool,
+}
+
+impl ApiToken {
+    pub fn is_expired(&self) -> bool {
+        matches!(self.expires_epoch, Some(exp) if exp < now_secs())
+    }
+
+    pub fn is_active(&self) -> bool {
+        !self.revoked && !self.is_expired()
+    }
+}
+
+/// Thread-safe, file-backed token store shared between the HTTP middleware,
+/// the REST handlers and the CLI.
+#[derive(Clone)]
+pub struct TokenStore {
+    inner: Arc<Mutex<Vec<ApiToken>>>,
+    last_flush: Arc<Mutex<Instant>>,
+    /// `(mtime_nanos, len)` of the backing file as last read/written, used to
+    /// notice edits made by the CLI in another process.
+    stamp: Arc<Mutex<Option<(u64, u64)>>>,
+}
+
+/// Cheap identity of the token file used for change detection.
+fn file_stamp() -> Option<(u64, u64)> {
+    let md = fs::metadata(tokens_path()).ok()?;
+    let mtime = md
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    Some((mtime, md.len()))
+}
+
+fn read_tokens() -> Vec<ApiToken> {
+    fs::read_to_string(tokens_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<ApiToken>>(&s).ok())
+        .unwrap_or_default()
+}
+
+impl TokenStore {
+    pub fn load() -> Self {
+        let list = read_tokens();
+        Self {
+            inner: Arc::new(Mutex::new(list)),
+            last_flush: Arc::new(Mutex::new(Instant::now())),
+            stamp: Arc::new(Mutex::new(file_stamp())),
+        }
+    }
+
+    /// Re-read the on-disk store when another process (`carbon mcp-token …`)
+    /// has modified it. Without this, a token minted or revoked via the CLI
+    /// would only take effect after the long-running server restarts.
+    fn refresh(&self) {
+        let current = file_stamp();
+        if *self.stamp.lock().unwrap() == current {
+            return;
+        }
+        *self.inner.lock().unwrap() = read_tokens();
+        *self.stamp.lock().unwrap() = current;
+    }
+
+    fn persist(&self, list: &[ApiToken]) -> Result<(), String> {
+        let path = tokens_path();
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
+        fs::write(&path, json).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        }
+        *self.stamp.lock().unwrap() = file_stamp();
+        Ok(())
+    }
+
+    pub fn list(&self) -> Vec<ApiToken> {
+        self.refresh();
+        self.inner.lock().unwrap().clone()
+    }
+
+    /// Mint a new token. Returns the record plus the plaintext token, which is
+    /// the last time the secret is available in cleartext.
+    pub fn create(
+        &self,
+        name: &str,
+        scopes: Vec<String>,
+        expires_epoch: Option<u64>,
+    ) -> Result<(ApiToken, String), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("token name is required".into());
+        }
+        let mut clean: Vec<String> = Vec::new();
+        for scope in scopes {
+            let scope = scope.trim().to_ascii_lowercase();
+            if !SCOPES.contains(&scope.as_str()) {
+                return Err(format!("unknown scope '{scope}' (valid: {})", SCOPES.join(", ")));
+            }
+            if !clean.contains(&scope) {
+                clean.push(scope);
+            }
+        }
+        if clean.is_empty() {
+            return Err("at least one scope is required".into());
+        }
+
+        let id = random_hex(6);
+        let secret = random_hex(32);
+        let token = format!("{TOKEN_PREFIX}{id}_{secret}");
+        let record = ApiToken {
+            display: format!("{TOKEN_PREFIX}{}_{}", id, &secret[..8]),
+            id,
+            name: name.to_string(),
+            hash: sha256_hex(&secret),
+            scopes: clean,
+            created_epoch: now_secs(),
+            last_used_epoch: 0,
+            expires_epoch,
+            revoked: false,
+        };
+
+        self.refresh();
+        let mut list = self.inner.lock().unwrap();
+        list.push(record.clone());
+        self.persist(&list)?;
+        Ok((record, token))
+    }
+
+    /// Mark a token revoked. Returns `false` when the id is unknown.
+    pub fn revoke(&self, id: &str) -> Result<bool, String> {
+        self.refresh();
+        let mut list = self.inner.lock().unwrap();
+        let mut found = false;
+        if let Some(token) = list.iter_mut().find(|t| t.id == id) {
+            token.revoked = true;
+            found = true;
+        }
+        if found {
+            self.persist(&list)?;
+        }
+        Ok(found)
+    }
+
+    /// Validate a raw bearer token. Returns the matching active record and
+    /// refreshes its `last_used_epoch` (throttled disk flush).
+    pub fn verify(&self, raw: &str) -> Option<ApiToken> {
+        self.refresh();
+        let rest = raw.trim().strip_prefix(TOKEN_PREFIX)?;
+        let (id, secret) = rest.split_once('_')?;
+        if id.is_empty() || secret.is_empty() {
+            return None;
+        }
+        let digest = sha256_hex(secret);
+
+        let mut list = self.inner.lock().unwrap();
+        let idx = list
+            .iter()
+            .position(|t| t.id == id && constant_time_eq(digest.as_bytes(), t.hash.as_bytes()))?;
+        if !list[idx].is_active() {
+            return None;
+        }
+        list[idx].last_used_epoch = now_secs();
+        let record = list[idx].clone();
+        drop(list);
+
+        let mut flush = self.last_flush.lock().unwrap();
+        if flush.elapsed().as_secs() >= 30 {
+            *flush = Instant::now();
+            let snapshot = self.inner.lock().unwrap().clone();
+            let _ = self.persist(&snapshot);
+        }
+        Some(record)
+    }
+
+    /// Compute an expiry timestamp `days` from now, or `None` for no expiry.
+    pub fn expiry_from_days(days: Option<u64>) -> Option<u64> {
+        days.filter(|d| *d > 0).map(|d| now_secs() + d * 86_400)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_accepts_minted_token_and_rejects_tampering() {
+        let store = TokenStore {
+            inner: Arc::new(Mutex::new(Vec::new())),
+            last_flush: Arc::new(Mutex::new(Instant::now())),
+            // Match the on-disk stamp so `refresh()` treats the in-memory list
+            // as authoritative for this hermetic test.
+            stamp: Arc::new(Mutex::new(file_stamp())),
+        };
+        // Point the store at a scratch path is unnecessary: create() persists,
+        // so use a temporary token and clean up proof-of-concept only in-memory.
+        let (record, token) = {
+            let id = random_hex(6);
+            let secret = random_hex(32);
+            let token = format!("{TOKEN_PREFIX}{id}_{secret}");
+            let record = ApiToken {
+                id,
+                name: "test".into(),
+                display: String::new(),
+                hash: sha256_hex(&secret),
+                scopes: vec!["read".into()],
+                created_epoch: now_secs(),
+                last_used_epoch: 0,
+                expires_epoch: None,
+                revoked: false,
+            };
+            store.inner.lock().unwrap().push(record.clone());
+            (record, token)
+        };
+        assert!(store.verify(&token).is_some());
+        assert!(store.verify(&format!("{token}x")).is_none());
+        assert!(store.verify("not-a-token").is_none());
+        assert_eq!(record.scopes, vec!["read".to_string()]);
+    }
+}

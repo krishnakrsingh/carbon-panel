@@ -1,0 +1,242 @@
+//! Model Context Protocol (MCP) control plane.
+//!
+//! Carbon Panel exposes a single Streamable-HTTP MCP endpoint at `/mcp` so that
+//! external agents (Claude Code, OpenCode, Antigravity, Cursor, …) can inspect
+//! and operate the managed server. Access is gated by scoped bearer tokens
+//! ([`tokens`]); every tool call is authorised against the token's scopes and
+//! audited into the panel activity log.
+//!
+//! Layout:
+//! - [`tokens`] — scoped, hashed-at-rest bearer token store.
+//! - [`exec`]   — resource-limited shell runner backing the `run_command` tool.
+//! - [`tools`]  — the MCP tool surface (read/deploy/files/exec/admin).
+//! - [`rest`]   — cookie-authenticated REST endpoints for token management.
+pub mod exec;
+pub mod rest;
+pub mod tokens;
+pub mod tools;
+
+pub use tokens::{ApiToken, TokenStore, SCOPES};
+
+use std::{
+    path::Path,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
+
+use axum::{
+    extract::{Request, State},
+    http::{header, HeaderValue, StatusCode},
+    middleware::Next,
+    response::{IntoResponse, Response},
+    Json,
+};
+use rmcp::transport::streamable_http_server::{
+    session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
+};
+use serde_json::json;
+
+use tools::CarbonMcp;
+
+/// Process-wide MCP state. Carbon Panel is a single-instance daemon, so a
+/// process-global handle keeps the axum router's state type unchanged while the
+/// MCP endpoint, REST handlers and CLI all share one token store.
+static MCP_STATE: OnceLock<Arc<McpState>> = OnceLock::new();
+
+/// Install the global MCP state. Called once during startup (and in tests).
+pub fn init(state: Arc<McpState>) {
+    let _ = MCP_STATE.set(state);
+}
+
+/// Access the global MCP state. Panics only if called before [`init`], which
+/// is a programming error: every route that needs it is mounted after startup
+/// wiring.
+pub fn state() -> Arc<McpState> {
+    MCP_STATE
+        .get()
+        .expect("mcp state not initialised; call mcp::init() during startup")
+        .clone()
+}
+
+/// Shared, cheaply-clonable state for the MCP control plane.
+pub struct McpState {
+    pub tokens: TokenStore,
+    pub exec: exec::ExecLimits,
+    /// Bounds the number of concurrent `run_command` invocations so an agent
+    /// cannot exhaust the (small) board.
+    pub gate: tokio::sync::Semaphore,
+    /// Default working directory for `run_command`, and the workspace root
+    /// agents are expected to deploy projects into.
+    pub workspace: String,
+}
+
+impl McpState {
+    pub fn new(tokens: TokenStore) -> Self {
+        let exec_timeout = env_secs("CARBON_MCP_EXEC_TIMEOUT", 300);
+        let exec_max_timeout = env_secs("CARBON_MCP_EXEC_MAX_TIMEOUT", 1800).max(exec_timeout);
+        let exec_max_output = env_usize("CARBON_MCP_EXEC_MAX_OUTPUT", 1 << 20);
+        let exec_concurrency = env_usize("CARBON_MCP_EXEC_CONCURRENCY", 4);
+        Self {
+            tokens,
+            exec: exec::ExecLimits {
+                timeout: Duration::from_secs(exec_timeout),
+                max_timeout: Duration::from_secs(exec_max_timeout),
+                max_output_bytes: exec_max_output,
+            },
+            gate: tokio::sync::Semaphore::new(exec_concurrency),
+            workspace: std::env::var("CARBON_MCP_WORKSPACE")
+                .ok()
+                .filter(|w| Path::new(w).is_dir())
+                .unwrap_or_else(default_workspace),
+        }
+    }
+}
+
+fn env_usize(key: &str, default: usize) -> usize {
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(default)
+}
+
+fn env_secs(key: &str, default: u64) -> u64 {
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(default)
+}
+
+fn default_workspace() -> String {
+    for candidate in ["/root", "/home/arduino", "/srv", "/opt"] {
+        if Path::new(candidate).is_dir() {
+            return candidate.to_string();
+        }
+    }
+    "/".to_string()
+}
+
+/// Authenticated principal derived from a verified bearer token.
+#[derive(Clone, Debug)]
+pub struct McpAuth {
+    pub token_id: String,
+    pub token_name: String,
+    pub scopes: Vec<String>,
+}
+
+impl McpAuth {
+    /// True when the scope is granted directly, or transitively via `admin`.
+    pub fn has_scope(&self, scope: &str) -> bool {
+        self.scopes.iter().any(|s| s == "admin" || s == scope)
+    }
+}
+
+impl McpAuth {
+    /// Extract the principal attached to an MCP request by [`require_mcp_auth`].
+    pub fn from_context(ctx: &rmcp::service::RequestContext<rmcp::RoleServer>) -> Option<McpAuth> {
+        ctx.extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|parts| parts.extensions.get::<McpAuth>())
+            .cloned()
+    }
+}
+
+/// Bearer-token middleware protecting the `/mcp` endpoint. Runs before the
+/// Streamable-HTTP transport, so unauthenticated requests never reach a session.
+pub async fn require_mcp_auth(
+    State(state): State<Arc<McpState>>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    let raw = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        })
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+
+    let Some(raw) = raw else {
+        return reject(StatusCode::UNAUTHORIZED, "missing bearer token");
+    };
+
+    match state.tokens.verify(raw) {
+        Some(token) => {
+            req.extensions_mut().insert(McpAuth {
+                token_id: token.id,
+                token_name: token.name,
+                scopes: token.scopes,
+            });
+            next.run(req).await
+        }
+        None => reject(StatusCode::UNAUTHORIZED, "invalid, expired or revoked token"),
+    }
+}
+
+fn reject(status: StatusCode, message: &str) -> Response {
+    let mut resp = (status, Json(json!({ "error": message }))).into_response();
+    resp.headers_mut().insert(
+        header::WWW_AUTHENTICATE,
+        HeaderValue::from_static("Bearer realm=\"carbon-mcp\""),
+    );
+    resp
+}
+
+/// Build the Streamable-HTTP MCP service (one server handler per session).
+pub fn service(state: Arc<McpState>) -> StreamableHttpService<CarbonMcp, LocalSessionManager> {
+    let factory_state = state.clone();
+    let factory = move || Ok(CarbonMcp::new(factory_state.clone()));
+
+    let mut config = StreamableHttpServerConfig::default()
+        .with_sse_keep_alive(Some(Duration::from_secs(15)))
+        .with_max_request_body_bytes(env_usize("CARBON_MCP_MAX_BODY", 16 * 1024 * 1024));
+
+    // Host-header validation defends against DNS-rebinding when a browser can
+    // reach the panel. Operators fronting the panel with a domain set
+    // CARBON_MCP_ALLOWED_HOSTS; otherwise (agents connecting directly over the
+    // network) validation is disabled and the bearer token is the sole gate.
+    let hosts: Vec<String> = std::env::var("CARBON_MCP_ALLOWED_HOSTS")
+        .ok()
+        .map(|v| {
+            v.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    config = if hosts.is_empty() {
+        config.disable_allowed_hosts()
+    } else {
+        config.with_allowed_hosts(hosts)
+    };
+
+    StreamableHttpService::new(factory, Arc::new(LocalSessionManager::default()), config)
+}
+
+/// Router fragment mounting `/mcp` behind the bearer-token middleware.
+///
+/// The returned router carries no state of its own (`AuthState` here is only
+/// the host router's missing-state marker), so it is merged into the main app
+/// before `.with_state(...)`.
+pub fn router(state: Arc<McpState>) -> axum::Router<crate::auth::AuthState> {
+    axum::Router::new()
+        .nest_service("/mcp", service(state.clone()))
+        .layer(axum::middleware::from_fn_with_state(
+            state,
+            require_mcp_auth,
+        ))
+}
+
+/// REST routes for managing MCP tokens. Mounted inside the cookie-protected
+/// router so only a logged-in operator can mint or revoke agent credentials.
+pub fn rest_router() -> axum::Router<crate::auth::AuthState> {
+    use axum::routing::{delete, get};
+    axum::Router::new()
+        .route("/api/mcp/info", get(rest::info))
+        .route("/api/mcp/tokens", get(rest::list_tokens).post(rest::create_token))
+        .route("/api/mcp/tokens/{id}", delete(rest::revoke_token))
+}

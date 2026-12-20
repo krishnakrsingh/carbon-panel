@@ -2,12 +2,15 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    path::Path,
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const ACTIVITY_PATH: &str = "/etc/carbon-panel/activity.log";
+/// Path to the bounded JSONL activity log (`<config-dir>/activity.log`).
+fn activity_path() -> std::path::PathBuf {
+    crate::paths::config_file("activity.log")
+}
+
 const MAX_ENTRIES: usize = 200;
 
 static ACTIVITY_LOCK: Mutex<()> = Mutex::new(());
@@ -29,7 +32,8 @@ fn now_secs() -> u64 {
 
 pub fn record(action: &str, detail: &str, status: &str) {
     let Ok(_guard) = ACTIVITY_LOCK.lock() else { return };
-    if let Some(parent) = Path::new(ACTIVITY_PATH).parent() {
+    let path = activity_path();
+    if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
     let mut events = read_all_unlocked();
@@ -50,11 +54,11 @@ pub fn record(action: &str, detail: &str, status: &str) {
             buf.push('\n');
         }
     }
-    let _ = fs::write(ACTIVITY_PATH, buf);
+    let _ = fs::write(&path, buf);
 }
 
 fn read_all_unlocked() -> Vec<ActivityEvent> {
-    let Ok(raw) = fs::read_to_string(ACTIVITY_PATH) else {
+    let Ok(raw) = fs::read_to_string(activity_path()) else {
         return Vec::new();
     };
     raw.lines()

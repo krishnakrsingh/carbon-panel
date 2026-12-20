@@ -17,8 +17,12 @@ use std::{
 
 type HmacSha256 = Hmac<Sha256>;
 
-const DEPLOYS_PATH: &str = "/etc/carbon-panel/deploys.json";
 const DEPLOY_BASE_DIR: &str = "/home/arduino/server-data/compose/deploys";
+
+/// Path to the persisted deploy pipelines (`<config-dir>/deploys.json`).
+fn deploys_path() -> std::path::PathBuf {
+    crate::paths::config_file("deploys.json")
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DeployPipeline {
@@ -61,25 +65,27 @@ pub fn verify_github_signature(secret: &str, payload: &[u8], header_sig: &str) -
 }
 
 fn load_pipelines() -> Vec<DeployPipeline> {
-    if !Path::new(DEPLOYS_PATH).exists() {
+    let path = deploys_path();
+    if !path.exists() {
         return Vec::new();
     }
-    fs::read_to_string(DEPLOYS_PATH)
+    fs::read_to_string(&path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
 
 fn save_pipelines(list: &[DeployPipeline]) -> Result<(), String> {
-    if let Some(parent) = Path::new(DEPLOYS_PATH).parent() {
+    let path = deploys_path();
+    if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-    fs::write(DEPLOYS_PATH, json).map_err(|e| e.to_string())?;
+    fs::write(&path, json).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(DEPLOYS_PATH, fs::Permissions::from_mode(0o600));
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
     }
     Ok(())
 }
