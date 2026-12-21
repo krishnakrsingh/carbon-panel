@@ -48,7 +48,7 @@ Carbon Panel pairs a **React 19 + TypeScript + Vite + Tailwind CSS v4 + Lucide +
 | **Cron Jobs** | Create, run on demand, inspect output, and delete scheduled shell tasks. |
 | **Hardware & Wi-Fi** | Network interfaces (`ip -br addr`), cached `nmcli` Wi-Fi list with signal levels, USB devices (`lsusb`), and `arduino-cli` detection. |
 | **Activity & Settings** | Audit trail of panel actions, password rotation, Cloudflare API configuration, and global `Ctrl+K` command palette. |
-| **AI Agents (MCP)** | Built-in **Model Context Protocol** server at `/mcp` (Streamable HTTP) so Claude Code, OpenCode, Antigravity and Cursor can deploy and operate the host. **57 tools**, **2 prompts** (`deploy_project`, `diagnose_host`) and a set of read-only **resources** (`carbon://system/…`), grouped by scoped bearer tokens (`read` / `files` / `deploy` / `exec` / `admin`); mutating calls audit-logged; guarded shell exec (timeout + output cap + concurrency limit); paste-ready per-client connection snippets. |
+| **AI Agents (MCP)** | Built-in **Model Context Protocol** server at `/mcp` (Streamable HTTP) so Claude Code, OpenCode, Antigravity and Cursor can deploy and operate the host. **66 tools**, **2 prompts** (`deploy_project`, `diagnose_host`) and a set of read-only **resources** (`carbon://system/…`), grouped by scoped bearer tokens (`read` / `files` / `deploy` / `exec` / `admin`); mutating calls audit-logged; guarded shell exec (timeout + output cap + concurrency limit); per-token rate limiting; paste-ready per-client connection snippets. |
 
 ---
 
@@ -75,8 +75,9 @@ Carbon Panel ships a **Model Context Protocol** server inside the same binary, s
 - **Transport** — Streamable HTTP at `POST/GET /mcp` (one server session per client).
 - **Auth** — scoped bearer tokens (`Authorization: Bearer cbn_…`). Tokens are SHA-256 hashed at rest in `/etc/carbon-panel/mcp-tokens.json`, optionally expiring, and revocable at any time.
 - **Scopes** — `read` (telemetry, containers, logs, packages, files-read), `files` (filesystem writes), `deploy` (compose, services, deploy pipelines, cron, backups, tunnels), `exec` (guarded `run_command`), `admin` (power, process signals). `admin` implies every scope; `tools/list` is filtered so a token only ever sees the tools it may call.
-- **Safety** — every tool reuses the same hardened domain handlers the web UI calls (allowlists, path sandboxing, protected-process guards). Mutating calls are written to the panel activity log; `run_command` is bounded by a wall-clock timeout, output cap and a global concurrency semaphore, and killed by process group on timeout.
-- **Prompts & resources** — beyond tools, tokens holding the `read` scope also get two agent-facing **prompts** (`deploy_project`, `diagnose_host`) that compose a tool-aware plan from their arguments, and a set of read-only **resources** (`carbon://system/telemetry`, `carbon://system/activity`, `carbon://system/services`, `carbon://system/ports`, `carbon://mcp/info`, plus the `carbon://journal/{unit}` template) that stream live host state as JSON. Non-`read` tokens receive an empty list and a `-32602` error on direct access.
+- **Safety** — every tool reuses the same hardened domain handlers the web UI calls (allowlists, path sandboxing, protected-process guards). Mutating calls are written to the panel activity log; `run_command` is bounded by a wall-clock timeout, output cap and a global concurrency semaphore, and killed by process group on timeout; the `/mcp` endpoint is rate-limited per token (default 120 req/min).
+- **Situational awareness** — the `host_overview` tool returns a single aggregated snapshot (telemetry + counts of containers, stacks, deploy pipelines, cron jobs, backups, tunnel routes, ports and services), and `host_capabilities` reports installed runtimes and headroom, so an agent learns the VPS in one call instead of ten.
+- **Prompts & resources** — beyond tools, tokens holding the `read` scope also get two agent-facing **prompts** (`deploy_project`, `diagnose_host`) that compose a tool-aware plan from their arguments, and a set of read-only **resources** (`carbon://system/overview`, `carbon://system/capabilities`, `carbon://system/telemetry`, `carbon://system/activity`, `carbon://system/services`, `carbon://system/ports`, `carbon://mcp/info`, plus the `carbon://journal/{unit}` template) that stream live host state as JSON. Non-`read` tokens receive an empty list and a `-32602` error on direct access.
 
 ### 1. Mint a token
 
@@ -111,6 +112,7 @@ Point the client at `https://<your-panel-host>/mcp`. The **AI Agents** page rend
 | `CARBON_MCP_EXEC_CONCURRENCY` | `4` | Max concurrent `run_command` invocations |
 | `CARBON_MCP_MAX_BODY` | `16777216` | Max MCP request body (16 MiB) |
 | `CARBON_MCP_ALLOWED_HOSTS` | _unset_ | Comma-separated `Host` allowlist for DNS-rebinding protection when the panel is behind a domain (unset ⇒ validation disabled, bearer token is the sole gate) |
+| `CARBON_MCP_RATE_LIMIT` | `120` | Max `/mcp` requests per minute per bearer token; set to `0` to disable |
 
 See [docs/API.md](docs/API.md#ai-agents-mcp) for the token REST endpoints.
 

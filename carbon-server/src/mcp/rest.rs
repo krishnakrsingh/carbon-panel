@@ -48,6 +48,7 @@ pub async fn info() -> impl IntoResponse {
         "exec_timeout_secs": st.exec.timeout.as_secs(),
         "exec_max_timeout_secs": st.exec.max_timeout.as_secs(),
         "exec_max_output_bytes": st.exec.max_output_bytes,
+        "rate_limit_per_minute": st.rate_limit.per_minute,
     }))
 }
 

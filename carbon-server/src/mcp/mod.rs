@@ -19,9 +19,10 @@ pub mod tools;
 pub use tokens::{ApiToken, TokenStore, SCOPES};
 
 use std::{
+    collections::{HashMap, VecDeque},
     path::Path,
-    sync::{Arc, OnceLock},
-    time::Duration,
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -68,6 +69,8 @@ pub struct McpState {
     /// Default working directory for `run_command`, and the workspace root
     /// agents are expected to deploy projects into.
     pub workspace: String,
+    /// Per-token request rate limiter for the `/mcp` endpoint.
+    pub rate_limit: RateLimiter,
 }
 
 impl McpState {
@@ -76,6 +79,10 @@ impl McpState {
         let exec_max_timeout = env_secs("CARBON_MCP_EXEC_MAX_TIMEOUT", 1800).max(exec_timeout);
         let exec_max_output = env_usize("CARBON_MCP_EXEC_MAX_OUTPUT", 1 << 20);
         let exec_concurrency = env_usize("CARBON_MCP_EXEC_CONCURRENCY", 4);
+        let rate_per_minute = std::env::var("CARBON_MCP_RATE_LIMIT")
+            .ok()
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(120);
         Self {
             tokens,
             exec: exec::ExecLimits {
@@ -88,7 +95,42 @@ impl McpState {
                 .ok()
                 .filter(|w| Path::new(w).is_dir())
                 .unwrap_or_else(default_workspace),
+            rate_limit: RateLimiter::new(rate_per_minute),
         }
+    }
+}
+
+/// Simple sliding-window rate limiter keyed by an arbitrary string (here, the
+/// bearer token id). A zero `per_minute` disables limiting.
+#[derive(Clone)]
+pub struct RateLimiter {
+    inner: Arc<Mutex<HashMap<String, VecDeque<Instant>>>>,
+    pub per_minute: usize,
+}
+
+impl RateLimiter {
+    pub fn new(per_minute: usize) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(HashMap::new())),
+            per_minute,
+        }
+    }
+
+    /// Returns `true` when the request under `key` is within the budget.
+    pub fn allow(&self, key: &str) -> bool {
+        if self.per_minute == 0 {
+            return true;
+        }
+        let now = Instant::now();
+        let mut map = self.inner.lock().unwrap();
+        let q = map.entry(key.to_string()).or_default();
+        let cutoff = now - Duration::from_secs(60);
+        q.retain(|t| *t > cutoff);
+        if q.len() >= self.per_minute {
+            return false;
+        }
+        q.push_back(now);
+        true
     }
 }
 
@@ -166,6 +208,22 @@ pub async fn require_mcp_auth(
 
     match state.tokens.verify(raw) {
         Some(token) => {
+            // Per-token request budget so a leaked or runaway agent cannot
+            // flood the host. `0` disables the limit.
+            if !state.rate_limit.allow(&token.id) {
+                let mut resp = reject(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    &format!(
+                        "rate limit exceeded: {} requests/minute for this token",
+                        state.rate_limit.per_minute
+                    ),
+                );
+                resp.headers_mut().insert(
+                    header::RETRY_AFTER,
+                    HeaderValue::from_static("60"),
+                );
+                return resp;
+            }
             req.extensions_mut().insert(McpAuth {
                 token_id: token.id,
                 token_name: token.name,

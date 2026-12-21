@@ -116,6 +116,133 @@ fn audit(auth: &McpAuth, tool: &str, detail: &str) {
     crate::activity::record("mcp", &format!("[{}] {detail}", auth.token_name), "ok");
 }
 
+/// Probe an installed binary and return its version string, or `null` when the
+/// binary is absent or fails. Used by `host_capabilities` so an agent never has
+/// to shell out just to learn what the host can run.
+fn probe_version(cmd: &str, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new(cmd)
+        .args(args)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !stdout.is_empty() {
+        return Some(stdout);
+    }
+    // Some tools (e.g. `java -version`) print the version to stderr.
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if !stderr.is_empty() { Some(stderr) } else { None }
+}
+
+/// Build the aggregated host-overview value shared by the `host_overview` tool
+/// and the `carbon://system/overview` resource.
+async fn overview_json() -> serde_json::Value {
+    let (telemetry, containers, stacks, deploys, crons, backups, routes, ports, services) = tokio::join!(
+        json_body(crate::telemetry::get_telemetry()),
+        json_body(crate::docker::list_containers()),
+        json_body(crate::docker::list_stacks()),
+        json_body(crate::deploys::list_deploys()),
+        json_body(crate::cron::list_crons()),
+        json_body(crate::backups::list_backups()),
+        json_body(crate::tunnel::list_routes()),
+        json_body(crate::network::list_ports()),
+        json_body(crate::services::list_services()),
+    );
+
+    fn arr_len(v: &Result<serde_json::Value, String>) -> usize {
+        v.as_ref()
+            .ok()
+            .and_then(|j| j.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0)
+    }
+
+    let running_containers = containers
+        .as_ref()
+        .ok()
+        .and_then(|j| j.as_array())
+        .map(|a| {
+            a.iter()
+                .filter(|c| c.get("state").and_then(|s| s.as_str()) == Some("running"))
+                .count()
+        })
+        .unwrap_or(0);
+
+    let services_active = services
+        .as_ref()
+        .ok()
+        .and_then(|j| j.as_array())
+        .map(|a| {
+            a.iter()
+                .filter(|s| s.get("active").and_then(|v| v.as_bool()).unwrap_or(false))
+                .count()
+        })
+        .unwrap_or(0);
+
+    let tunnel_routes = routes
+        .as_ref()
+        .ok()
+        .and_then(|j| j.get("routes"))
+        .and_then(|r| r.as_array())
+        .map(|a| a.len())
+        .unwrap_or_else(|| arr_len(&routes));
+
+    serde_json::json!({
+        "host": telemetry.unwrap_or(serde_json::Value::Null),
+        "counts": {
+            "containers": arr_len(&containers),
+            "running_containers": running_containers,
+            "stacks": arr_len(&stacks),
+            "deploy_pipelines": arr_len(&deploys),
+            "cron_jobs": arr_len(&crons),
+            "backups": arr_len(&backups),
+            "tunnel_routes": tunnel_routes,
+            "listening_ports": arr_len(&ports),
+            "services_total": arr_len(&services),
+            "services_active": services_active,
+        },
+    })
+}
+
+/// Build the host-capabilities value shared by the `host_capabilities` tool and
+/// the `carbon://system/capabilities` resource.
+async fn capabilities_json() -> serde_json::Value {
+    let probes: [(&str, Vec<&str>); 11] = [
+        ("docker", vec!["--version"]),
+        ("docker_compose", vec!["compose", "version"]),
+        ("python3", vec!["--version"]),
+        ("node", vec!["--version"]),
+        ("go", vec!["version"]),
+        ("rustc", vec!["--version"]),
+        ("java", vec!["-version"]),
+        ("arduino_cli", vec!["version"]),
+        ("systemctl", vec!["--version"]),
+        ("cloudflared", vec!["--version"]),
+        ("apt_get", vec!["--version"]),
+    ];
+    let mut runtimes = serde_json::Map::new();
+    for (name, args) in probes {
+        let binary = name.replace('_', "-");
+        runtimes.insert(name.to_string(), probe_version(&binary, &args).into());
+    }
+
+    let telemetry = json_body(crate::telemetry::get_telemetry())
+        .await
+        .unwrap_or(serde_json::Value::Null);
+    serde_json::json!({
+        "os_name": telemetry.get("os_name"),
+        "kernel": telemetry.get("kernel"),
+        "arch": telemetry.get("arch"),
+        "runtimes": runtimes,
+        "memory_total_kb": telemetry.get("memory").and_then(|m| m.get("total_kb")),
+        "memory_available_kb": telemetry.get("memory").and_then(|m| m.get("available_kb")),
+        "swap_total_kb": telemetry.get("memory").and_then(|m| m.get("swap_total_kb")),
+        "disks": telemetry.get("disks"),
+    })
+}
+
 /// Await a domain handler and flatten its JSON (or any) response into a tool
 /// result. Non-2xx statuses become tool-level errors so the caller still sees
 /// the handler's message.
@@ -152,7 +279,8 @@ fn required_scope(tool: &str) -> Option<&'static str> {
         | "create_deploy_pipeline" | "trigger_deploy" | "delete_deploy_pipeline"
         | "create_cron_job" | "run_cron_job" | "delete_cron_job" | "create_backup"
         | "delete_backup" | "refresh_package_index" | "publish_tunnel_route"
-        | "delete_tunnel_route" => "deploy",
+        | "delete_tunnel_route" | "delete_stack" | "prune_images" | "delete_image"
+        | "delete_volume" | "delete_network" | "save_tunnel_config" | "test_tunnel" => "deploy",
         // Guarded shell.
         "run_command" => "exec",
         // Host-level hazards.
@@ -425,6 +553,17 @@ input!(
 );
 
 input!(
+    /// Cloudflare Tunnel account credentials.
+    TunnelConfigInput {
+        pub account_id: String,
+        pub zone_id: String,
+        pub zone_name: String,
+        pub tunnel_id: String,
+        pub api_token: String,
+    }
+);
+
+input!(
     /// Recursive file-name search (depth <= 4, max 100 hits).
     SearchFilesInput {
         #[serde(default)]
@@ -481,6 +620,20 @@ impl CarbonMcp {
             "exec_max_timeout_secs": self.state.exec.max_timeout.as_secs(),
             "exec_max_output_bytes": self.state.exec.max_output_bytes,
         })))
+    }
+
+    // ----- read: situational awareness -----------------------------------
+
+    #[tool(description = "Aggregated host snapshot: live telemetry plus counts of containers, running containers, compose stacks, deploy pipelines, cron jobs, backups, published tunnel routes, listening ports and managed services. One call gives an agent full situational awareness of the VPS.", annotations(read_only_hint = true))]
+    async fn host_overview(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        guard!(ctx, "read");
+        Ok(CallToolResult::structured(overview_json().await))
+    }
+
+    #[tool(description = "What this host can run: OS/kernel/arch, Docker and Compose versions, installed language runtimes (python, node, go, rust, java), plus systemd, cloudflared, arduino-cli and apt availability, and memory/swap/disk headroom.", annotations(read_only_hint = true))]
+    async fn host_capabilities(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        guard!(ctx, "read");
+        Ok(CallToolResult::structured(capabilities_json().await))
     }
 
     // ----- read: telemetry & system ---------------------------------------
@@ -1056,6 +1209,81 @@ impl CarbonMcp {
         .await)
     }
 
+    #[tool(description = "Remove a docker-compose stack (stops and deletes its containers, network and volumes).", annotations(destructive_hint = true))]
+    async fn delete_stack(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<IdInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "deploy");
+        audit(&auth, "delete_stack", &input.id);
+        Ok(respond(crate::docker::delete_stack(AxumPath(input.id))).await)
+    }
+
+    #[tool(description = "Remove all unused Docker images (prune, including dangling).", annotations(destructive_hint = true))]
+    async fn prune_images(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "deploy");
+        audit(&auth, "prune_images", "");
+        Ok(respond(crate::docker::prune_images()).await)
+    }
+
+    #[tool(description = "Force-remove a Docker image by id.", annotations(destructive_hint = true))]
+    async fn delete_image(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<IdInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "deploy");
+        audit(&auth, "delete_image", &input.id);
+        Ok(respond(crate::docker::delete_image(AxumPath(input.id))).await)
+    }
+
+    #[tool(description = "Remove a Docker volume by name.", annotations(destructive_hint = true))]
+    async fn delete_volume(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<IdInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "deploy");
+        audit(&auth, "delete_volume", &input.id);
+        Ok(respond(crate::docker::delete_volume(AxumPath(input.id))).await)
+    }
+
+    #[tool(description = "Remove a Docker network by id.", annotations(destructive_hint = true))]
+    async fn delete_network(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<IdInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "deploy");
+        audit(&auth, "delete_network", &input.id);
+        Ok(respond(crate::docker::delete_network(AxumPath(input.id))).await)
+    }
+
+    #[tool(description = "Save the Cloudflare Tunnel account/zone/tunnel credentials.", annotations(destructive_hint = true, open_world_hint = true))]
+    async fn save_tunnel_config(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<TunnelConfigInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "deploy");
+        audit(&auth, "save_tunnel_config", &input.zone_name);
+        Ok(respond(crate::tunnel::save_config(AxumJson(crate::tunnel::CloudflareConfig {
+            account_id: input.account_id,
+            zone_id: input.zone_id,
+            zone_name: input.zone_name,
+            tunnel_id: input.tunnel_id,
+            api_token: input.api_token,
+        })))
+        .await)
+    }
+
+    #[tool(description = "Probe the configured Cloudflare Tunnel: name, status and active connection count.", annotations(read_only_hint = true))]
+    async fn test_tunnel(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+        guard!(ctx, "deploy");
+        Ok(respond(crate::tunnel::test_connection()).await)
+    }
+
     // ----- exec ------------------------------------------------------------
 
     #[tool(description = "Run a shell command on the managed host. Bounded by a timeout, output cap and a global concurrency limit; the working directory must be an absolute, traversal-free path.", annotations(destructive_hint = true, open_world_hint = true))]
@@ -1273,12 +1501,20 @@ const RESOURCE_TELEMETRY: &str = "carbon://system/telemetry";
 const RESOURCE_ACTIVITY: &str = "carbon://system/activity";
 const RESOURCE_SERVICES: &str = "carbon://system/services";
 const RESOURCE_PORTS: &str = "carbon://system/ports";
+const RESOURCE_OVERVIEW: &str = "carbon://system/overview";
+const RESOURCE_CAPABILITIES: &str = "carbon://system/capabilities";
 const RESOURCE_MCP_INFO: &str = "carbon://mcp/info";
 const TEMPLATE_JOURNAL: &str = "carbon://journal/{unit}";
 
 /// The concrete, always-available resources.
 fn resource_catalog() -> Vec<Resource> {
     vec![
+        Resource::new(RESOURCE_OVERVIEW, "Host overview")
+            .with_description("Aggregated snapshot: telemetry plus counts of containers, stacks, deploys, cron jobs, backups, tunnel routes, ports and services.")
+            .with_mime_type("application/json"),
+        Resource::new(RESOURCE_CAPABILITIES, "Host capabilities")
+            .with_description("OS/kernel/arch, installed runtimes and tooling, memory/swap/disk headroom.")
+            .with_mime_type("application/json"),
         Resource::new(RESOURCE_TELEMETRY, "Host telemetry")
             .with_description("Live CPU, memory, load, disk, network and temperature snapshot.")
             .with_mime_type("application/json"),
@@ -1454,6 +1690,8 @@ impl ServerHandler for CarbonMcp {
         }
         let uri = request.uri;
         let value = match uri.as_str() {
+            RESOURCE_OVERVIEW => Ok(overview_json().await),
+            RESOURCE_CAPABILITIES => Ok(capabilities_json().await),
             RESOURCE_TELEMETRY => json_body(crate::telemetry::get_telemetry()).await,
             RESOURCE_ACTIVITY => json_body(crate::activity::list_activity()).await,
             RESOURCE_SERVICES => json_body(crate::services::list_services()).await,

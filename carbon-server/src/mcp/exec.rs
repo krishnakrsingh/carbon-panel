@@ -4,7 +4,7 @@
 //! cap, a validated working directory and a process-group kill on timeout so a
 //! runaway child (or its grandchildren) cannot outlive the request.
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::Path,
     process::Stdio,
     time::{Duration, Instant},
@@ -130,34 +130,38 @@ pub async fn run(limits: ExecLimits, req: ExecRequest<'_>) -> Result<ExecOutcome
     })
 }
 
-/// Read a stream to EOF, keeping at most `cap` bytes but always draining so the
-/// child never blocks on a full pipe.
+/// Read a stream to EOF, keeping at most the *last* `cap` bytes but always
+/// draining so the child never blocks on a full pipe. The tail is what matters
+/// for debugging (error messages, final status lines).
 async fn read_capped<R: AsyncReadExt + Unpin>(stream: Option<R>, cap: usize) -> (String, bool) {
     let Some(mut stream) = stream else {
         return (String::new(), false);
     };
-    let mut kept: Vec<u8> = Vec::new();
+    let mut kept: VecDeque<u8> = VecDeque::with_capacity(cap.min(64 * 1024));
     let mut truncated = false;
+    let mut total: usize = 0;
     let mut chunk = [0u8; 8192];
     loop {
         match stream.read(&mut chunk).await {
             Ok(0) => break,
             Ok(n) => {
-                if kept.len() < cap {
-                    let room = cap - kept.len();
-                    let take = n.min(room);
-                    kept.extend_from_slice(&chunk[..take]);
-                    if take < n {
+                total += n;
+                for &b in &chunk[..n] {
+                    if kept.len() >= cap {
+                        kept.pop_front();
                         truncated = true;
                     }
-                } else {
-                    truncated = true;
+                    kept.push_back(b);
                 }
             }
             Err(_) => break,
         }
     }
-    (String::from_utf8_lossy(&kept).into_owned(), truncated)
+    let bytes: Vec<u8> = kept.into_iter().collect();
+    (
+        String::from_utf8_lossy(&bytes).into_owned(),
+        truncated || total > cap,
+    )
 }
 
 async fn join_capped(task: tokio::task::JoinHandle<(String, bool)>) -> (String, bool) {
@@ -179,3 +183,156 @@ fn kill_group(pid: Option<u32>) {
 
 #[cfg(not(unix))]
 fn kill_group(_pid: Option<u32>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn limits() -> ExecLimits {
+        ExecLimits {
+            timeout: Duration::from_secs(5),
+            max_timeout: Duration::from_secs(30),
+            max_output_bytes: 4096,
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_empty_command() {
+        let res = run(
+            limits(),
+            ExecRequest {
+                command: "   ",
+                cwd: "/",
+                timeout: None,
+                env: None,
+            },
+        )
+        .await;
+        assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_command() {
+        let big = "x".repeat(MAX_COMMAND_LEN + 1);
+        let res = run(
+            limits(),
+            ExecRequest {
+                command: &big,
+                cwd: "/",
+                timeout: None,
+                env: None,
+            },
+        )
+        .await;
+        assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn rejects_relative_cwd() {
+        let res = run(
+            limits(),
+            ExecRequest {
+                command: "echo hi",
+                cwd: "relative/path",
+                timeout: None,
+                env: None,
+            },
+        )
+        .await;
+        assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn rejects_traversal_cwd() {
+        let res = run(
+            limits(),
+            ExecRequest {
+                command: "echo hi",
+                cwd: "/etc/../etc",
+                timeout: None,
+                env: None,
+            },
+        )
+        .await;
+        assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn rejects_nonexistent_cwd() {
+        let res = run(
+            limits(),
+            ExecRequest {
+                command: "echo hi",
+                cwd: "/this/path/should/not/exist/12345",
+                timeout: None,
+                env: None,
+            },
+        )
+        .await;
+        assert!(res.is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runs_command_and_captures_output() {
+        let out = run(
+            limits(),
+            ExecRequest {
+                command: "echo hello-carbon",
+                cwd: "/",
+                timeout: None,
+                env: None,
+            },
+        )
+        .await
+        .expect("run should succeed");
+        assert_eq!(out.exit_code, Some(0));
+        assert!(out.stdout.contains("hello-carbon"));
+        assert!(!out.timed_out);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn kills_command_on_timeout() {
+        let out = run(
+            limits(),
+            ExecRequest {
+                command: "sleep 30",
+                cwd: "/",
+                timeout: Some(Duration::from_millis(300)),
+                env: None,
+            },
+        )
+        .await
+        .expect("run should return outcome even on timeout");
+        assert!(out.timed_out);
+        assert_eq!(out.exit_code, None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn keeps_tail_of_long_output() {
+        let cap = 64usize;
+        let lim = ExecLimits {
+            timeout: Duration::from_secs(10),
+            max_timeout: Duration::from_secs(30),
+            max_output_bytes: cap,
+        };
+        let out = run(
+            lim,
+            ExecRequest {
+                command: "seq 1 500",
+                cwd: "/",
+                timeout: None,
+                env: None,
+            },
+        )
+        .await
+        .expect("run should succeed");
+        assert!(out.truncated);
+        // The tail must contain the last numbers, not the first.
+        assert!(out.stdout.contains("500"));
+        assert!(!out.stdout.contains("1\n2\n"));
+        assert!(out.stdout.len() <= cap);
+    }
+}

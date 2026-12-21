@@ -246,8 +246,13 @@ impl TokenStore {
 mod tests {
     use super::*;
 
+    // Serialises tests that hit the on-disk token store so parallel test
+    // threads don't race on the same backing file.
+    static FS_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn verify_accepts_minted_token_and_rejects_tampering() {
+        let _guard = FS_LOCK.lock().unwrap();
         let store = TokenStore {
             inner: Arc::new(Mutex::new(Vec::new())),
             last_flush: Arc::new(Mutex::new(Instant::now())),
@@ -279,5 +284,122 @@ mod tests {
         assert!(store.verify(&format!("{token}x")).is_none());
         assert!(store.verify("not-a-token").is_none());
         assert_eq!(record.scopes, vec!["read".to_string()]);
+    }
+
+    fn in_memory_store() -> TokenStore {
+        TokenStore {
+            inner: Arc::new(Mutex::new(Vec::new())),
+            last_flush: Arc::new(Mutex::new(Instant::now())),
+            stamp: Arc::new(Mutex::new(file_stamp())),
+        }
+    }
+
+    fn mint_into(store: &TokenStore, name: &str, scopes: &[&str]) -> (ApiToken, String) {
+        let id = random_hex(6);
+        let secret = random_hex(32);
+        let token = format!("{TOKEN_PREFIX}{id}_{secret}");
+        let record = ApiToken {
+            id,
+            name: name.into(),
+            display: String::new(),
+            hash: sha256_hex(&secret),
+            scopes: scopes.iter().map(|s| s.to_string()).collect(),
+            created_epoch: now_secs(),
+            last_used_epoch: 0,
+            expires_epoch: None,
+            revoked: false,
+        };
+        store.inner.lock().unwrap().push(record.clone());
+        (record, token)
+    }
+
+    #[test]
+    fn revoked_token_is_rejected() {
+        let _guard = FS_LOCK.lock().unwrap();
+        let store = in_memory_store();
+        let (mut record, token) = mint_into(&store, "revoked", &["read"]);
+        record.revoked = true;
+        store.inner.lock().unwrap()[0] = record;
+        assert!(store.verify(&token).is_none());
+    }
+
+    #[test]
+    fn expired_token_is_rejected() {
+        let _guard = FS_LOCK.lock().unwrap();
+        let store = in_memory_store();
+        let (mut record, token) = mint_into(&store, "expired", &["read"]);
+        record.expires_epoch = Some(now_secs() - 10);
+        store.inner.lock().unwrap()[0] = record;
+        assert!(store.verify(&token).is_none());
+    }
+
+    #[test]
+    fn unexpired_token_is_accepted() {
+        let _guard = FS_LOCK.lock().unwrap();
+        let store = in_memory_store();
+        let (mut record, token) = mint_into(&store, "future", &["read"]);
+        record.expires_epoch = Some(now_secs() + 3600);
+        store.inner.lock().unwrap()[0] = record;
+        assert!(store.verify(&token).is_some());
+    }
+
+    #[test]
+    fn create_rejects_empty_name() {
+        let _guard = FS_LOCK.lock().unwrap();
+        let store = in_memory_store();
+        assert!(store.create("   ", vec!["read".into()], None).is_err());
+    }
+
+    #[test]
+    fn create_rejects_unknown_scope() {
+        let _guard = FS_LOCK.lock().unwrap();
+        let store = in_memory_store();
+        assert!(store
+            .create("x", vec!["read".into(), "sudo".into()], None)
+            .is_err());
+    }
+
+    #[test]
+    fn create_rejects_empty_scopes() {
+        let _guard = FS_LOCK.lock().unwrap();
+        let store = in_memory_store();
+        assert!(store.create("x", vec![], None).is_err());
+    }
+
+    #[test]
+    fn create_deduplicates_scopes() {
+        let _guard = FS_LOCK.lock().unwrap();
+        let store = in_memory_store();
+        let (record, _) = store
+            .create("x", vec!["read".into(), "read".into(), "deploy".into()], None)
+            .expect("create should succeed");
+        assert_eq!(record.scopes, vec!["read".to_string(), "deploy".to_string()]);
+        let _ = fs::remove_file(tokens_path());
+    }
+
+    #[test]
+    fn expiry_from_days_is_correct() {
+        assert!(TokenStore::expiry_from_days(None).is_none());
+        assert!(TokenStore::expiry_from_days(Some(0)).is_none());
+        let exp = TokenStore::expiry_from_days(Some(1)).expect("should be set");
+        assert!(exp > now_secs() + 80_000 && exp < now_secs() + 90_000);
+    }
+
+    #[test]
+    fn is_active_reflects_revocation_and_expiry() {
+        let active = ApiToken {
+            id: "a".into(), name: "a".into(), display: String::new(),
+            hash: String::new(), scopes: vec![], created_epoch: 0,
+            last_used_epoch: 0, expires_epoch: None, revoked: false,
+        };
+        assert!(active.is_active());
+
+        let mut revoked = active.clone();
+        revoked.revoked = true;
+        assert!(!revoked.is_active());
+
+        let mut expired = active.clone();
+        expired.expires_epoch = Some(now_secs() - 1);
+        assert!(!expired.is_active());
     }
 }
