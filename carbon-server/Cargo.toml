@@ -3,7 +3,7 @@ name = "carbon"
 version = "2.0.0"
 edition = "2021"
 description = "Carbon Panel — fast single-binary server control plane"
-license = "GPL-3.0-only"
+license = "MIT"
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }

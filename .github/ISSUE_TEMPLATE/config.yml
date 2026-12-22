@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://github.com/krishnakrsingh/carbon-panel/tree/main/docs
+    about: Architecture, API reference, deployment and development guides.
+  - name: Security issue
+    url: https://github.com/krishnakrsingh/carbon-panel/security/policy
+    about: Please report vulnerabilities privately, not in a public issue.

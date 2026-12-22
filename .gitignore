@@ -26,6 +26,9 @@
 !carbon-ui/dist/
 !carbon-ui/dist/**
 
+# Local runtime state & scratch space
+.tmp/
+
 # Local secrets & config (never commit)
 *.token
 config.json
