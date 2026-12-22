@@ -40,6 +40,26 @@ fn sha256_hex(input: &str) -> String {
     hex::encode(hasher.finalize())
 }
 
+/// Validate requested scopes, lowercasing and de-duplicating them while
+/// preserving order. Shared by [`TokenStore::create`] and its unit tests so the
+/// rules can be exercised without touching the on-disk store.
+fn clean_scopes(scopes: Vec<String>) -> Result<Vec<String>, String> {
+    let mut clean: Vec<String> = Vec::new();
+    for scope in scopes {
+        let scope = scope.trim().to_ascii_lowercase();
+        if !SCOPES.contains(&scope.as_str()) {
+            return Err(format!("unknown scope '{scope}' (valid: {})", SCOPES.join(", ")));
+        }
+        if !clean.contains(&scope) {
+            clean.push(scope);
+        }
+    }
+    if clean.is_empty() {
+        return Err("at least one scope is required".into());
+    }
+    Ok(clean)
+}
+
 /// A persisted token record. The plaintext secret is never stored.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ApiToken {
@@ -154,19 +174,7 @@ impl TokenStore {
         if name.is_empty() {
             return Err("token name is required".into());
         }
-        let mut clean: Vec<String> = Vec::new();
-        for scope in scopes {
-            let scope = scope.trim().to_ascii_lowercase();
-            if !SCOPES.contains(&scope.as_str()) {
-                return Err(format!("unknown scope '{scope}' (valid: {})", SCOPES.join(", ")));
-            }
-            if !clean.contains(&scope) {
-                clean.push(scope);
-            }
-        }
-        if clean.is_empty() {
-            return Err("at least one scope is required".into());
-        }
+        let clean = clean_scopes(scopes)?;
 
         let id = random_hex(6);
         let secret = random_hex(32);
@@ -367,14 +375,11 @@ mod tests {
     }
 
     #[test]
-    fn create_deduplicates_scopes() {
-        let _guard = FS_LOCK.lock().unwrap();
-        let store = in_memory_store();
-        let (record, _) = store
-            .create("x", vec!["read".into(), "read".into(), "deploy".into()], None)
-            .expect("create should succeed");
-        assert_eq!(record.scopes, vec!["read".to_string(), "deploy".to_string()]);
-        let _ = fs::remove_file(tokens_path());
+    fn scopes_are_validated_and_deduplicated() {
+        let clean = clean_scopes(vec!["read".into(), " READ ".into(), "deploy".into()])
+            .expect("valid scopes");
+        assert_eq!(clean, vec!["read".to_string(), "deploy".to_string()]);
+        assert!(clean_scopes(vec!["sudo".into()]).is_err());
     }
 
     #[test]
