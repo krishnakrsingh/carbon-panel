@@ -303,6 +303,21 @@ export function PackagesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
   const [total, setTotal] = useState(0);
   const [q, setQ] = useState('');
   const [refreshing, setRefreshing] = useState(false);
+  const [pkgName, setPkgName] = useState('');
+  const [pkgBusy, setPkgBusy] = useState(false);
+
+  const pkgAction = async (verb: 'install' | 'remove') => {
+    const name = pkgName.trim();
+    if (!name) return;
+    if (verb === 'remove' && !confirm(`Remove package ${name} from this server?`)) return;
+    setPkgBusy(true);
+    try {
+      await api(`/api/packages/${verb}`, { method: 'POST', body: { name } as any });
+      toast(`Package ${verb === 'install' ? 'installed' : 'removed'}: ${name}`);
+      loadInstalled(); loadUpdates();
+    } catch (e: any) { toast(e.message, 'err'); }
+    finally { setPkgBusy(false); }
+  };
 
   const loadUpdates = () => api('/api/packages/updates').then((d) => setUpdates(d.updates || [])).catch(() => {});
   const loadInstalled = () => api(`/api/packages/installed?q=${encodeURIComponent(q)}&limit=100`).then((d) => { setPkgs(d.packages || []); setTotal(d.total || 0); }).catch(() => {});
@@ -344,6 +359,15 @@ export function PackagesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
               {updates.join('\n')}
             </pre>
           )}
+        </Panel>
+
+        <Panel title="Install / Remove Package">
+          <div className="flex flex-wrap items-center gap-2">
+            <input value={pkgName} onChange={(e) => setPkgName(e.target.value)} placeholder="Package name e.g. htop" className="h-8 w-64 rounded-[6px] border border-[#ebebeb] px-2.5 font-mono text-[12.5px]" />
+            <Button size="sm" variant="primary" disabled={pkgBusy || !pkgName.trim()} onClick={() => pkgAction('install')}>{pkgBusy ? 'Working…' : 'Install'}</Button>
+            <Button size="sm" variant="danger" disabled={pkgBusy || !pkgName.trim()} onClick={() => pkgAction('remove')}>Remove</Button>
+            <span className="text-[11.5px] text-[#8f8f8f]">Runs apt-get on this host (panel runs as root via its systemd unit).</span>
+          </div>
         </Panel>
 
         <Panel

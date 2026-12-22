@@ -34,7 +34,7 @@ pub struct DeleteRouteQuery {
     pub hostname: String,
 }
 
-fn load_cf_config() -> Option<CloudflareConfig> {
+pub(crate) fn load_cf_config() -> Option<CloudflareConfig> {
     let path = cf_config_path();
     if !path.exists() {
         return None;
@@ -59,7 +59,7 @@ fn save_cf_config(cfg: &CloudflareConfig) -> Result<(), String> {
     Ok(())
 }
 
-fn cf_request(
+pub(crate) fn cf_request(
     cfg: &CloudflareConfig,
     method: &str,
     path: &str,

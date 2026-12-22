@@ -11,6 +11,7 @@ import {
   GitBranch,
   Globe,
   LayoutDashboard,
+  LayoutTemplate,
   Menu,
   Package,
   ScrollText,
@@ -26,6 +27,7 @@ import {
 import { api, setAuthExpiredHandler, type PageId, type TelemetrySnapshot, type ToastItem } from './lib/api';
 import { StatusDot, ToastStack } from './components/UI';
 import { OverviewPage, type HistoryPoint } from './pages/Overview';
+import { SitesPage } from './pages/Sites';
 import { AppStorePage } from './pages/AppStore';
 import { ContainersPage } from './pages/Containers';
 import { DatabasesPage } from './pages/Databases';
@@ -48,6 +50,7 @@ const NAV_GROUPS: { label: string; items: { id: PageId; label: string; icon: Rea
     label: 'Core',
     items: [
       { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+      { id: 'sites', label: 'Websites', icon: LayoutTemplate },
       { id: 'apps', label: 'App Store', icon: Store },
       { id: 'containers', label: 'Containers', icon: Box },
       { id: 'databases', label: 'Databases', icon: Database },
@@ -97,6 +100,8 @@ export function App() {
   const [user, setUser] = useState<string | null>(null);
   const [loginUser, setLoginUser] = useState('');
   const [loginPass, setLoginPass] = useState('');
+  const [loginTotp, setLoginTotp] = useState('');
+  const [needTotp, setNeedTotp] = useState(false);
   const [loginErr, setLoginErr] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
 
@@ -180,11 +185,16 @@ export function App() {
     try {
       const res = await api<{ username?: string }>('/api/auth/login', {
         method: 'POST',
-        body: { username: loginUser.trim(), password: loginPass } as any,
+        body: { username: loginUser.trim(), password: loginPass, ...(needTotp ? { totp_code: loginTotp.trim() } : {}) } as any,
       });
       setUser(res.username || loginUser.trim());
     } catch (err: any) {
-      setLoginErr(err.message || 'Invalid credentials');
+      if (err.data?.totp_required) {
+        setNeedTotp(true);
+        setLoginErr('Two-factor enabled: enter the 6-digit authenticator code (or a recovery code).');
+      } else {
+        setLoginErr(err.message || 'Invalid credentials');
+      }
     } finally {
       setLoginBusy(false);
     }
@@ -251,6 +261,19 @@ export function App() {
                   className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13.5px] outline-none focus:border-[#171717]"
                 />
               </label>
+              {needTotp && (
+                <label className="mb-5 block">
+                  <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Authenticator code</span>
+                  <input
+                    value={loginTotp}
+                    onChange={(e) => setLoginTotp(e.target.value)}
+                    autoComplete="one-time-code"
+                    inputMode="text"
+                    placeholder="123456 or recovery code"
+                    className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13.5px] outline-none focus:border-[#171717]"
+                  />
+                </label>
+              )}
               <button
                 type="submit"
                 disabled={loginBusy}
@@ -381,6 +404,7 @@ export function App() {
           {page === 'agents' && <AgentsPage toast={toast} />}
           {page === 'activity' && <ActivityPage />}
           {page === 'settings' && <SettingsPage toast={toast} />}
+          {page === 'sites' && <SitesPage toast={toast} />}
         </main>
       </div>
 

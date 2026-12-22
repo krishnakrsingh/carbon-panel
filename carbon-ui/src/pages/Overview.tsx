@@ -30,6 +30,28 @@ export function OverviewPage({
   onJump: (p: PageId) => void;
 }) {
   const [win, setWin] = useState<30 | 150>(30);
+  const [rangeH, setRangeH] = useState(0); // 0 = live SSE window; >0 = persisted history hours
+  const [histPoints, setHistPoints] = useState<HistoryPoint[]>([]);
+
+  useEffect(() => {
+    if (!rangeH) return;
+    api<any>(`/api/telemetry/history?hours=${rangeH}&max_points=300`)
+      .then((d) => {
+        const pts: any[] = d.points || [];
+        setHistPoints(pts.map((p, i) => {
+          const prev = pts[i - 1];
+          const dt = prev ? Math.max(p.ts - prev.ts, 1) : 0;
+          return {
+            time: new Date(p.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            cpu: p.cpu,
+            mem: p.mem_total_kb ? (p.mem_used_kb / p.mem_total_kb) * 100 : 0,
+            rx: prev ? Math.max(0, (p.rx - prev.rx) / dt) : 0,
+            tx: prev ? Math.max(0, (p.tx - prev.tx) / dt) : 0,
+          };
+        }));
+      })
+      .catch(() => setHistPoints([]));
+  }, [rangeH]);
   const [containers, setContainers] = useState<any[]>([]);
   const [services, setServices] = useState<any[]>([]);
   const [procs, setProcs] = useState<any[]>([]);
@@ -47,7 +69,7 @@ export function OverviewPage({
     return () => clearInterval(id);
   }, []);
 
-  const chartData = history.slice(-win);
+  const chartData = rangeH ? histPoints : history.slice(-win);
   const runningCt = containers.filter((c) => c.State === 'running').length;
   const activeSvc = services.filter((s) => s.active === 'active').length;
   const svcMap = Object.fromEntries(services.map((s) => [s.name, s.active]));
@@ -55,7 +77,7 @@ export function OverviewPage({
   const memUsed = telemetry ? telemetry.memory.used_kb * 1024 : 0;
   const memTotal = telemetry ? telemetry.memory.total_kb * 1024 : 0;
   const memPct = memTotal ? (memUsed / memTotal) * 100 : 0;
-  const latestNet = history[history.length - 1] || { rx: 0, tx: 0 };
+  const latestNet = chartData[chartData.length - 1] || history[history.length - 1] || { rx: 0, tx: 0 };
 
   return (
     <div>
@@ -84,12 +106,23 @@ export function OverviewPage({
             {([30, 150] as const).map((w) => (
               <button
                 key={w}
-                onClick={() => setWin(w)}
+                onClick={() => { setWin(w); setRangeH(0); }}
                 className={`rounded-[4px] px-2.5 py-1 font-mono text-[11.5px] font-medium transition-colors ${
-                  win === w ? 'bg-[#171717] text-white' : 'text-[#8f8f8f] hover:text-[#171717]'
+                  rangeH === 0 && win === w ? 'bg-[#171717] text-white' : 'text-[#8f8f8f] hover:text-[#171717]'
                 }`}
               >
                 {w === 30 ? '1m' : '5m'}
+              </button>
+            ))}
+            {([1, 24, 168] as const).map((h) => (
+              <button
+                key={h}
+                onClick={() => setRangeH(h)}
+                className={`rounded-[4px] px-2.5 py-1 font-mono text-[11.5px] font-medium transition-colors ${
+                  rangeH === h ? 'bg-[#171717] text-white' : 'text-[#8f8f8f] hover:text-[#171717]'
+                }`}
+              >
+                {h === 1 ? '1h' : h === 24 ? '24h' : '7d'}
               </button>
             ))}
           </div>

@@ -7,10 +7,20 @@ All `/api/*` endpoints require a valid `carbon_session` cookie except `/healthz`
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/healthz` | Returns service name, version, arch, status, PID |
-| `POST` | `/api/auth/login` | `{ username, password }` — sets `carbon_session` cookie |
+| `POST` | `/api/auth/login` | `{ username, password, totp_code? }` — sets `carbon_session` cookie. When 2FA is enabled the first attempt (no code) returns `401 {"totp_required": true}`; resubmit with the 6-digit TOTP code or a single-use recovery code |
+| `GET` | `/api/auth/totp` | `{ enabled, pending, recovery_codes_remaining }` (session required) |
+| `POST` | `/api/auth/totp/setup` | Start enrolment: stores a pending secret, returns `{ secret, otpauth_uri }` (session required; deliberately not exposed via MCP) |
+| `POST` | `/api/auth/totp/enable` | `{ code }` — confirm enrolment; returns one-time `recovery_codes[]` and rotates all sessions |
+| `POST` | `/api/auth/totp/disable` | `{ password, code }` — verify password + second factor, then clears 2FA and rotates sessions |
 | `POST` | `/api/auth/logout` | Clears session cookie |
 | `GET` | `/api/auth/me` | Returns `{ authenticated, username }` |
 | `POST` | `/api/auth/password` | `{ current_password, new_password }` |
+
+## System Doctor
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/system/doctor` | Read-only diagnostics: `{ generated_at, checks: [{ id, label, status: "ok"\|"warn"\|"err"\|"info", detail, hint? }], summary: { ok, warn, err, info } }` — memory, disk, load, uptime, thermals, Docker socket, failed systemd units, firewall readability, backup recency, panel bind exposure, config permissions |
 
 ## Telemetry & Activity
 
@@ -18,6 +28,7 @@ All `/api/*` endpoints require a valid `carbon_session` cookie except `/healthz`
 |---|---|---|
 | `GET` | `/api/telemetry` | Single system telemetry snapshot |
 | `GET` | `/api/telemetry/stream` | 2s Server-Sent Events (SSE) stream |
+| `GET` | `/api/telemetry/history?hours=1..168&max_points=400` | Persisted metric points from the 15s sampler (`metrics.jsonl`, 7-day retention), downsampled |
 | `GET` | `/api/activity` | Latest 100 recorded audit events (newest first) |
 
 ## Docker, Stacks, App Store & Databases
@@ -45,6 +56,24 @@ All `/api/*` endpoints require a valid `carbon_session` cookie except `/healthz`
 | `DELETE` | `/api/docker/networks/{id}` | Delete network |
 | `GET` | `/api/databases` | Auto-detected running DB containers + URI templates |
 
+## Websites & Certificates
+
+Nginx vhosts are written to `CARBON_NGINX_DIR` (default `/etc/nginx/conf.d`), tested with `nginx -t` and reloaded; with Nginx absent the config is still written and the response's `note` says so.
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/sites` | `{ sites, nginx_installed, nginx_dir }` |
+| `POST` | `/api/sites` | `{ name?, domains[], docroot?, proxy_to?, ssl_cert?, ssl_key? }` — validated; creates the docroot + index if missing |
+| `GET` | `/api/sites/{id}/config` | Rendered vhost preview `{ file, dir, config }` |
+| `POST` | `/api/sites/{id}/{action}` | `enable`, `disable` (removes vhost) or `delete` (docroot kept) |
+| `GET` | `/api/certs` | Stored TLS certs `{ id, name, expiry_epoch, fingerprint_sha256, cert_path, key_path }` |
+| `POST` | `/api/certs` | `{ name, cert_pem, key_pem }` — validates PEM blocks, parses expiry; stored `0600` under `<config-dir>/certs/` |
+| `DELETE` | `/api/certs/{id}` | Delete a stored cert + key |
+| `GET` | `/api/certs/acme/account` | ACME config status `{ configured, email, directory, account_url, has_key }` |
+| `POST` | `/api/certs/acme/account` | `{ email, staging? }` — saves ACME contact email + directory (staging or production LE); creates the account key on first use |
+| `POST` | `/api/certs/acme/issue` | `{ domains[], challenge?: "http-01"\|"dns-01", site_id?, staging? }` — runs the ACME v2 flow (OpenSSL keys/CSR + curl JWS), stores the issued cert + key in the cert store, applies it to the matching/specified site and reloads Nginx. HTTP-01 writes the token under the docroot's `.well-known/acme-challenge/` (proxy vhosts get an explicit ACME location); DNS-01 creates/cleans a `_acme-challenge` TXT record via the Cloudflare config |
+| `POST` | `/api/certs/acme/renew` | `{ id?, force? }` — renew one ACME cert by id (forces), or all ACME certs expiring within 30 days when `id` is omitted. Successful renewals replace the old cert + site paths. Auto-renew also runs in the background every 12h (`CARBON_ACME_RENEW_INTERVAL_SECS` override) |
+
 ## System, Network & Hardware
 
 | Method | Path | Description |
@@ -62,6 +91,12 @@ All `/api/*` endpoints require a valid `carbon_session` cookie except `/healthz`
 | `GET` | `/api/packages/updates` | Upgradable APT packages |
 | `GET` | `/api/packages/installed?q=&limit=` | Installed packages (`dpkg-query`) |
 | `POST` | `/api/packages/refresh` | Run `apt-get update` |
+| `POST` | `/api/packages/install` | `{ name }` — validated package name, `apt-get install -y` |
+| `POST` | `/api/packages/remove` | `{ name }` — `apt-get remove -y` |
+| `GET` | `/api/system/host` | `{ hostname, timezone }` |
+| `POST` | `/api/system/hostname` | `{ hostname }` — validated, `hostnamectl set-hostname` |
+| `POST` | `/api/system/timezone` | `{ timezone }` — validated, `timedatectl set-timezone` |
+| `GET/POST` | `/api/auth/access` | Panel bind + IP allowlist (exact/CIDR; loopback always allowed). POST `{ ip_allowlist, bind? }` returns `restart_required` when bind changes |
 | `POST` | `/api/system/power` | `{ action: "reboot" \| "poweroff" }` |
 
 ## Files, Backups, Terminal, Cron, Deploys & Tunnels
@@ -85,6 +120,17 @@ All `/api/*` endpoints require a valid `carbon_session` cookie except `/healthz`
 | `POST` | `/api/backups/create` | `{ target: "config" \| "compose" \| "/abs/path", label }` |
 | `GET` | `/api/backups/{name}/download` | Download backup archive |
 | `DELETE` | `/api/backups/{name}` | Delete backup archive |
+| `POST` | `/api/backups/{name}/restore` | `{ target_dir }` — validate tar entries (no absolute/`..` paths), extract into target dir |
+| `GET/POST` | `/api/backups/policies` | List or create a backup policy `{ name, target, label?, interval: daily\|weekly, retention, destination? (scp user@host:/path), enabled? }` |
+| `DELETE` | `/api/backups/policies/{id}` | Delete policy |
+| `POST` | `/api/backups/policies/{id}/run` | Run policy now (archive + optional remote copy + retention prune) |
+| `GET` | `/api/notifications` | Inbox, newest first |
+| `POST` | `/api/notifications/check` | Run alert rules now — `{ created }` |
+| `POST` | `/api/notifications/test` | Send a test alert via configured channels — `{ sent_via }` |
+| `GET/POST` | `/api/notifications/settings` | Webhook/Telegram channel config (token never returned; empty token on save = keep existing) |
+| `POST` | `/api/notifications/{id}/read` | Mark notification read |
+| `GET/POST` | `/api/ssh-keys` | List (with fingerprints) or add `{ key_line }` to `~/.ssh/authorized_keys` |
+| `POST` | `/api/ssh-keys/remove` | `{ key_blob }` — remove by public-key blob |
 | `WS` | `/api/terminal/ws` | Interactive PTY shell |
 | `GET/POST` | `/api/crons` | List or create scheduled jobs |
 | `POST` | `/api/crons/{id}/run` | Run job immediately |

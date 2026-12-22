@@ -208,8 +208,20 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
 export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => void }) {
   const [list, setList] = useState<any[]>([]);
   const [creating, setCreating] = useState(false);
+  const [policies, setPolicies] = useState<any[]>([]);
+  const [policyForm, setPolicyForm] = useState({ name: '', target: 'config', interval: 'daily', retention: '7', destination: '' });
   const load = () => api('/api/backups').then((d) => setList(Array.isArray(d) ? d : [])).catch(() => {});
-  useEffect(() => { load(); }, []);
+  const loadPolicies = () => api('/api/backups/policies').then((d) => setPolicies(Array.isArray(d) ? d : [])).catch(() => {});
+  useEffect(() => { load(); loadPolicies(); }, []);
+
+  const restore = async (name: string) => {
+    const targetDir = prompt(`Restore ${name} into which directory?`, '/home/arduino/restored');
+    if (!targetDir) return;
+    try {
+      const r = await api<any>(`/api/backups/${encodeURIComponent(name)}/restore`, { method: 'POST', body: { target_dir: targetDir } as any });
+      toast(`Restored ${r.entries ?? 0} entries into ${targetDir}`);
+    } catch (e: any) { toast(e.message, 'err'); }
+  };
 
   const create = async (target: string, label: string) => {
     setCreating(true);
@@ -245,10 +257,68 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
                   <td className="px-4 py-2.5 text-right">
                     <div className="inline-flex gap-1.5">
                       <a href={`/api/backups/${encodeURIComponent(b.name)}/download`} className="inline-flex h-7 items-center gap-1 rounded-[6px] border border-[#ebebeb] bg-white px-2.5 text-xs hover:bg-[#f2f2f2]"><Download className="h-3 w-3" /> Download</a>
+                      <Button size="sm" onClick={() => restore(b.name)}>Restore</Button>
                       <Button size="sm" variant="danger" onClick={async () => {
                         if (!confirm(`Delete ${b.name}?`)) return;
                         await api(`/api/backups/${encodeURIComponent(b.name)}`, { method: 'DELETE' }); toast('Deleted'); load();
                       }}><Trash2 className="h-3 w-3" /></Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Panel>
+
+      <Panel title="Backup Policies" bodyClass="p-0">
+        <div className="border-b border-[#ebebeb] p-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <input value={policyForm.name} onChange={(e) => setPolicyForm({ ...policyForm, name: e.target.value })} placeholder="Policy name" className="h-8 w-40 rounded-[6px] border border-[#ebebeb] px-2.5 text-[12.5px]" />
+            <select value={policyForm.target} onChange={(e) => setPolicyForm({ ...policyForm, target: e.target.value })} className="h-8 rounded-[6px] border border-[#ebebeb] px-2 text-[12.5px]">
+              <option value="config">Config</option>
+              <option value="compose">Compose stacks</option>
+            </select>
+            <select value={policyForm.interval} onChange={(e) => setPolicyForm({ ...policyForm, interval: e.target.value })} className="h-8 rounded-[6px] border border-[#ebebeb] px-2 text-[12.5px]">
+              <option value="daily">Daily</option>
+              <option value="weekly">Weekly</option>
+            </select>
+            <input value={policyForm.retention} onChange={(e) => setPolicyForm({ ...policyForm, retention: e.target.value })} placeholder="Keep" className="h-8 w-16 rounded-[6px] border border-[#ebebeb] px-2.5 text-[12.5px]" />
+            <input value={policyForm.destination} onChange={(e) => setPolicyForm({ ...policyForm, destination: e.target.value })} placeholder="Remote copy (optional) user@host:/backups/" className="h-8 w-64 rounded-[6px] border border-[#ebebeb] px-2.5 font-mono text-[12px]" />
+            <Button size="sm" variant="primary" onClick={async () => {
+              try {
+                await api('/api/backups/policies', { method: 'POST', body: { name: policyForm.name, target: policyForm.target, interval: policyForm.interval, retention: parseInt(policyForm.retention || '7', 10), destination: policyForm.destination } as any });
+                toast('Backup policy created'); setPolicyForm({ name: '', target: 'config', interval: 'daily', retention: '7', destination: '' }); loadPolicies();
+              } catch (e: any) { toast(e.message, 'err'); }
+            }}>Add Policy</Button>
+          </div>
+          <p className="mt-2 text-[11.5px] text-[#8f8f8f]">Policies run automatically on schedule (and keep only the newest N snapshots per label). Remote copy uses scp with your SSH keys.</p>
+        </div>
+        {policies.length === 0 ? (
+          <EmptyState icon={<Archive className="h-5 w-5" />} title="No policies yet" desc="Add a daily policy to keep automatic snapshots of your config." />
+        ) : (
+          <table className="w-full text-left text-[13px]">
+            <thead className="border-b border-[#ebebeb] bg-[#fafafa] font-mono text-[10.5px] uppercase text-[#8f8f8f]">
+              <tr><th className="px-4 py-2">Policy</th><th className="px-4 py-2">Target</th><th className="px-4 py-2">Schedule</th><th className="px-4 py-2">Last run</th><th className="px-4 py-2 text-right">Actions</th></tr>
+            </thead>
+            <tbody className="divide-y divide-[#ebebeb]">
+              {policies.map((p) => (
+                <tr key={p.id} className="hover:bg-[#fafafa]">
+                  <td className="px-4 py-2.5 font-medium">{p.name}{p.destination ? <span className="ml-2 font-mono text-[11px] text-[#8f8f8f]">→ {p.destination}</span> : null}</td>
+                  <td className="px-4 py-2.5 font-mono text-[#666]">{p.target}</td>
+                  <td className="px-4 py-2.5 text-[#666]">{p.interval} · keep {p.retention}</td>
+                  <td className="px-4 py-2.5 font-mono text-[12px] text-[#8f8f8f]">{p.last_run_epoch ? fmtTime(p.last_run_epoch) : 'never'}</td>
+                  <td className="px-4 py-2.5 text-right">
+                    <div className="inline-flex gap-1.5">
+                      <Button size="sm" onClick={async () => {
+                        try { const r = await api<any>(`/api/backups/policies/${encodeURIComponent(p.id)}/run`, { method: 'POST' }); toast(`Policy ran: ${r.name}`); load(); loadPolicies(); }
+                        catch (e: any) { toast(e.message, 'err'); }
+                      }}>Run now</Button>
+                      <Button size="sm" variant="danger" onClick={async () => {
+                        if (!confirm(`Delete policy ${p.name}?`)) return;
+                        try { await api(`/api/backups/policies/${encodeURIComponent(p.id)}`, { method: 'DELETE' }); toast('Policy deleted'); loadPolicies(); }
+                        catch (e: any) { toast(e.message, 'err'); }
+                      }}><Trash2 className="h-3.5 w-3.5" /></Button>
                     </div>
                   </td>
                 </tr>
@@ -598,9 +668,40 @@ export function SettingsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
   const [pwOld, setPwOld] = useState('');
   const [pwNew, setPwNew] = useState('');
   const [cf, setCf] = useState({ account_id: '', zone_id: '', zone_name: '', tunnel_id: '', api_token: '', has_token: false });
+  const [totpEnabled, setTotpEnabled] = useState<boolean | null>(null);
+  const [totpPending, setTotpPending] = useState<any>(null);
+  const [totpCode, setTotpCode] = useState('');
+  const [totpPw, setTotpPw] = useState('');
+  const [totpOffCode, setTotpOffCode] = useState('');
+  const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const [doctor, setDoctor] = useState<any>(null);
+  const [doctorBusy, setDoctorBusy] = useState(false);
+  const [access, setAccess] = useState<any>(null);
+  const [allowText, setAllowText] = useState('');
+  const [bindText, setBindText] = useState('');
+  const [notifCfg, setNotifCfg] = useState({ webhook_url: '', telegram_chat_id: '', has_telegram_token: false });
+  const [tgToken, setTgToken] = useState('');
+  const [notifList, setNotifList] = useState<any[]>([]);
+  const [sshKeys, setSshKeys] = useState<any[]>([]);
+  const [sshNew, setSshNew] = useState('');
+  const [hostInfo, setHostInfo] = useState({ hostname: '', timezone: '' });
+  const [hostName, setHostName] = useState('');
+  const [hostTz, setHostTz] = useState('');
+
+  const loadNotifs = () => api<any[]>('/api/notifications').then((d) => setNotifList(Array.isArray(d) ? d : [])).catch(() => {});
+  const loadSshKeys = () => api<any[]>('/api/ssh-keys').then((d) => setSshKeys(Array.isArray(d) ? d : [])).catch(() => {});
+
+  useEffect(() => {
+    api<any>('/api/auth/access').then((d) => { setAccess(d); setAllowText((d.ip_allowlist || []).join('\n')); setBindText(d.bind || ''); }).catch(() => {});
+    api<any>('/api/notifications/settings').then((d) => setNotifCfg((p) => ({ ...p, ...d }))).catch(() => {});
+    loadNotifs();
+    loadSshKeys();
+    api<any>('/api/system/host').then((d) => { setHostInfo(d); setHostName(d.hostname || ''); setHostTz(d.timezone || ''); }).catch(() => {});
+  }, []);
 
   useEffect(() => {
     api('/api/tunnels/config').then((d) => setCf((p) => ({ ...p, ...d, api_token: '' }))).catch(() => {});
+    api<any>('/api/auth/totp').then((d) => setTotpEnabled(!!d.enabled)).catch(() => setTotpEnabled(false));
   }, []);
 
   return (
@@ -628,6 +729,181 @@ export function SettingsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
             <Button variant="primary" onClick={async () => {
               try { await api('/api/tunnels/config', { method: 'POST', body: cf as any }); toast('Cloudflare settings saved'); } catch (e: any) { toast(e.message, 'err'); }
             }}>Save Cloudflare Config</Button>
+          </div>
+        </Panel>
+        <Panel title="Two-Factor Authentication" actions={
+          totpEnabled !== null ? <Badge tone={totpEnabled ? 'ok' : 'warn'}>{totpEnabled ? 'Enabled' : 'Disabled'}</Badge> : undefined
+        }>
+          <div className="space-y-3">
+            <p className="text-[12.5px] leading-relaxed text-[#666]">
+              Require a 6-digit authenticator code (or a single-use recovery code) after the password at sign-in.
+              Enabling 2FA signs out all other sessions.
+            </p>
+            {!totpEnabled && (
+              <>
+                {totpPending ? (
+                  <>
+                    <div className="rounded-[6px] border border-[#ebebeb] bg-[#fafafa] px-3 py-2">
+                      <div className="text-[11px] font-medium text-[#666]">Add this secret to your authenticator app</div>
+                      <div className="mt-1 break-all font-mono text-[13px] text-[#171717]">{totpPending.secret}</div>
+                      <div className="mt-2 break-all font-mono text-[10.5px] text-[#8f8f8f]">{totpPending.otpauth_uri}</div>
+                    </div>
+                    <input value={totpCode} onChange={(e) => setTotpCode(e.target.value)} placeholder="Enter the 6-digit code to confirm" inputMode="numeric" autoComplete="one-time-code" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13px]" />
+                    <Button variant="primary" onClick={async () => {
+                      try {
+                        const r = await api<any>('/api/auth/totp/enable', { method: 'POST', body: { code: totpCode.trim() } as any });
+                        setTotpEnabled(true); setTotpPending(null); setTotpCode('');
+                        setRecoveryCodes(r.recovery_codes || []);
+                        toast('2FA enabled — save your recovery codes');
+                      } catch (e: any) { toast(e.message, 'err'); }
+                    }}>Confirm & Enable 2FA</Button>
+                  </>
+                ) : (
+                  <Button variant="primary" onClick={async () => {
+                    try { setTotpPending(await api('/api/auth/totp/setup', { method: 'POST' })); }
+                    catch (e: any) { toast(e.message, 'err'); }
+                  }}>Set Up 2FA</Button>
+                )}
+              </>
+            )}
+            {totpEnabled && (
+              <div className="space-y-3">
+                <input type="password" value={totpPw} onChange={(e) => setTotpPw(e.target.value)} placeholder="Current password" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13px]" />
+                <input value={totpOffCode} onChange={(e) => setTotpOffCode(e.target.value)} placeholder="Authenticator or recovery code" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13px]" />
+                <Button onClick={async () => {
+                  try {
+                    await api('/api/auth/totp/disable', { method: 'POST', body: { password: totpPw, code: totpOffCode.trim() } as any });
+                    setTotpEnabled(false); setTotpPw(''); setTotpOffCode(''); setRecoveryCodes([]);
+                    toast('2FA disabled');
+                  } catch (e: any) { toast(e.message, 'err'); }
+                }}>Disable 2FA</Button>
+              </div>
+            )}
+            {recoveryCodes.length > 0 && (
+              <div className="rounded-[6px] border border-[#f5d9a8] bg-[#fffbeb] px-3 py-2">
+                <div className="text-[12px] font-medium text-[#92580a]">Save these recovery codes now — shown only once. Each works once.</div>
+                <pre className="mt-2 font-mono text-[12.5px] leading-relaxed text-[#171717]">{recoveryCodes.join('\n')}</pre>
+              </div>
+            )}
+          </div>
+        </Panel>
+        <Panel title="Panel Access" actions={access?.peer_ip ? <Badge tone="neutral">You: {access.peer_ip}</Badge> : undefined}>
+          <div className="space-y-3">
+            <p className="text-[12.5px] leading-relaxed text-[#666]">
+              Bind address and an optional IP allowlist (one IP or CIDR per line, e.g. <span className="font-mono">192.168.1.0/24</span>).
+              Empty allowlist = allow all. Loopback is always allowed (tunnel/local tools). Changing the bind needs a panel restart.
+            </p>
+            <input value={bindText} onChange={(e) => setBindText(e.target.value)} placeholder="Bind e.g. 0.0.0.0:18080 or 127.0.0.1:18080" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
+            <textarea value={allowText} onChange={(e) => setAllowText(e.target.value)} rows={4} placeholder={"Allowlist (optional)\n192.168.1.0/24\n203.0.113.10"} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
+            <Button variant="primary" onClick={async () => {
+              try {
+                const r = await api<any>('/api/auth/access', { method: 'POST', body: { ip_allowlist: allowText.split('\n').map((s) => s.trim()).filter(Boolean), bind: bindText.trim() } as any });
+                toast(r.restart_required ? 'Access saved — restart the panel to apply the new bind' : 'Panel access updated');
+              } catch (e: any) { toast(e.message, 'err'); }
+            }}>Save Access Rules</Button>
+          </div>
+        </Panel>
+        <Panel title="Notifications" actions={<>
+          <Button size="sm" onClick={async () => {
+            try { const r = await api<any>('/api/notifications/check', { method: 'POST' }); toast(`Alert check done (${r.created || 0} new)`); loadNotifs(); }
+            catch (e: any) { toast(e.message, 'err'); }
+          }}>Check Now</Button>{' '}
+          <Button size="sm" onClick={async () => {
+            try { const r = await api<any>('/api/notifications/test', { method: 'POST' }); toast(r.sent_via?.length ? `Test sent via ${r.sent_via.join(', ')}` : 'No channels configured or delivery failed'); }
+            catch (e: any) { toast(e.message, 'err'); }
+          }}>Send Test</Button>
+        </>}>
+          <div className="space-y-3">
+            <input value={notifCfg.webhook_url} onChange={(e) => setNotifCfg({ ...notifCfg, webhook_url: e.target.value })} placeholder="Webhook URL (https://…)" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
+            <input type="password" value={tgToken} onChange={(e) => setTgToken(e.target.value)} placeholder={notifCfg.has_telegram_token ? 'Telegram bot token saved (paste to replace)' : 'Telegram bot token'} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
+            <input value={notifCfg.telegram_chat_id} onChange={(e) => setNotifCfg({ ...notifCfg, telegram_chat_id: e.target.value })} placeholder="Telegram chat ID" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
+            <Button variant="primary" onClick={async () => {
+              try {
+                await api('/api/notifications/settings', { method: 'POST', body: { webhook_url: notifCfg.webhook_url, telegram_chat_id: notifCfg.telegram_chat_id, telegram_bot_token: tgToken } as any });
+                setTgToken(''); setNotifCfg({ ...notifCfg, has_telegram_token: notifCfg.has_telegram_token || !!tgToken });
+                toast('Notification channels saved');
+              } catch (e: any) { toast(e.message, 'err'); }
+            }}>Save Channels</Button>
+            {notifList.length > 0 && (
+              <div className="space-y-1.5 pt-1">
+                {notifList.slice(0, 8).map((n) => (
+                  <div key={n.id} className="flex items-start justify-between gap-3 rounded-[6px] border border-[#ebebeb] px-3 py-2">
+                    <div className="min-w-0">
+                      <div className="text-[12.5px] font-medium text-[#171717]">{n.title} {!n.read && <Badge tone="warn">new</Badge>}</div>
+                      <div className="text-[12px] text-[#666]">{n.detail}</div>
+                    </div>
+                    {!n.read && <Button size="sm" onClick={async () => { try { await api(`/api/notifications/${encodeURIComponent(n.id)}/read`, { method: 'POST' }); loadNotifs(); } catch (e: any) { toast(e.message, 'err'); } }}>Mark read</Button>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </Panel>
+        <Panel title="SSH Authorized Keys">
+          <div className="space-y-3">
+            <p className="text-[12.5px] text-[#666]">Keys for the current OS user ({'~/.ssh/authorized_keys'}). Removing a key takes effect on next login.</p>
+            {sshKeys.length === 0 && <p className="text-[12.5px] text-[#8f8f8f]">No keys yet. Paste a public key below (from <span className="font-mono">cat ~/.ssh/id_ed25519.pub</span> on your machine).</p>}
+            {sshKeys.map((k) => (
+              <div key={k.fingerprint} className="flex items-center justify-between gap-3 rounded-[6px] border border-[#ebebeb] px-3 py-2">
+                <div className="min-w-0">
+                  <div className="font-mono text-[12px] text-[#171717]">{k.key_type} {k.comment}</div>
+                  <div className="truncate font-mono text-[11px] text-[#8f8f8f]">{k.fingerprint}</div>
+                </div>
+                <Button size="sm" variant="danger" onClick={async () => {
+                  if (!confirm(`Remove key ${k.comment || k.fingerprint}?`)) return;
+                  try { const r = await api<any>('/api/ssh-keys/remove', { method: 'POST', body: { key_blob: k.key } as any }); setSshKeys(r.keys || []); toast('Key removed'); }
+                  catch (e: any) { toast(e.message, 'err'); }
+                }}>Remove</Button>
+              </div>
+            ))}
+            <textarea value={sshNew} onChange={(e) => setSshNew(e.target.value)} rows={2} placeholder="ssh-ed25519 AAAA… comment" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12px]" />
+            <Button variant="primary" onClick={async () => {
+              try { const r = await api<any>('/api/ssh-keys', { method: 'POST', body: { key_line: sshNew.trim() } as any }); setSshKeys(r.keys || []); setSshNew(''); toast('SSH key added'); }
+              catch (e: any) { toast(e.message, 'err'); }
+            }}>Add Key</Button>
+          </div>
+        </Panel>
+        <Panel title="Host">
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <div><div className="text-[11px] font-medium text-[#8f8f8f]">Hostname</div><div className="font-mono text-[13px] text-[#171717]">{hostInfo.hostname || '—'}</div></div>
+              <div><div className="text-[11px] font-medium text-[#8f8f8f]">Timezone</div><div className="font-mono text-[13px] text-[#171717]">{hostInfo.timezone || '—'}</div></div>
+            </div>
+            <input value={hostName} onChange={(e) => setHostName(e.target.value)} placeholder="New hostname" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
+            <Button size="sm" onClick={async () => {
+              try { await api('/api/system/hostname', { method: 'POST', body: { hostname: hostName.trim() } as any }); setHostInfo({ ...hostInfo, hostname: hostName.trim() }); toast('Hostname updated'); }
+              catch (e: any) { toast(e.message, 'err'); }
+            }}>Set Hostname</Button>
+            <input value={hostTz} onChange={(e) => setHostTz(e.target.value)} placeholder="Timezone e.g. Asia/Kolkata" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
+            <Button size="sm" onClick={async () => {
+              try { await api('/api/system/timezone', { method: 'POST', body: { timezone: hostTz.trim() } as any }); setHostInfo({ ...hostInfo, timezone: hostTz.trim() }); toast('Timezone updated'); }
+              catch (e: any) { toast(e.message, 'err'); }
+            }}>Set Timezone</Button>
+          </div>
+        </Panel>
+        <Panel title="System Doctor" actions={<Button size="sm" disabled={doctorBusy} onClick={async () => {
+          setDoctorBusy(true);
+          try { setDoctor(await api('/api/system/doctor')); }
+          catch (e: any) { toast(e.message, 'err'); }
+          finally { setDoctorBusy(false); }
+        }}>{doctorBusy ? 'Checking…' : 'Run Checks'}</Button>}>
+          <div className="space-y-2">
+            {!doctor && <p className="text-[12.5px] text-[#666]">Read-only health checks: disk, memory, load, Docker, failed services, firewall, backup recency, panel exposure, config permissions.</p>}
+            {doctor?.checks?.map((c: any) => (
+              <div key={c.id} className="flex items-start justify-between gap-3 rounded-[6px] border border-[#ebebeb] px-3 py-2">
+                <div className="min-w-0">
+                  <div className="text-[12.5px] font-medium text-[#171717]">{c.label}</div>
+                  <div className="text-[12px] text-[#666]">{c.detail}</div>
+                  {c.hint && <div className="mt-0.5 text-[11.5px] text-[#8f8f8f]">{c.hint}</div>}
+                </div>
+                <Badge tone={c.status === 'ok' ? 'ok' : c.status === 'warn' ? 'warn' : c.status === 'err' ? 'err' : 'neutral'}>{c.status}</Badge>
+              </div>
+            ))}
+            {doctor && (
+              <p className="pt-1 font-mono text-[11px] text-[#8f8f8f]">
+                {doctor.summary?.ok ?? 0} ok · {doctor.summary?.warn ?? 0} warn · {doctor.summary?.err ?? 0} err · {doctor.summary?.info ?? 0} info
+              </p>
+            )}
           </div>
         </Panel>
       </div>

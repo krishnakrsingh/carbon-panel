@@ -34,6 +34,7 @@ export interface ToastItem {
 
 export type PageId =
   | 'overview'
+  | 'sites'
   | 'apps'
   | 'containers'
   | 'databases'
@@ -73,7 +74,10 @@ export async function api<T = any>(url: string, opts: RequestInit = {}): Promise
   const ct = res.headers.get('content-type') || '';
   const data = ct.includes('application/json') ? await res.json() : await res.text();
   if (!res.ok) {
-    throw new Error((data && (data.error || data.message)) || (typeof data === 'string' && data) || `HTTP ${res.status}`);
+    const err: any = new Error((data && (data.error || data.message)) || (typeof data === 'string' && data) || `HTTP ${res.status}`);
+    err.data = data; // structured payload (e.g. { totp_required: true }) for callers
+    err.status = res.status;
+    throw err;
   }
   return data as T;
 }

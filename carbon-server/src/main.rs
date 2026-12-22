@@ -1,20 +1,28 @@
+mod acme;
 mod activity;
 mod auth;
 mod backups;
+mod certs;
 mod cron;
 mod databases;
 mod deploys;
+mod doctor;
 mod docker;
 mod files;
 mod journal;
 mod mcp;
+mod metrics;
 mod network;
+mod notifications;
 mod packages;
 mod paths;
 mod processes;
 mod services;
+mod sites;
+mod sshkeys;
 mod telemetry;
 mod terminal;
+mod totp;
 mod tunnel;
 mod ui;
 
@@ -219,6 +227,10 @@ async fn main() {
     let addr: SocketAddr = bind.parse().expect("invalid bind address");
 
     cron::spawn_scheduler();
+    metrics::spawn_sampler();
+    notifications::spawn_checker();
+    backups::spawn_scheduler();
+    acme::spawn_renewer();
 
     // Install the MCP control plane: shared scoped-token store, guarded exec
     // limits and the agent workspace. Must run before any /mcp route is served.
@@ -226,6 +238,13 @@ async fn main() {
 
     let protected = Router::new()
         .route("/api/auth/password", post(auth::change_password))
+        .route("/api/auth/totp", get(auth::totp_status))
+        .route("/api/auth/totp/setup", post(auth::totp_setup))
+        .route("/api/auth/totp/enable", post(auth::totp_enable))
+        .route("/api/auth/totp/disable", post(auth::totp_disable))
+        .route("/api/auth/access", get(auth::get_access))
+        .route("/api/auth/access", post(auth::save_access))
+        .route("/api/telemetry/history", get(metrics::get_history))
         .route("/api/telemetry", get(telemetry::get_telemetry))
         .route("/api/telemetry/stream", get(telemetry::stream_telemetry))
         .route("/api/activity", get(activity::list_activity))
@@ -253,6 +272,10 @@ async fn main() {
         .route("/api/docker/containers/{id}/logs/ws", get(docker::container_logs_ws))
         .route("/api/docker/stacks", get(docker::list_stacks))
         .route("/api/docker/stacks/{name}", delete(docker::delete_stack))
+        // Websites (Nginx vhosts managed by Carbon)
+        .route("/api/sites", get(sites::list_sites).post(sites::create_site))
+        .route("/api/sites/{id}/config", get(sites::site_config))
+        .route("/api/sites/{id}/{action}", post(sites::site_action))
         // Databases
         .route("/api/databases", get(databases::list_databases))
         // Processes & System Logs
@@ -270,11 +293,37 @@ async fn main() {
         .route("/api/backups/create", post(backups::create_backup))
         .route("/api/backups/{name}/download", get(backups::download_backup))
         .route("/api/backups/{name}", delete(backups::delete_backup))
+        .route("/api/backups/{name}/restore", post(backups::restore_backup))
+        .route("/api/backups/policies", get(backups::list_policies).post(backups::create_policy))
+        .route("/api/backups/policies/{id}", delete(backups::delete_policy))
+        .route("/api/backups/policies/{id}/run", post(backups::run_policy_now))
+        // TLS certificates
+        .route("/api/certs", get(certs::list_certs).post(certs::upload_cert))
+        .route("/api/certs/{id}", delete(certs::delete_cert))
+        // ACME / Let's Encrypt
+        .route("/api/certs/acme/account", get(acme::get_acme_account).post(acme::save_acme_account))
+        .route("/api/certs/acme/issue", post(acme::issue_acme))
+        .route("/api/certs/acme/renew", post(acme::renew_acme))
+        // Notifications & alert channels
+        .route("/api/notifications", get(notifications::list_notifications))
+        .route("/api/notifications/check", post(notifications::check_now))
+        .route("/api/notifications/test", post(notifications::test_send))
+        .route("/api/notifications/settings", get(notifications::get_settings).post(notifications::save_settings))
+        .route("/api/notifications/{id}/read", post(notifications::mark_read))
+        // SSH authorised keys (current user)
+        .route("/api/ssh-keys", get(sshkeys::get_keys).post(sshkeys::post_key))
+        .route("/api/ssh-keys/remove", post(sshkeys::remove_key_handler))
         // Packages & Power
         .route("/api/packages/updates", get(packages::list_updates))
         .route("/api/packages/installed", get(packages::list_installed))
         .route("/api/packages/refresh", post(packages::refresh_updates))
+        .route("/api/packages/install", post(packages::install_package))
+        .route("/api/packages/remove", post(packages::remove_package))
+        .route("/api/system/host", get(packages::get_host))
+        .route("/api/system/hostname", post(packages::set_hostname))
+        .route("/api/system/timezone", post(packages::set_timezone))
         .route("/api/system/power", post(packages::system_power))
+        .route("/api/system/doctor", get(doctor::get_doctor))
         .route("/api/docker/images", get(docker::list_images))
         .route("/api/docker/images/pull", post(docker::pull_image))
         .route("/api/docker/images/prune", post(docker::prune_images))
@@ -325,5 +374,7 @@ async fn main() {
         .await
         .expect("failed to bind carbon listener");
     println!("carbon v{} listening on http://{addr}", env!("CARGO_PKG_VERSION"));
-    axum::serve(listener, app).await.expect("server error");
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+        .await
+        .expect("server error");
 }
