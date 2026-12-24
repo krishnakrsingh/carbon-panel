@@ -80,19 +80,45 @@ fn resolve_source(target: &str) -> Result<String, String> {
     match target {
         "config" => Ok(crate::paths::config_dir().to_string_lossy().into_owned()),
         "compose" => Ok(crate::paths::compose_dir().to_string_lossy().into_owned()),
+        db if db.starts_with("db:") => {
+            let parts: Vec<&str> = db.split(':').collect();
+            if parts.len() == 3 && !parts[1].is_empty() && crate::databases::valid_db_name(parts[2])
+            {
+                Ok(db.to_string())
+            } else {
+                Err("DB backup target must look like db:<container_id>:<db_name>".to_string())
+            }
+        }
         other if other.starts_with('/') && !other.contains("..") => Ok(other.to_string()),
         _ => Err("invalid backup target".to_string()),
     }
 }
 
 /// Create a snapshot archive. Shared by the manual endpoint and policies.
-/// Err carries (status, message) matching the historical API behaviour.
+/// Supports `config`, `compose`, absolute paths, and `db:<container_id>:<db_name>`.
 async fn create_archive(target: &str, label: &str) -> Result<BackupFile, (StatusCode, String)> {
     let safe_label = sanitise_label(label);
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
+    if let Some(rest) = target.strip_prefix("db:") {
+        let mut parts = rest.splitn(2, ':');
+        let (Some(ct_id), Some(db_name)) = (parts.next(), parts.next()) else {
+            return Err((StatusCode::BAD_REQUEST, "invalid db: target".into()));
+        };
+        let archive_name = format!("carbon-{safe_label}-{ts}.sql.gz");
+        let archive_path = backup_dir().join(&archive_name);
+        let _ = fs::create_dir_all(backup_dir());
+        let size = crate::databases::dump_database_to_file(ct_id, db_name, &archive_path)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        return Ok(BackupFile {
+            name: archive_name,
+            size_bytes: size,
+            modified_epoch: ts,
+        });
+    }
     let archive_name = format!("carbon-{safe_label}-{ts}.tar.gz");
     let archive_path = format!("{}/{archive_name}", backup_dir().display());
     let source_path = match resolve_source(target) {
