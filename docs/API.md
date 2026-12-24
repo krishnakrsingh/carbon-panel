@@ -206,3 +206,30 @@ Tokens holding the `read` scope also expose an agent-facing **prompt** surface a
 | `carbon://mcp/info` | Server name/version, scopes, workspace, exec limits |
 | `carbon://journal/{unit}` _(template)_ | Last 200 journal lines for a systemd unit (`resources/templates/list`) |
 
+
+
+## v3 Dual-Mode Profile, Edge & Zero-Config Deploy Endpoints
+
+- `GET /api/system/profile` — Returns `exposure_mode` (`direct` | `tunnel`), independent `cloudflare_enabled` toggle, `public_url`, `public_ip_v4`, `panel_https_configured`, `onboarding_done`, and host capabilities (`nginx_installed`, `docker_ready`, `cloudflared_installed`, `cloudflared_active`, `cf_configured`).
+- `POST /api/system/profile` — Update `exposure_mode`, `cloudflare_enabled`, `public_url`, or `onboarding_done`.
+- `POST /api/system/panel-domain` — Create/update Nginx reverse proxy for the panel itself (`127.0.0.1:<port>`), set `public_url`, and trigger ACME HTTP-01 issuance automatically when `email` is supplied and DNS matches.
+- `GET /api/domains/check?host=<domain>` — Resolve A/AAAA records, compare against host public IPv4, detect Cloudflare-proxied IPs, and return actionable hints.
+- `GET /api/publish` — List available publishing modes based on `cloudflare_enabled`.
+- `POST /api/publish` — Unified publish routing to Direct VPS (Nginx) or Cloudflare Tunnel (with optional Access OTP policy).
+- `POST /api/tunnels/discover` — 1-token Cloudflare account, zone, and tunnel auto-discovery with permission hints.
+- `POST /api/tunnels/bootstrap` — 1-click SHA-256-verified `cloudflared` install, named tunnel creation/reuse, `0600` `cloudflared.env` + systemd service, and optional panel exposure with Cloudflare Access OTP.
+- `GET /api/tunnels/quick` · `POST /api/tunnels/quick` · `DELETE /api/tunnels/quick/{id}` — Supervised zero-account ephemeral `trycloudflare.com` preview tunnels (max 3 concurrent).
+- `POST /api/deploys/detect` — Shallow-clone a Git repo and auto-detect stack (`compose`, `dockerfile`, `node`/Next.js/Vite, `python`/FastAPI/Flask/Django, `go`, `static`), port, and safe non-root `Dockerfile.carbon`.
+- `POST /api/deploys/{id}/rollback` — Roll back a deploy pipeline to its retained `:prev` image tag with HTTP health probe.
+
+### New v3 MCP Tools
+
+| Tool | Scope | Approval Gate |
+|---|---|---|
+| `get_server_profile` | `read` | No |
+| `set_exposure_mode` | `admin` | Yes |
+| `check_dns_propagation` | `read` | No |
+| `publish_app` | `deploy` | Yes |
+| `detect_repo_stack` | `read` | No |
+| `rollback_deploy` | `deploy` | Yes |
+| `tunnel_bootstrap` | `admin` | Yes |

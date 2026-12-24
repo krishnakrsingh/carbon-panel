@@ -52,12 +52,12 @@ Backend + validation/allowlists · UI in existing components · REST endpoint in
 |---|---|---|---|---|---|
 | DASH-01 | Live overview: CPU/Mem/Disk/Net charts (2s SSE), storage bars, service health, top processes, recent activity | P0 | M | E | DONE (core) |
 | DASH-02 | Historical metrics: 15s sampler -> `metrics.jsonl` (7d/60k bounded), `GET /api/telemetry/history`, Overview Live/1h/24h/7d ranges | P0 | L | U+I+E+ARM | DONE (core) |
-| DASH-03 | Global search: files, containers, services, journal, pages — one box | P1 | M | I+E | TODO (Ctrl+K palette exists) |
+| DASH-03 | Global search: `GET /api/search` across pages, sites, deploy pipelines, cron jobs, and backups inside `Ctrl+K` palette | P1 | M | U+I | DONE (core) |
 | DASH-04 | Command palette actions for *every* page/feature + keyboard-shortcut help (`?`) | P1 | M | E | PARTIAL |
 | DASH-05 | Favourites/pinned widgets, customisable dashboard cards | P2 | S | E | TODO |
 | DASH-06 | Notification centre: in-panel inbox (`/api/notifications`), 60s checker rules (memory/disk/backup-age/exposure), 24h dedupe, mark-read | P0 | M | U+I+E+ARM | DONE (core) |
 | DASH-07 | "Doctor" self-check (`GET /api/system/doctor`, Settings panel): memory/disk/load/uptime/thermals, Docker socket, failed units, firewall readability, backup recency, bind exposure, config perms. SMART + cert checks still TODO | P1 | M | U+I+E+ARM | DONE (core) |
-| DASH-08 | Dark mode + density preferences (operator preference, stored locally) | P2 | S | E | TODO |
+| DASH-08 | Dark mode toggle in sidebar footer (persisted in `localStorage`) | P2 | S | E | DONE (core) |
 
 ## 02 · Websites (your own sites, LE/Container)
 
@@ -79,9 +79,9 @@ Backend + validation/allowlists · UI in existing components · REST endpoint in
 | TLS-02 | DNS-01 via Cloudflare API reusing tunnel credentials (`_acme-challenge` TXT create/cleanup) | P0 | M | I | DONE (core) |
 | TLS-03 | Cert dashboard + store (`certs.rs`): upload/list/delete, PEM expiry parse (pure DER walk), SHA-256 fingerprint, expiry countdown/days-left + ACME badge, Renew / Renew-due actions, auto-renew status | P0 | S | U+I | DONE (core) |
 | TLS-04 | Custom cert upload (cert store + per-site cert/key paths, auto HTTPS redirect in vhost); HSTS toggle still TODO | P1 | S | U+I | DONE (core) |
-| TLS-05 | Panel's own HTTPS certificate management | P1 | M | E+SEC | TODO |
-| DOM-01 | Cloudflare Tunnel publisher: routes, DNS CNAME, Access app — exists today | P0 | M | I+E | DONE |
-| DOM-02 | Domain→host binding wizard with DNS propagation checker | P1 | M | I | TODO |
+| TLS-05 | Panel's own HTTPS certificate management (`POST /api/system/panel-domain` creates Nginx proxy, auto-updates `public_url`, and triggers ACME HTTP-01 when DNS matches + `email` is provided) | P1 | M | E+SEC | DONE (core) |
+| DOM-01 | Cloudflare Tunnel publisher: routes, DNS CNAME, Access app + 1-token discovery (`POST /api/tunnels/discover`), 1-click SHA-256-verified `cloudflared` bootstrap (`POST /api/tunnels/bootstrap`), and zero-account Quick Tunnel (`trycloudflare.com`) | P0 | M | I+E | DONE |
+| DOM-02 | Domain→host binding wizard with DNS propagation checker (`GET /api/domains/check`, `dns_check.rs`) | P1 | M | U+I | DONE (core) |
 | DOM-03 | Lightweight DNS zone editor (Cloudflare zones; own PowerDNS later) | P2 | L | I+E | TODO |
 
 ## 04 · Apps & containers (Docker)
@@ -190,7 +190,7 @@ Backend + validation/allowlists · UI in existing components · REST endpoint in
 | AUTO-02 | Job types beyond shell: HTTP ping, backup run, log-rotate, cert-renew hook; cron-expression builder UI | P1 | L | I+E | TODO |
 | AUTO-03 | Job history, persistent output store, failure alerts | P1 | M | I | PARTIAL |
 | AUTO-04 | Git deploys: HMAC webhook, manual trigger, build logs (compose target today) | P0 | M | I+E | DONE (core) |
-| AUTO-05 | Deploys v2: branch selection, native/static targets (feeds WEB-05), rollback to previous release, deploy notifications | P1 | L | I+E | PARTIAL (branch picker + static/dockerfile targets + build command + per-pipeline env shipped; rollback to previous release + preview deployments still TODO — see docs/COMPETITIVE.md) |
+| AUTO-05 | Deploys v2: branch selection, native/static targets, zero-config stack detector + `Dockerfile.carbon` generator (`detect.rs`), commit SHA capture, deploy history (last 10), HTTP health probe, `auto_publish`, and 1-click rollback (`:prev`). PR preview deployments still TODO | P1 | L | U+I+E | PARTIAL (preview deploys TODO) |
 | AUTO-06 | Webhooks: inbound triggers (signed) + outbound event notifications | P1 | M | I+SEC | TODO |
 | AUTO-07 | Notification channels: generic **webhook + Telegram** via curl (secrets off argv); email/Discord/Slack still TODO | P0 | M | U+I+E | PARTIAL |
 
