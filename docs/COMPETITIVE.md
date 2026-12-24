@@ -11,7 +11,7 @@
 | **WAF & Security** | **Free native Nginx WAF, Fail2ban + persistent bans, tamper watch (`chattr +i`), audit score, SSH hardening** | Pro WAF / Tamper | Pro WAF / Tamper | Proxy-level only |
 | **Monitoring** | **Uptime probes + `/status` + site log analytics + 7d telemetry** | Basic / Pro stats | Pro website monitoring | Basic logs/metrics |
 | **Deploys** | **Stack auto-detect, `Dockerfile.carbon`, health probe, auto-publish, `:prev` rollback** | Basic Git deploy | Via apps/sites | Buildpacks + PR previews |
-| **VPS vs Home PC** | **Direct VPS (Nginx + ACME) + optional Cloudflare Tunnel toggle** | Public VPS focus | Public VPS focus | Public VPS focus |
+| **Networking & Edge** | **Direct HTTPS (Nginx + ACME) + optional Cloudflare Tunnel integration** | Public VPS focus | Public VPS focus | Public VPS focus |
 | **Backups** | **Local + `scp` + `db:` `.sql.gz` + `rclone` (R2/S3/MinIO/B2/WebDAV/SFTP) + AES-256 + migration bundle** | Cloud plugins | 11 cloud targets | S3 DB/volume backups |
 | **App Catalog** | **44 typed-manifest templates** | 100+ plugins | 187+ apps | 360+ services |
 | **Classic PHP/WordPress** | Docker WordPress stack only | **Best-in-class native LNMP** | Strong | Container-only |

@@ -1,8 +1,8 @@
 # Carbon Panel
 
-**A single ~5 MB static Rust binary that runs your VPS, home PC, or ARM board — with a free Pro-grade control panel, 16 database engines, and a built-in 104-tool MCP server for AI coding agents.**
+**A single ~5 MB static Rust binary that runs your Linux VPS and dedicated cloud servers — with a free Pro-grade control panel, 16 database engines, native WAF, uptime monitoring, cloud backups, and a built-in 104-tool MCP server for AI coding agents.**
 
-> One operator. One binary. Zero paywalls. MIT licensed.
+> Built for production servers. Engineered in Rust. Zero paywalls. MIT licensed.
 
 ---
 
@@ -10,7 +10,7 @@
 
 Traditional panels (aaPanel, 1Panel, cPanel) are heavy, ship upsell tiers for WAF/security/monitoring, and bolt AI on as an afterthought. PaaS stacks (Coolify, Dokploy) need ~2 GB of RAM before your first app boots.
 
-**Carbon Panel** compiles the entire Axum backend and React 19 UI into **one static binary** (x86_64 & ARM64 musl). Connect Antigravity, Claude Code, OpenCode, or Cursor directly over `/mcp` with **OAuth 2.1 + PKCE** or a **10-second pairing command**, and keep dangerous calls behind **operator approval gates**.
+**Carbon Panel** compiles the entire Axum backend and React 19 UI into **one static binary** (x86_64 & ARM64 musl). You get full production server control with a fraction of the RAM overhead. Connect Antigravity, Claude Code, OpenCode, or Cursor directly over `/mcp` with **OAuth 2.1 + PKCE** or a **10-second pairing command**, and keep dangerous calls behind **operator approval gates**.
 
 ---
 
@@ -22,9 +22,9 @@ Traditional panels (aaPanel, 1Panel, cPanel) are heavy, ship upsell tiers for WA
   - **1-command Magic Pairing** (`curl ... /mcp/setup.sh?code=... | bash`) — auto-merges into Antigravity & Cursor configs with `.bak` backup.
   - **Scoped hashed bearer tokens** (`read`, `files`, `deploy`, `exec`, `admin`), per-token rate limits, **default-on approval gates** for privileged scopes, **SSE live approval inbox**, **Allow Once / Allow 15m**, and a **global Pause-All kill-switch** (`503`).
   - **Async background jobs** (`start_job`, `list_jobs`, `tail_job_logs`, `kill_job`), surgical **`patch_file`** with **undo snapshots**, **`host_triage`**, and persistent **`carbon://agent/runbook`** memory.
-- **Dual-Mode Edge (VPS or Home PC)**
-  - **Direct VPS mode (default):** Nginx reverse proxy, Let's Encrypt ACME (HTTP-01 / DNS-01), Panel HTTPS wizard, and DNS readiness checks.
-  - **Optional Cloudflare Tunnel toggle:** enable anytime in Settings alongside Nginx — 1-token discovery, SHA-256-verified `cloudflared` bootstrap, and zero-account Quick Tunnels (`trycloudflare.com`).
+- **Flexible Edge & Networking**
+  - **Direct HTTPS (default):** Nginx reverse proxy, Let's Encrypt ACME (HTTP-01 / DNS-01), Panel HTTPS wizard, and DNS readiness checks.
+  - **Optional Cloudflare Tunnel integration:** enable anytime in Settings alongside Nginx — 1-token discovery, SHA-256-verified `cloudflared` bootstrap, and zero-account Quick Tunnels (`trycloudflare.com`).
 - **44 App Store v2 Templates & Full Database Suite**
   - **16 loopback-bound DB engines:** PostgreSQL 16/17, MariaDB 11, MySQL 8.4, SQLite Web, Redis 7, Valkey 8, MongoDB 7, CouchDB 3, Meilisearch, ClickHouse, TimescaleDB, pgvector, Qdrant, InfluxDB 2, Neo4j 5.
   - **5 DB Admin UIs:** Adminer, phpMyAdmin, pgAdmin 4, RedisInsight, Mongo Express.
@@ -40,7 +40,7 @@ Traditional panels (aaPanel, 1Panel, cPanel) are heavy, ship upsell tiers for WA
   - **Uptime Monitors** — HTTP/HTTPS/TCP probes, latency & uptime %, and optional public read-only `/status`.
   - **Site Analytics** — pure-Rust Nginx access log breakdown (status buckets, top paths, top IPs, bots).
   - **Backups & Migration** — scheduled local/scp/`db:<container>:<dbname>` `.sql.gz` policies, `rclone` cloud destinations (R2, S3, MinIO, B2, WebDAV, SFTP), OpenSSL AES-256 encryption (passphrase via env), and checksummed whole-host migration bundles.
-  - **Multi-Host Switcher** — manage your own additional VPSes or ARM boards from one UI.
+  - **Multi-Server Switcher** — manage all of your production servers and cloud nodes from one UI.
 - **Private-by-Default Hardening**
   - Loopback-only first-run setup (`127.0.0.1:18080`) gated by a one-time setup token logged on startup.
   - Argon2id passwords, TOTP 2FA + single-use recovery codes, per-session revocable cookies, CSRF Origin guard, CSP/HSTS headers, `0600` secrets, atomic `fsync` writes, and `flock` cross-process locking.
