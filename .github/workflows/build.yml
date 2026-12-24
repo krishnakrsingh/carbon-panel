@@ -125,7 +125,7 @@ jobs:
           printf '%s\n' "$MINISIGN_SECRET_KEY" > /tmp/carbon.key
           printf '%s\n' "${MINISIGN_PASSWORD:-}" | minisign -Sm "${{ matrix.artifact }}" -s /tmp/carbon.key -x "${{ matrix.artifact }}.minisig"
           rm -f /tmp/carbon.key
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: |
