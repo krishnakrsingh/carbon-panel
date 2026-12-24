@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 490" width="1120" height="490" role="img" aria-label="Carbon Element Architecture Model — 4 Covalent Bonds">
+  <defs>
+    <filter id="cs" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#09090b" flood-opacity="0.05"/>
+    </filter>
+    <filter id="atomShadow" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="20" flood-color="#09090b" flood-opacity="0.14"/>
+    </filter>
+  </defs>
+
+  <rect width="1120" height="490" rx="18" fill="#fafafa" stroke="#e4e4e7" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="560" y="42" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11.5" font-weight="700" fill="#71717a" letter-spacing="3">THE CARBON MODEL · 4 COVALENT BONDS</text>
+  <text x="560" y="70" text-anchor="middle" font-family="Inter, -apple-system, Segoe UI, sans-serif" font-size="22" font-weight="700" fill="#09090b">One control plane bonding AI agents, apps, security, and data</text>
+
+  <!-- Subtle orbital ring -->
+  <circle cx="560" cy="276" r="118" fill="none" stroke="#e4e4e7" stroke-width="1.5" stroke-dasharray="5 6"/>
+
+  <!-- 4 Covalent Bonds -->
+  <line x1="484" y1="226" x2="364" y2="176" stroke="#059669" stroke-width="2.2" stroke-opacity="0.7"/>
+  <circle cx="424" cy="201" r="4" fill="#059669"/>
+  <line x1="484" y1="326" x2="364" y2="374" stroke="#2563eb" stroke-width="2.2" stroke-opacity="0.7"/>
+  <circle cx="424" cy="350" r="4" fill="#2563eb"/>
+  <line x1="636" y1="226" x2="756" y2="176" stroke="#d97706" stroke-width="2.2" stroke-opacity="0.7"/>
+  <circle cx="696" cy="201" r="4" fill="#d97706"/>
+  <line x1="636" y1="326" x2="756" y2="374" stroke="#7c3aed" stroke-width="2.2" stroke-opacity="0.7"/>
+  <circle cx="696" cy="350" r="4" fill="#7c3aed"/>
+
+  <!-- Center Carbon Atom Tile -->
+  <g transform="translate(476, 192)" filter="url(#atomShadow)">
+    <rect width="168" height="168" rx="22" fill="#111113"/>
+    <rect x="8" y="8" width="152" height="152" rx="15" fill="none" stroke="#27272a" stroke-width="1"/>
+    <text x="22" y="36" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="16" font-weight="700" fill="#34d399">06</text>
+    <text x="146" y="34" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#71717a">C-12</text>
+    <text x="84" y="106" text-anchor="middle" font-family="Inter, -apple-system, Segoe UI, sans-serif" font-size="74" font-weight="800" fill="#ffffff">C</text>
+    <text x="84" y="132" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="700" fill="#e4e4e7" letter-spacing="3">CARBON</text>
+    <text x="84" y="150" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#71717a">RUST · AXUM · MCP</text>
+  </g>
+
+  <!-- Bond 1: AI Agents -->
+  <g transform="translate(44, 108)" filter="url(#cs)">
+    <rect width="320" height="148" rx="14" fill="#ffffff" stroke="#e4e4e7" stroke-width="1.2"/>
+    <rect x="0" y="0" width="5" height="148" rx="2.5" fill="#059669"/>
+    <text x="24" y="34" font-family="Inter, -apple-system, Segoe UI, sans-serif" font-size="16" font-weight="700" fill="#09090b">Bond 1 · AI Agents (MCP)</text>
+    <text x="24" y="64" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#52525b">• 104 tools &amp; 12 live resources at /mcp</text>
+    <text x="24" y="86" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#52525b">• OAuth 2.1 + PKCE &amp; 1-command pairing</text>
+    <text x="24" y="108" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#52525b">• Digest-bound Approval Gates (SSE)</text>
+    <text x="24" y="130" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600" fill="#047857">• Global Kill-Switch, Undo &amp; Runbook</text>
+  </g>
+
+  <!-- Bond 2: Compute & Apps -->
+  <g transform="translate(44, 294)" filter="url(#cs)">
+    <rect width="320" height="148" rx="14" fill="#ffffff" stroke="#e4e4e7" stroke-width="1.2"/>
+    <rect x="0" y="0" width="5" height="148" rx="2.5" fill="#2563eb"/>
+    <text x="24" y="34" font-family="Inter, -apple-system, Segoe UI, sans-serif" font-size="16" font-weight="700" fill="#09090b">Bond 2 · Compute &amp; Apps</text>
+    <text x="24" y="64" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#52525b">• Docker &amp; Compose stacks + .env vault</text>
+    <text x="24" y="86" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#52525b">• 44 curated App Store v2 templates</text>
+    <text x="24" y="108" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#52525b">• Git deploys, HMAC webhooks &amp; rollback</text>
+    <text x="24" y="130" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600" fill="#1d4ed8">• PTY web terminal, cron &amp; journald</text>
+  </g>
+
+  <!-- Bond 3: Security & Edge -->
+  <g transform="translate(756, 108)" filter="url(#cs)">
+    <rect width="320" height="148" rx="14" fill="#ffffff" stroke="#e4e4e7" stroke-width="1.2"/>
+    <rect x="315" y="0" width="5" height="148" rx="2.5" fill="#d97706"/>
+    <text x="24" y="34" font-family="Inter, -apple-system, Segoe UI, sans-serif" font-size="16" font-weight="700" fill="#09090b">Bond 3 · Security &amp; Edge</text>
+    <text x="24" y="64" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#52525b">• Native Nginx WAF &amp; Fail2ban</text>
+    <text x="24" y="86" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#52525b">• Tamper locks, SSH harden &amp; A-F audit</text>
+    <text x="24" y="108" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#52525b">• Auto HTTPS (ACME HTTP-01 / DNS-01)</text>
+    <text x="24" y="130" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600" fill="#b45309">• Direct HTTPS or Cloudflare Tunnel</text>
+  </g>
+
+  <!-- Bond 4: Data & Operations -->
+  <g transform="translate(756, 294)" filter="url(#cs)">
+    <rect width="320" height="148" rx="14" fill="#ffffff" stroke="#e4e4e7" stroke-width="1.2"/>
+    <rect x="315" y="0" width="5" height="148" rx="2.5" fill="#7c3aed"/>
+    <text x="24" y="34" font-family="Inter, -apple-system, Segoe UI, sans-serif" font-size="16" font-weight="700" fill="#09090b">Bond 4 · Data &amp; Operations</text>
+    <text x="24" y="64" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#52525b">• 16 DB engines + 5 Admin UIs</text>
+    <text x="24" y="86" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#52525b">• Users, grants, dumps, SQL &amp; restore</text>
+    <text x="24" y="108" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" fill="#52525b">• AES-256 + rclone S3/R2 backups</text>
+    <text x="24" y="130" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="12" font-weight="600" fill="#6d28d9">• Uptime /status, analytics &amp; migration</text>
+  </g>
+</svg>

@@ -1,47 +1,87 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400" role="img" aria-label="Carbon Panel banner">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 380" width="1280" height="380" role="img" aria-label="Carbon Panel — Agent-Native Linux VPS Control Plane">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#0b0b0f"/>
-      <stop offset="0.55" stop-color="#101318"/>
-      <stop offset="1" stop-color="#0a1420"/>
-    </linearGradient>
-    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#0070f3"/>
-      <stop offset="1" stop-color="#00c48c"/>
-    </linearGradient>
-    <pattern id="dots" width="34" height="34" patternUnits="userSpaceOnUse">
-      <circle cx="2" cy="2" r="1.6" fill="#ffffff" opacity="0.07"/>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="1.5" cy="1.5" r="1.1" fill="#e4e4e7"/>
     </pattern>
+    <linearGradient id="accentFade" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.09"/>
+      <stop offset="50%" stop-color="#ffffff" stop-opacity="0"/>
+      <stop offset="100%" stop-color="#2563eb" stop-opacity="0.07"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="20" flood-color="#09090b" flood-opacity="0.08"/>
+    </filter>
   </defs>
 
-  <rect width="1200" height="400" rx="28" fill="url(#bg)"/>
-  <rect width="1200" height="400" rx="28" fill="url(#dots)"/>
-  <circle cx="1060" cy="-60" r="220" fill="#0070f3" opacity="0.16"/>
-  <circle cx="1160" cy="330" r="180" fill="#00c48c" opacity="0.10"/>
-  <rect x="57" y="57" width="1086" height="286" rx="20" fill="none" stroke="#ffffff" stroke-opacity="0.09"/>
+  <!-- Crisp pure-white canvas with delicate dot grid (Vercel / Geist aesthetic) -->
+  <rect width="1280" height="380" rx="20" fill="#ffffff"/>
+  <rect width="1280" height="380" rx="20" fill="url(#dots)"/>
+  <rect width="1280" height="380" rx="20" fill="url(#accentFade)"/>
+  <rect x="0.75" y="0.75" width="1278.5" height="378.5" rx="19.5" fill="none" stroke="#e4e4e7" stroke-width="1.5"/>
 
-  <!-- logo mark -->
-  <rect x="100" y="128" width="128" height="128" rx="30" fill="#171717" stroke="#ffffff" stroke-opacity="0.14"/>
-  <rect x="132" y="160" width="64" height="16" rx="8" fill="url(#accent)"/>
-  <rect x="132" y="190" width="44" height="14" rx="7" fill="#ffffff" opacity="0.85"/>
-  <rect x="132" y="218" width="54" height="14" rx="7" fill="#ffffff" opacity="0.45"/>
-  <circle cx="214" cy="168" r="7" fill="#00c48c"/>
+  <!-- Subtle covalent bond curves connecting the Carbon element tile to content -->
+  <g fill="none" stroke="#d4d4d8" stroke-width="1.5">
+    <path d="M 278 140 C 318 140, 326 112, 360 112"/>
+    <path d="M 278 240 C 318 240, 326 268, 360 268"/>
+  </g>
+  <circle cx="278" cy="140" r="4" fill="#10b981"/>
+  <circle cx="278" cy="240" r="4" fill="#171717"/>
 
-  <!-- wordmark -->
-  <text x="268" y="176" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="72" font-weight="700" fill="#ffffff" letter-spacing="-1">Carbon Panel</text>
-  <text x="270" y="222" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="25" fill="#a8b3c2">One binary. Your whole server. Your agents at the wheel.</text>
-
-  <!-- pills -->
-  <g font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="18" font-weight="600">
-    <rect x="270" y="256" width="188" height="38" rx="19" fill="#ffffff" fill-opacity="0.08" stroke="#ffffff" stroke-opacity="0.14"/>
-    <text x="364" y="281" text-anchor="middle" fill="#e8edf4">Single Rust binary</text>
-    <rect x="474" y="256" width="150" height="38" rx="19" fill="#ffffff" fill-opacity="0.08" stroke="#ffffff" stroke-opacity="0.14"/>
-    <text x="549" y="281" text-anchor="middle" fill="#e8edf4">72 MCP tools</text>
-    <rect x="640" y="256" width="196" height="38" rx="19" fill="#ffffff" fill-opacity="0.08" stroke="#ffffff" stroke-opacity="0.14"/>
-    <text x="738" y="281" text-anchor="middle" fill="#e8edf4">Cloudflare Tunnel</text>
-    <rect x="852" y="256" width="128" height="38" rx="19" fill="url(#accent)"/>
-    <text x="916" y="281" text-anchor="middle" fill="#ffffff">MIT license</text>
+  <!-- Carbon Periodic Element Tile — Crisp Obsidian Anchor on White -->
+  <g transform="translate(86, 88)" filter="url(#cardShadow)">
+    <rect width="192" height="204" rx="20" fill="#111113"/>
+    <rect x="9" y="9" width="174" height="186" rx="13" fill="none" stroke="#27272a" stroke-width="1.2"/>
+    <text x="24" y="42" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="22" font-weight="700" fill="#34d399">06</text>
+    <text x="168" y="38" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" fill="#71717a" letter-spacing="0.8">2s² 2p²</text>
+    <text x="96" y="130" text-anchor="middle" font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="94" font-weight="800" fill="#ffffff" letter-spacing="-3">C</text>
+    <text x="96" y="160" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="14" font-weight="600" fill="#e4e4e7" letter-spacing="4">CARBON</text>
+    <text x="96" y="180" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11.5" fill="#71717a">12.011 · MCP</text>
   </g>
 
-  <text x="270" y="330" font-family="Consolas, monospace" font-size="16" fill="#5f7089">$ carbon serve  →  yours in 2 minutes: install · setup wizard · tunnel · connect your agent</text>
+  <!-- Right content -->
+  <g transform="translate(360, 0)">
+    <!-- Status pill -->
+    <g transform="translate(0, 78)">
+      <rect width="292" height="28" rx="14" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/>
+      <circle cx="15" cy="14" r="4" fill="#059669"/>
+      <text x="27" y="18.5" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="11" font-weight="700" fill="#047857" letter-spacing="0.7">AGENT-NATIVE CONTROL PLANE · V4</text>
+    </g>
+
+    <!-- Title -->
+    <text x="0" y="168" font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="76" font-weight="800" fill="#09090b" letter-spacing="-3">Carbon Panel</text>
+
+    <!-- Subtitle -->
+    <text x="2" y="212" font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="22" font-weight="500" fill="#3f3f46">
+      Your Linux VPS, bonded directly to your AI agents.
+    </text>
+    <text x="2" y="242" font-family="Inter, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="15.5" fill="#71717a">
+      104 MCP tools · OAuth 2.1 + PKCE · Approval gates · 16 databases · Native WAF &amp; Fail2ban
+    </text>
+
+    <!-- 4 Covalent Pillar Chips -->
+    <g transform="translate(0, 274)" font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="12" font-weight="600">
+      <rect x="0" y="0" width="144" height="34" rx="8" fill="#ffffff" stroke="#e4e4e7"/>
+      <circle cx="16" cy="17" r="3.5" fill="#059669"/>
+      <text x="28" y="21.5" fill="#18181b">104 MCP Tools</text>
+
+      <rect x="156" y="0" width="150" height="34" rx="8" fill="#ffffff" stroke="#e4e4e7"/>
+      <circle cx="172" cy="17" r="3.5" fill="#2563eb"/>
+      <text x="184" y="21.5" fill="#18181b">16 DB Engines</text>
+
+      <rect x="318" y="0" width="150" height="34" rx="8" fill="#ffffff" stroke="#e4e4e7"/>
+      <circle cx="334" cy="17" r="3.5" fill="#d97706"/>
+      <text x="346" y="21.5" fill="#18181b">Approval Gates</text>
+
+      <rect x="480" y="0" width="146" height="34" rx="8" fill="#ffffff" stroke="#e4e4e7"/>
+      <circle cx="496" cy="17" r="3.5" fill="#7c3aed"/>
+      <text x="508" y="21.5" fill="#18181b">44 Templates</text>
+    </g>
+  </g>
+
+  <!-- Minimal geometric carbon hexagon mark top-right -->
+  <g transform="translate(1152, 66)" stroke="#e4e4e7" stroke-width="1.5" fill="none">
+    <polygon points="44,0 82,22 82,66 44,88 6,66 6,22"/>
+    <polygon points="44,18 66,31 66,57 44,70 22,57 22,31" stroke="#a1a1aa" stroke-opacity="0.6"/>
+    <circle cx="44" cy="44" r="3.5" fill="#10b981"/>
+  </g>
 </svg>
