@@ -7,7 +7,7 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 #[derive(Deserialize)]
 pub struct LogsQuery {
@@ -35,16 +35,7 @@ pub struct CreateContainerRequest {
     pub restart: Option<String>,
 }
 
-#[derive(Serialize)]
-pub struct StackTemplate {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub category: &'static str,
-    pub description: &'static str,
-    pub port: &'static str,
-    pub color: &'static str,
-    pub yaml: &'static str,
-}
+pub use crate::catalog::list_templates;
 
 /// Strip Docker's 8-byte multiplexed stream header ([stream_type,0,0,0,len_be32]) if present.
 pub fn strip_docker_stream_headers(raw: &[u8]) -> String {
@@ -1158,29 +1149,6 @@ pub async fn publish_stack_site(
     } else {
         (status, Json(value)).into_response()
     }
-}
-
-pub async fn list_templates() -> Json<Vec<StackTemplate>> {
-    Json(vec![
-        StackTemplate { id: "uptime-kuma", name: "Uptime Kuma", category: "Monitoring", color: "#10b981", description: "Self-hosted uptime monitoring, alerts & public status pages.", port: "3001", yaml: "services:\n  uptime-kuma:\n    image: louislam/uptime-kuma:1\n    container_name: uptime-kuma\n    restart: unless-stopped\n    ports:\n      - \"3001:3001\"\n    volumes:\n      - uptime_kuma:/app/data\nvolumes:\n  uptime_kuma:\n" },
-        StackTemplate { id: "vaultwarden", name: "Vaultwarden", category: "Security", color: "#0070f3", description: "Lightweight Bitwarden-compatible password & passkey vault.", port: "8085", yaml: "services:\n  vaultwarden:\n    image: vaultwarden/server:latest\n    container_name: vaultwarden\n    restart: unless-stopped\n    ports:\n      - \"8085:80\"\n    volumes:\n      - vw_data:/data\nvolumes:\n  vw_data:\n" },
-        StackTemplate { id: "dozzle", name: "Dozzle", category: "Monitoring", color: "#f59e0b", description: "Real-time Docker log viewer with instant search & filtering.", port: "8086", yaml: "services:\n  dozzle:\n    image: amir20/dozzle:latest\n    container_name: dozzle\n    restart: unless-stopped\n    ports:\n      - \"8086:8080\"\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock:ro\n" },
-        StackTemplate { id: "homepage", name: "Homepage", category: "Productivity", color: "#0ea5e9", description: "Fast customizable application dashboard with service widgets.", port: "3000", yaml: "services:\n  homepage:\n    image: ghcr.io/gethomepage/homepage:latest\n    container_name: homepage\n    restart: unless-stopped\n    ports:\n      - \"3000:3000\"\n    volumes:\n      - homepage_config:/app/config\nvolumes:\n  homepage_config:\n" },
-        StackTemplate { id: "nginx-proxy-manager", name: "Nginx Proxy Manager", category: "Proxy", color: "#e11d48", description: "Visual reverse proxy with automatic Let's Encrypt SSL.", port: "8081", yaml: "services:\n  npm:\n    image: jc21/nginx-proxy-manager:latest\n    container_name: nginx-proxy-manager\n    restart: unless-stopped\n    ports:\n      - \"8081:81\"\n      - \"8080:80\"\n    volumes:\n      - npm_data:/data\nvolumes:\n  npm_data:\n" },
-        StackTemplate { id: "caddy", name: "Caddy", category: "Proxy", color: "#0d9488", description: "Minimal web server and reverse proxy with automatic HTTPS.", port: "8080", yaml: "services:\n  caddy:\n    image: caddy:alpine\n    container_name: caddy\n    restart: unless-stopped\n    ports:\n      - \"8080:80\"\n    volumes:\n      - caddy_data:/data\nvolumes:\n  caddy_data:\n" },
-        StackTemplate { id: "n8n", name: "n8n", category: "Automation", color: "#ea580c", description: "Fair-code workflow automation with 400+ integrations & webhooks.", port: "5678", yaml: "services:\n  n8n:\n    image: docker.n8n.io/n8nio/n8n:latest\n    container_name: n8n\n    restart: unless-stopped\n    ports:\n      - \"5678:5678\"\n    volumes:\n      - n8n_data:/home/node/.n8n\nvolumes:\n  n8n_data:\n" },
-        StackTemplate { id: "filebrowser", name: "FileBrowser", category: "Productivity", color: "#2563eb", description: "Web file sharing, upload links & clean browser manager.", port: "8082", yaml: "services:\n  filebrowser:\n    image: filebrowser/filebrowser:latest\n    container_name: filebrowser\n    restart: unless-stopped\n    ports:\n      - \"8082:80\"\n    volumes:\n      - ${CARBON_DATA_DIR:-/srv}:/srv\n" },
-        StackTemplate { id: "postgres", name: "PostgreSQL 16", category: "Databases", color: "#336791", description: "Production-grade relational SQL database server.", port: "5432", yaml: "services:\n  postgres:\n    image: postgres:16-alpine\n    container_name: postgres\n    restart: unless-stopped\n    environment:\n      POSTGRES_PASSWORD: ${CARBON_POSTGRES_PASSWORD:?set CARBON_POSTGRES_PASSWORD in the stack .env before deploying}\n    ports:\n      - \"127.0.0.1:5432:5432\"\n    volumes:\n      - pg_data:/var/lib/postgresql/data\nvolumes:\n  pg_data:\n" },
-        StackTemplate { id: "mariadb", name: "MariaDB 11", category: "Databases", color: "#003545", description: "MySQL-compatible relational database with low overhead.", port: "3306", yaml: "services:\n  mariadb:\n    image: mariadb:11\n    container_name: mariadb\n    restart: unless-stopped\n    environment:\n      MARIADB_ROOT_PASSWORD: ${CARBON_MARIADB_ROOT_PASSWORD:?set CARBON_MARIADB_ROOT_PASSWORD in the stack .env before deploying}\n    ports:\n      - \"127.0.0.1:3306:3306\"\n    volumes:\n      - maria_data:/var/lib/mysql\nvolumes:\n  maria_data:\n" },
-        StackTemplate { id: "redis", name: "Redis 7", category: "Databases", color: "#dc2626", description: "Blazing-fast in-memory cache, pub/sub & job queue.", port: "6379", yaml: "services:\n  redis:\n    image: redis:7-alpine\n    container_name: redis\n    restart: unless-stopped\n    ports:\n      - \"127.0.0.1:6379:6379\"\n    volumes:\n      - redis_data:/data\nvolumes:\n  redis_data:\n" },
-        StackTemplate { id: "sqlite-web", name: "SQLite Web", category: "Databases", color: "#0284c7", description: "Lightweight browser GUI for inspecting SQLite databases.", port: "8089", yaml: "services:\n  sqlite-web:\n    image: coleifer/sqlite-web:latest\n    container_name: sqlite-web\n    restart: unless-stopped\n    ports:\n      - \"8089:8080\"\n    volumes:\n      - /home/arduino/server-data:/data\n" },
-        StackTemplate { id: "adguard-home", name: "AdGuard Home", category: "Security", color: "#16a34a", description: "Network-wide ad blocker, tracker shield & local DNS server.", port: "3002", yaml: "services:\n  adguard:\n    image: adguard/adguardhome:latest\n    container_name: adguard-home\n    restart: unless-stopped\n    ports:\n      - \"3002:3000\"\n      - \"53:53/tcp\"\n      - \"53:53/udp\"\n    volumes:\n      - ag_work:/opt/adguardhome/work\n      - ag_conf:/opt/adguardhome/conf\nvolumes:\n  ag_work:\n  ag_conf:\n" },
-        StackTemplate { id: "stirling-pdf", name: "Stirling PDF", category: "Productivity", color: "#b91c1c", description: "Private local PDF toolkit: merge, split, OCR & compress.", port: "8090", yaml: "services:\n  stirling-pdf:\n    image: frooodle/s-pdf:latest\n    container_name: stirling-pdf\n    restart: unless-stopped\n    ports:\n      - \"8090:8080\"\n" },
-        StackTemplate { id: "it-tools", name: "IT-Tools", category: "DevTools", color: "#0f766e", description: "80+ handy developer utilities: JWT, regex, hash, JSON & DNS.", port: "8091", yaml: "services:\n  it-tools:\n    image: corentinth/it-tools:latest\n    container_name: it-tools\n    restart: unless-stopped\n    ports:\n      - \"8091:80\"\n" },
-        StackTemplate { id: "beszel", name: "Beszel", category: "Monitoring", color: "#4f46e5", description: "Ultra-light multi-server monitoring hub with clean charts.", port: "8092", yaml: "services:\n  beszel:\n    image: henrygd/beszel:latest\n    container_name: beszel\n    restart: unless-stopped\n    ports:\n      - \"8092:8090\"\n    volumes:\n      - beszel_data:/beszel_data\nvolumes:\n  beszel_data:\n" },
-        StackTemplate { id: "gotify", name: "Gotify", category: "Monitoring", color: "#0369a1", description: "Self-hosted push notification server with simple REST API.", port: "8093", yaml: "services:\n  gotify:\n    image: gotify/server:latest\n    container_name: gotify\n    restart: unless-stopped\n    ports:\n      - \"8093:80\"\n    volumes:\n      - gotify_data:/app/data\nvolumes:\n  gotify_data:\n" },
-        StackTemplate { id: "gitea", name: "Gitea", category: "DevTools", color: "#65a30d", description: "Lightweight self-hosted Git service with PRs & actions.", port: "3003", yaml: "services:\n  gitea:\n    image: gitea/gitea:latest\n    container_name: gitea\n    restart: unless-stopped\n    ports:\n      - \"3003:3000\"\n      - \"2222:22\"\n    volumes:\n      - gitea_data:/data\nvolumes:\n  gitea_data:\n" },
-    ])
 }
 
 #[cfg(test)]

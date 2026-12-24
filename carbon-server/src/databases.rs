@@ -18,11 +18,15 @@ pub struct DatabaseInstance {
     pub state: String,
     pub port: String,
     pub conn_template: String,
+    pub exposed_publicly: bool,
+    pub supports_sql: bool,
+    pub supports_users: bool,
+    pub supports_stats: bool,
 }
 
 fn detect_engine(image: &str) -> Option<(&'static str, &'static str)> {
     let low = image.to_ascii_lowercase();
-    if low.contains("postgres") {
+    if low.contains("timescaledb") || low.contains("pgvector") || low.contains("postgres") {
         Some((
             "PostgreSQL",
             "postgresql://postgres:<password>@127.0.0.1:{port}/postgres",
@@ -31,10 +35,22 @@ fn detect_engine(image: &str) -> Option<(&'static str, &'static str)> {
         Some(("MariaDB", "mysql://root:<password>@127.0.0.1:{port}/db"))
     } else if low.contains("mysql") {
         Some(("MySQL", "mysql://root:<password>@127.0.0.1:{port}/db"))
-    } else if low.contains("redis") || low.contains("valkey") {
+    } else if low.contains("valkey") || low.contains("redis") {
         Some(("Redis", "redis://127.0.0.1:{port}"))
-    } else if low.contains("mongo") {
-        Some(("MongoDB", "mongodb://127.0.0.1:{port}"))
+    } else if low.contains("mongo") && !low.contains("mongo-express") {
+        Some(("MongoDB", "mongodb://root:<password>@127.0.0.1:{port}"))
+    } else if low.contains("couchdb") {
+        Some(("CouchDB", "http://admin:<password>@127.0.0.1:{port}/_utils"))
+    } else if low.contains("meilisearch") {
+        Some(("Meilisearch", "http://127.0.0.1:{port}"))
+    } else if low.contains("clickhouse") {
+        Some(("ClickHouse", "http://default:<password>@127.0.0.1:{port}"))
+    } else if low.contains("qdrant") {
+        Some(("Qdrant", "http://127.0.0.1:{port}/dashboard"))
+    } else if low.contains("influxdb") {
+        Some(("InfluxDB", "http://127.0.0.1:{port}"))
+    } else if low.contains("neo4j") {
+        Some(("Neo4j", "bolt://neo4j:<password>@127.0.0.1:{port}"))
     } else if low.contains("sqlite-web") {
         Some(("SQLite Web", "http://127.0.0.1:{port}"))
     } else {
@@ -79,20 +95,29 @@ pub async fn list_databases() -> Json<Vec<DatabaseInstance>> {
             .and_then(|x| x.as_str())
             .unwrap_or("")
             .to_string();
-        let port = ct
+        let (port, exposed_publicly) = ct
             .get("Ports")
             .and_then(|x| x.as_array())
             .and_then(|arr| {
-                arr.iter()
-                    .find_map(|p| p.get("PublicPort").and_then(|n| n.as_u64()))
+                arr.iter().find_map(|p| {
+                    let pub_p = p.get("PublicPort").and_then(|n| n.as_u64())?;
+                    let ip = p.get("IP").and_then(|s| s.as_str()).unwrap_or("");
+                    let public = ip == "0.0.0.0" || ip == "::";
+                    Some((pub_p.to_string(), public))
+                })
             })
-            .map(|n| n.to_string())
-            .unwrap_or_default();
+            .unwrap_or_else(|| (String::new(), false));
         let conn_template = if port.is_empty() {
             "Not published to host".to_string()
         } else {
             tmpl.replace("{port}", &port)
         };
+        let supports_sql = sql_engine(engine);
+        let supports_users = matches!(
+            engine,
+            "PostgreSQL" | "MariaDB" | "MySQL" | "Redis" | "MongoDB"
+        );
+        let supports_stats = matches!(engine, "PostgreSQL" | "MariaDB" | "MySQL" | "Redis");
         dbs.push(DatabaseInstance {
             id,
             name,
@@ -101,6 +126,10 @@ pub async fn list_databases() -> Json<Vec<DatabaseInstance>> {
             state,
             port,
             conn_template,
+            exposed_publicly,
+            supports_sql,
+            supports_users,
+            supports_stats,
         });
     }
     Json(dbs)
@@ -148,12 +177,12 @@ fn is_reserved_db(engine: &str, name: &str) -> bool {
     }
 }
 
-struct ContainerInfo {
-    engine: String,
-    env: std::collections::HashMap<String, String>,
+pub(crate) struct ContainerInfo {
+    pub(crate) engine: String,
+    pub(crate) env: std::collections::HashMap<String, String>,
 }
 
-async fn container_info(id: &str) -> Result<ContainerInfo, (StatusCode, String)> {
+pub(crate) async fn container_info(id: &str) -> Result<ContainerInfo, (StatusCode, String)> {
     if id.is_empty()
         || !id
             .chars()
@@ -194,7 +223,7 @@ async fn container_info(id: &str) -> Result<ContainerInfo, (StatusCode, String)>
     })
 }
 
-async fn exec_in_container(
+pub(crate) async fn exec_in_container(
     id: &str,
     args: &[&str],
     stdin_data: Option<&[u8]>,
@@ -242,7 +271,7 @@ async fn exec_in_container(
     ))
 }
 
-fn pg_user(info: &ContainerInfo) -> String {
+pub(crate) fn pg_user(info: &ContainerInfo) -> String {
     info.env
         .get("POSTGRES_USER")
         .cloned()
@@ -252,7 +281,8 @@ fn pg_user(info: &ContainerInfo) -> String {
 /// Shell snippet resolving the root password from whichever env var the
 /// image sets (MariaDB vs MySQL). The secret value itself never appears in
 /// argv — only inside the container's shell.
-const MYSQL_PW_SNIPPET: &str = r#"mysql -uroot -p"${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}""#;
+pub(crate) const MYSQL_PW_SNIPPET: &str =
+    r#"mysql -uroot -p"${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}""#;
 const MYSQLDUMP_PW_SNIPPET: &str =
     r#"mysqldump -uroot -p"${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}""#;
 
@@ -433,10 +463,62 @@ pub async fn drop_database(AxumPath((id, name)): AxumPath<(String, String)>) -> 
     }
 }
 
+/// Dump a SQL database straight to a `.sql.gz` file on disk (used by
+/// scheduled `db:<container_id>:<db_name>` policies in `backups.rs`).
+pub async fn dump_database_to_file(
+    id: &str,
+    name: &str,
+    out_path: &std::path::Path,
+) -> Result<u64, String> {
+    if !valid_db_name(name) {
+        return Err("invalid database name".to_string());
+    }
+    let info = container_info(id).await.map_err(|(_, e)| e)?;
+    if !sql_engine(&info.engine) {
+        return Err("engine does not support logical SQL backup".to_string());
+    }
+    let user = pg_user(&info);
+    let owned: Vec<String> = if info.engine == "PostgreSQL" {
+        vec![
+            "sh".into(),
+            "-c".into(),
+            "pg_dump -U \"$1\" -d \"$2\" | gzip -c".into(),
+            "sh".into(),
+            user,
+            name.to_string(),
+        ]
+    } else {
+        vec![
+            "sh".into(),
+            "-c".into(),
+            format!("{MYSQLDUMP_PW_SNIPPET} \"$1\" | gzip -c"),
+            "sh".into(),
+            name.to_string(),
+        ]
+    };
+    let refs: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
+    match exec_in_container(id, &refs, None, 600).await {
+        Ok((true, stdout, _)) => {
+            if let Some(parent) = out_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            std::fs::write(out_path, &stdout).map_err(|e| e.to_string())?;
+            Ok(stdout.len() as u64)
+        }
+        Ok((false, _, stderr)) => Err(stderr.trim().to_string()),
+        Err(e) => Err(e),
+    }
+}
+
 pub async fn dump_database(
     AxumPath(id): AxumPath<String>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
     Json(body): Json<DatabaseNameBody>,
 ) -> impl IntoResponse {
+    let compress_gz = q
+        .get("compress")
+        .map(|s| s.eq_ignore_ascii_case("gz") || s.eq_ignore_ascii_case("gzip"))
+        .unwrap_or(false);
     let name = body.name.trim().to_string();
     let info = match container_info(&id).await {
         Ok(i) => i,
@@ -452,38 +534,55 @@ pub async fn dump_database(
     let user = pg_user(&info);
     let owned: Vec<String>;
     let args: Vec<&str> = if info.engine == "PostgreSQL" {
-        owned = vec![
-            "pg_dump".into(),
-            "-U".into(),
-            user.clone(),
-            "-d".into(),
-            name.clone(),
-        ];
+        if compress_gz {
+            owned = vec![
+                "sh".into(),
+                "-c".into(),
+                "pg_dump -U \"$1\" -d \"$2\" | gzip -c".into(),
+                "sh".into(),
+                user.clone(),
+                name.clone(),
+            ];
+        } else {
+            owned = vec![
+                "pg_dump".into(),
+                "-U".into(),
+                user.clone(),
+                "-d".into(),
+                name.clone(),
+            ];
+        }
         owned.iter().map(|s| s.as_str()).collect()
     } else {
+        let pipe = if compress_gz { " | gzip -c" } else { "" };
         owned = vec![
             "sh".into(),
             "-c".into(),
-            format!("{MYSQLDUMP_PW_SNIPPET} \"$1\""),
+            format!("{MYSQLDUMP_PW_SNIPPET} \"$1\"{pipe}"),
             "sh".into(),
             name.clone(),
         ];
         owned.iter().map(|s| s.as_str()).collect()
     };
+    let (ctype, ext) = if compress_gz {
+        ("application/gzip", "sql.gz")
+    } else {
+        ("application/sql", "sql")
+    };
     match exec_in_container(&id, &args, None, 300).await {
         Ok((true, stdout, _)) => {
             crate::activity::record(
                 "database",
-                &format!("dumped database {name} ({} bytes)", stdout.len()),
+                &format!("dumped database {name}.{ext} ({} bytes)", stdout.len()),
                 "ok",
             );
             (
                 StatusCode::OK,
                 [
-                    (header::CONTENT_TYPE, "application/sql".to_string()),
+                    (header::CONTENT_TYPE, ctype.to_string()),
                     (
                         header::CONTENT_DISPOSITION,
-                        format!("attachment; filename=\"{name}.sql\""),
+                        format!("attachment; filename=\"{name}.{ext}\""),
                     ),
                 ],
                 Body::from(stdout),
@@ -556,24 +655,37 @@ pub async fn restore_database(
                 .into_response()
         }
     };
+    let is_gzip = sql.len() >= 2 && sql[0] == 0x1f && sql[1] == 0x8b;
     let user = pg_user(&info);
     let owned: Vec<String>;
     let args: Vec<&str> = if info.engine == "PostgreSQL" {
-        owned = vec![
-            "psql".into(),
-            "-U".into(),
-            user.clone(),
-            "-d".into(),
-            name.clone(),
-            "-v".into(),
-            "ON_ERROR_STOP=1".into(),
-        ];
+        if is_gzip {
+            owned = vec![
+                "sh".into(),
+                "-c".into(),
+                "gzip -dc | psql -U \"$1\" -d \"$2\" -v ON_ERROR_STOP=1".into(),
+                "sh".into(),
+                user.clone(),
+                name.clone(),
+            ];
+        } else {
+            owned = vec![
+                "psql".into(),
+                "-U".into(),
+                user.clone(),
+                "-d".into(),
+                name.clone(),
+                "-v".into(),
+                "ON_ERROR_STOP=1".into(),
+            ];
+        }
         owned.iter().map(|s| s.as_str()).collect()
     } else {
+        let prefix = if is_gzip { "gzip -dc | " } else { "" };
         owned = vec![
             "sh".into(),
             "-c".into(),
-            format!("{MYSQL_PW_SNIPPET} \"$1\""),
+            format!("{prefix}{MYSQL_PW_SNIPPET} \"$1\""),
             "sh".into(),
             name.clone(),
         ];
