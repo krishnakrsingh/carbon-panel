@@ -26,6 +26,17 @@ fn deploys_path() -> std::path::PathBuf {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct DeployRun {
+    pub status: String,
+    pub started_epoch: u64,
+    pub duration_secs: u64,
+    #[serde(default)]
+    pub commit: Option<String>,
+    #[serde(default)]
+    pub note: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct DeployPipeline {
     pub id: String,
     pub name: String,
@@ -45,6 +56,20 @@ pub struct DeployPipeline {
     pub domain: String,
     #[serde(default)]
     pub dockerfile: String,
+    #[serde(default)]
+    pub health_path: String,
+    #[serde(default)]
+    pub auto_publish: bool,
+    #[serde(default)]
+    pub generated_dockerfile: Option<String>,
+    #[serde(default)]
+    pub prev_image_tag: Option<String>,
+    #[serde(default)]
+    pub prev_commit: Option<String>,
+    #[serde(default)]
+    pub prev_deployed_epoch: Option<u64>,
+    #[serde(default)]
+    pub history: Vec<DeployRun>,
     pub last_status: Option<String>,
     pub last_deploy_epoch: Option<u64>,
     pub last_log: Option<String>,
@@ -68,6 +93,26 @@ pub struct CreateDeployRequest {
     pub domain: Option<String>,
     #[serde(default)]
     pub dockerfile: Option<String>,
+    #[serde(default)]
+    pub health_path: Option<String>,
+    #[serde(default)]
+    pub auto_publish: Option<bool>,
+    #[serde(default)]
+    pub generated_dockerfile: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct DetectDeployRequest {
+    pub repo_url: String,
+    #[serde(default)]
+    pub branch: Option<String>,
+}
+
+fn push_history(history: &mut Vec<DeployRun>, run: DeployRun) {
+    history.insert(0, run);
+    if history.len() > 10 {
+        history.truncate(10);
+    }
 }
 
 pub fn valid_target_type(t: &str) -> bool {
@@ -184,8 +229,55 @@ async fn run_logged(
     out.status.success()
 }
 
+async fn probe_http_health(port: u16, health_path: &str, log: &mut String) -> bool {
+    let path = if health_path.trim().is_empty() {
+        "/"
+    } else if health_path.starts_with('/') {
+        health_path.trim()
+    } else {
+        return true;
+    };
+    let url = format!("http://127.0.0.1:{port}{path}");
+    for _ in 0..10 {
+        let ok = tokio::process::Command::new("curl")
+            .args(["-fsS", "--max-time", "2", "-o", "/dev/null", &url])
+            .status()
+            .await
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            log.push_str(&format!("\n--- health check passed: {url}\n"));
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+    log.push_str(&format!(
+        "\n--- health check warning: {url} did not respond 2xx within 20s\n"
+    ));
+    false
+}
+
+async fn read_git_head(dir: &str) -> Option<String> {
+    let out = tokio::process::Command::new("git")
+        .args(["-C", dir, "rev-parse", "--short", "HEAD"])
+        .output()
+        .await
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let sha = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if sha.is_empty() {
+        None
+    } else {
+        Some(sha)
+    }
+}
+
 async fn run_pipeline(p: &mut DeployPipeline) {
+    let started = now_secs();
     let dir = format!("{}/{}", deploy_base_dir().display(), p.id);
+    let previous_head = read_git_head(&dir).await;
     let mut log = String::new();
     let cloned = if !Path::new(&dir).join(".git").exists() {
         let _ = fs::create_dir_all(deploy_base_dir());
@@ -267,11 +359,34 @@ async fn run_pipeline(p: &mut DeployPipeline) {
         match target.as_str() {
             "dockerfile" => {
                 let image = format!("carbon-deploy-{}:latest", p.id);
+                let prev_image = format!("carbon-deploy-{}:prev", p.id);
                 let dockerfile = if p.dockerfile.trim().is_empty() {
-                    "Dockerfile".to_string()
+                    if let Some(ref gen_df) = p.generated_dockerfile {
+                        if !Path::new(&dir).join("Dockerfile").exists() {
+                            let target_df = Path::new(&dir).join("Dockerfile.carbon");
+                            let _ = crate::paths::atomic_write(&target_df, gen_df);
+                            log.push_str("\n--- wrote generated Dockerfile.carbon\n");
+                            "Dockerfile.carbon".to_string()
+                        } else {
+                            "Dockerfile".to_string()
+                        }
+                    } else {
+                        "Dockerfile".to_string()
+                    }
                 } else {
                     p.dockerfile.clone()
                 };
+                // Retain the currently-running image as `:prev` for 1-click rollback.
+                let tagged_prev = tokio::process::Command::new("docker")
+                    .args(["tag", &image, &prev_image])
+                    .status()
+                    .await
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if tagged_prev {
+                    p.prev_image_tag = Some(prev_image.clone());
+                    p.prev_deployed_epoch = p.last_deploy_epoch;
+                }
                 let built = run_logged(
                     &mut log,
                     "docker build",
@@ -320,7 +435,12 @@ async fn run_pipeline(p: &mut DeployPipeline) {
                         run_args.push(env_file.to_string_lossy().into_owned());
                     }
                     run_args.push(image);
-                    run_logged(&mut log, "docker run", "docker", &run_args, None, 120).await
+                    let started_ok =
+                        run_logged(&mut log, "docker run", "docker", &run_args, None, 120).await;
+                    if started_ok {
+                        let _ = probe_http_health(port, &p.health_path, &mut log).await;
+                    }
+                    started_ok
                 }
             }
             "static" => {
@@ -375,15 +495,70 @@ async fn run_pipeline(p: &mut DeployPipeline) {
         false
     };
 
+    if deploy_ok && p.auto_publish && !p.domain.trim().is_empty() {
+        if let Some(auth_state) = crate::profile::global_auth() {
+            let port = if p.app_port == 0 { 80 } else { p.app_port };
+            let upstream = format!("http://127.0.0.1:{port}");
+            let pub_resp = axum::response::IntoResponse::into_response(
+                crate::publish::publish_app(
+                    axum::extract::State(auth_state),
+                    Json(crate::publish::UnifiedPublishRequest {
+                        name: p.name.clone(),
+                        host: Some(p.domain.clone()),
+                        upstream_url: upstream,
+                        mode: None,
+                        protect_access: None,
+                        allow_email: None,
+                    }),
+                )
+                .await,
+            );
+            if pub_resp.status().is_success() {
+                log.push_str(&format!("\n--- auto-published {}\n", p.domain));
+            } else {
+                log.push_str(&format!(
+                    "\n--- auto-publish warning: {} returned {}\n",
+                    p.domain,
+                    pub_resp.status()
+                ));
+            }
+        }
+    }
+
+    let current_head = if cloned {
+        read_git_head(&dir).await
+    } else {
+        None
+    };
+    if deploy_ok && previous_head.is_some() && previous_head != current_head {
+        p.prev_commit = previous_head;
+    }
+
     if log.len() > 16384 {
         log.truncate(16384);
     }
-    p.last_deploy_epoch = Some(now_secs());
-    p.last_status = Some(if deploy_ok {
+    let finished = now_secs();
+    let status = if deploy_ok {
         "success".to_string()
     } else {
         "failed".to_string()
-    });
+    };
+    push_history(
+        &mut p.history,
+        DeployRun {
+            status: status.clone(),
+            started_epoch: started,
+            duration_secs: finished.saturating_sub(started),
+            commit: current_head,
+            note: if deploy_ok {
+                "deploy succeeded".to_string()
+            } else {
+                "deploy failed".to_string()
+            },
+        },
+    );
+    p.last_deploy_epoch = Some(finished);
+    p.last_status = Some(status);
     p.last_log = Some(log);
 }
 
@@ -535,6 +710,18 @@ pub async fn create_deploy(Json(req): Json<CreateDeployRequest>) -> impl IntoRes
             .unwrap_or_else(|| "Dockerfile".to_string())
             .trim()
             .to_string(),
+        health_path: req
+            .health_path
+            .clone()
+            .unwrap_or_else(|| "/".to_string())
+            .trim()
+            .to_string(),
+        auto_publish: req.auto_publish.unwrap_or(false),
+        generated_dockerfile: req.generated_dockerfile.clone(),
+        prev_image_tag: None,
+        prev_commit: None,
+        prev_deployed_epoch: None,
+        history: Vec::new(),
         last_status: None,
         last_deploy_epoch: None,
         last_log: None,
@@ -623,9 +810,171 @@ pub async fn webhook_deploy(
         .into_response()
 }
 
+/// Core repo stack detector reused by REST and MCP (`detect_repo_stack`).
+pub async fn detect_repo_url(
+    repo_url: &str,
+    branch: Option<&str>,
+) -> Result<crate::detect::StackDetection, String> {
+    let url = repo_url.trim().to_string();
+    if !url.starts_with("https://") && !url.starts_with("git@") {
+        return Err("valid https:// or git@ repo URL required".to_string());
+    }
+    let tmp = std::env::temp_dir().join(format!("carbon-detect-{}", crate::auth::random_hex(6)));
+    let _ = fs::remove_dir_all(&tmp);
+    let mut args = vec!["clone".to_string(), "--depth".to_string(), "1".to_string()];
+    if let Some(b) = branch.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--branch".to_string());
+        args.push(b.to_string());
+    }
+    args.push(url);
+    args.push(tmp.to_string_lossy().into_owned());
+    let mut log = String::new();
+    let ok = run_logged(&mut log, "git clone --depth 1", "git", &args, None, 120).await;
+    if !ok {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(format!("failed to clone repository: {}", log.trim()));
+    }
+    let detection = crate::detect::detect_repo(&tmp);
+    let _ = fs::remove_dir_all(&tmp);
+    Ok(detection)
+}
+
+/// `POST /api/deploys/detect` — shallow-clone a repo and auto-detect its stack.
+pub async fn detect_deploy(Json(req): Json<DetectDeployRequest>) -> impl IntoResponse {
+    match detect_repo_url(&req.repo_url, req.branch.as_deref()).await {
+        Ok(d) => (StatusCode::OK, Json(serde_json::json!(d))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+/// Core rollback helper reused by REST and MCP (`rollback_deploy`).
+pub async fn rollback_by_id(id: &str) -> Result<DeployPipeline, String> {
+    let mut list = load_pipelines();
+    let Some(pos) = list.iter().position(|p| p.id == id) else {
+        return Err("pipeline not found".to_string());
+    };
+    let prev = list[pos]
+        .prev_image_tag
+        .clone()
+        .ok_or_else(|| "no previous image retained for rollback".to_string())?;
+    let image = format!("carbon-deploy-{id}:latest");
+    let cname = format!("carbon-{id}");
+    let port = if list[pos].app_port == 0 {
+        80
+    } else {
+        list[pos].app_port
+    };
+    let started = now_secs();
+    let mut log = String::new();
+    let tagged = run_logged(
+        &mut log,
+        "docker tag rollback",
+        "docker",
+        &["tag".to_string(), prev, image.clone()],
+        None,
+        60,
+    )
+    .await;
+    if !tagged {
+        return Err("failed to restore previous image tag".to_string());
+    }
+    let _ = run_logged(
+        &mut log,
+        "docker rm current",
+        "docker",
+        &["rm".to_string(), "-f".to_string(), cname.clone()],
+        None,
+        60,
+    )
+    .await;
+    let env_file = Path::new(&deploy_base_dir()).join(id).join(".env");
+    let mut run_args = vec![
+        "run".to_string(),
+        "-d".to_string(),
+        "--name".to_string(),
+        cname,
+        "--restart".to_string(),
+        "unless-stopped".to_string(),
+        "-p".to_string(),
+        format!("127.0.0.1:{port}:{port}"),
+    ];
+    if env_file.exists() {
+        run_args.push("--env-file".to_string());
+        run_args.push(env_file.to_string_lossy().into_owned());
+    }
+    run_args.push(image);
+    let ok = run_logged(
+        &mut log,
+        "docker run rollback",
+        "docker",
+        &run_args,
+        None,
+        120,
+    )
+    .await;
+    if ok {
+        let _ = probe_http_health(port, &list[pos].health_path, &mut log).await;
+    }
+    let finished = now_secs();
+    let status = if ok { "rolled_back" } else { "failed" }.to_string();
+    let prev_commit = list[pos].prev_commit.clone();
+    push_history(
+        &mut list[pos].history,
+        DeployRun {
+            status: status.clone(),
+            started_epoch: started,
+            duration_secs: finished.saturating_sub(started),
+            commit: prev_commit,
+            note: "manual rollback to :prev".to_string(),
+        },
+    );
+    list[pos].last_deploy_epoch = Some(finished);
+    list[pos].last_status = Some(status);
+    list[pos].last_log = Some(log);
+    let updated = list[pos].clone();
+    save_pipelines(&list)?;
+    crate::activity::record("deploy.rollback", &updated.name, "ok");
+    Ok(updated)
+}
+
+/// `POST /api/deploys/{id}/rollback` — roll back to the previous retained image.
+pub async fn rollback_deploy(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+    match rollback_by_id(&id).await {
+        Ok(p) => (StatusCode::OK, Json(serde_json::json!(p))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_caps_at_ten_entries() {
+        let mut h = Vec::new();
+        for i in 0..15 {
+            push_history(
+                &mut h,
+                DeployRun {
+                    status: "success".into(),
+                    started_epoch: i,
+                    duration_secs: 1,
+                    commit: None,
+                    note: format!("run {i}"),
+                },
+            );
+        }
+        assert_eq!(h.len(), 10);
+        assert_eq!(h[0].started_epoch, 14);
+    }
 
     #[test]
     fn deploy_target_validation_and_legacy_defaults() {
