@@ -88,28 +88,48 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
   const [name, setName] = useState('');
   const [scopes, setScopes] = useState<string[]>(['read']);
   const [days, setDays] = useState('');
-  const [requireApproval, setRequireApproval] = useState(false);
+  const [requireApproval, setRequireApproval] = useState(true);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const [busy, setBusy] = useState(false);
   const [revealed, setRevealed] = useState<{ token: string; record: TokenRecord } | null>(null);
-  const [client, setClient] = useState('claude');
+  const [client, setClient] = useState('antigravity');
+  const [publicUrl, setPublicUrl] = useState<string | null>(null);
+  const [pausedAll, setPausedAll] = useState(false);
+  const [pairCode, setPairCode] = useState<{ code: string; setup_command: string; expires_epoch: number } | null>(null);
+  const [sessions, setSessions] = useState<any[]>([]);
+  const [undos, setUndos] = useState<any[]>([]);
+  const [runbook, setRunbook] = useState('');
 
-  const base = typeof window !== 'undefined' ? window.location.origin : '';
+  const fallbackOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const base = publicUrl || fallbackOrigin;
   const endpoint = `${base}${info?.endpoint || '/mcp'}`;
+  const isLoopback = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(endpoint);
   const availableScopes = info?.scopes?.length ? info.scopes : ['read', 'deploy', 'files', 'exec', 'admin'];
   const tok = revealed?.token || '<YOUR_TOKEN>';
+  const starterPrompt =
+    'Use the carbon MCP server: first call get_server_profile to check whether this host uses direct VPS HTTPS or Cloudflare Tunnel, then detect the stack of my repo with detect_repo_stack, deploy it, and publish it with publish_app.';
 
   const load = async () => {
     setLoading(true);
     try {
-      const [i, t, a] = await Promise.all([
+      const [i, t, a, p, st, ss, un, rb] = await Promise.all([
         api<McpInfo>('/api/mcp/info'),
         api<TokenRecord[]>('/api/mcp/tokens'),
         api<ApprovalRecord[]>('/api/mcp/approvals').catch(() => [] as ApprovalRecord[]),
+        api<any>('/api/system/profile').catch(() => null),
+        api<any>('/api/mcp/pause').catch(() => ({ paused_all: false })),
+        api<any[]>('/api/mcp/sessions').catch(() => []),
+        api<any[]>('/api/mcp/undo').catch(() => []),
+        api<any>('/api/mcp/runbook').catch(() => ({ content: '' })),
       ]);
       setInfo(i);
       setTokens(t);
       setApprovals(Array.isArray(a) ? a : []);
+      setPublicUrl(p?.public_url || null);
+      setPausedAll(!!st?.paused_all);
+      setSessions(Array.isArray(ss) ? ss : []);
+      setUndos(Array.isArray(un) ? un : []);
+      setRunbook(rb?.content || '');
     } catch (e: any) {
       toast(e.message, 'err');
     } finally {
@@ -119,10 +139,22 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
 
   useEffect(() => {
     load();
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource('/api/mcp/approvals/stream');
+      es.onmessage = () => { load(); };
+    } catch { /* ignore SSE fallback */ }
+    return () => { es?.close(); };
   }, []);
 
   const toggleScope = (s: string) =>
-    setScopes((p) => (p.includes(s) ? p.filter((x) => x !== s) : [...p, s]));
+    setScopes((p) => {
+      const next = p.includes(s) ? p.filter((x) => x !== s) : [...p, s];
+      if (!p.includes(s) && (s === 'exec' || s === 'admin')) {
+        setRequireApproval(true);
+      }
+      return next;
+    });
 
   const create = async () => {
     if (!name.trim()) {
@@ -144,7 +176,7 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
       setName('');
       setScopes(['read']);
       setDays('');
-      setRequireApproval(false);
+      setRequireApproval(true);
       toast(`Token "${res.record.name}" created`);
       await load();
     } catch (e: any) {
@@ -165,11 +197,34 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
     }
   };
 
-  const decideApproval = async (a: ApprovalRecord, decision: 'approve' | 'deny') => {
+  const decideApproval = async (a: ApprovalRecord, decision: 'approve' | 'approve15m' | 'deny') => {
     try {
       await api(`/api/mcp/approvals/${a.id}/${decision}`, { method: 'POST' });
-      toast(`${decision === 'approve' ? 'Approved' : 'Denied'} ${a.tool} request`);
+      toast(`${decision === 'deny' ? 'Denied' : decision === 'approve15m' ? 'Approved (15m grant)' : 'Approved'} ${a.tool}`);
       await load();
+    } catch (e: any) {
+      toast(e.message, 'err');
+    }
+  };
+
+  const togglePauseAll = async () => {
+    try {
+      const r: any = await api('/api/mcp/pause', { method: 'POST', body: { paused_all: !pausedAll } as any });
+      setPausedAll(!!r.paused_all);
+      toast(r.paused_all ? 'All AI agents paused' : 'AI agents resumed');
+    } catch (e: any) {
+      toast(e.message, 'err');
+    }
+  };
+
+  const createPair = async () => {
+    try {
+      const r: any = await api('/api/mcp/pair', {
+        method: 'POST',
+        body: { name: 'paired-agent', scopes: ['read', 'files', 'deploy'] } as any,
+      });
+      setPairCode(r);
+      toast(`Pairing code ${r.code} ready (5m TTL)`);
     } catch (e: any) {
       toast(e.message, 'err');
     }
@@ -177,6 +232,17 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
 
   const snippets = useMemo(
     () => [
+      {
+        id: 'antigravity',
+        label: 'Antigravity',
+        where: '~/.gemini/config/mcp_config.json (shared by IDE, app and CLI)',
+        lang: 'json',
+        code: JSON.stringify(
+          { mcpServers: { carbon: { serverUrl: endpoint, headers: { Authorization: `Bearer ${tok}` } } } },
+          null,
+          2,
+        ),
+      },
       {
         id: 'claude',
         label: 'Claude Code',
@@ -213,17 +279,6 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
         ),
       },
       {
-        id: 'antigravity',
-        label: 'Antigravity',
-        where: '~/.gemini/config/mcp_config.json (shared by IDE, app and CLI)',
-        lang: 'json',
-        code: JSON.stringify(
-          { mcpServers: { carbon: { serverUrl: endpoint, headers: { Authorization: `Bearer ${tok}` } } } },
-          null,
-          2,
-        ),
-      },
-      {
         id: 'generic',
         label: 'Cursor / other',
         where: 'Any client speaking MCP Streamable HTTP',
@@ -247,6 +302,13 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
         subtitle="Connect Claude Code, OpenCode, Antigravity and any MCP client to deploy and operate this server."
         actions={
           <>
+            <Button size="sm" variant={pausedAll ? 'primary' : 'danger'} onClick={togglePauseAll}>
+              {pausedAll ? 'Resume All Agents' : 'Pause All Agents'}
+            </Button>
+            <Button size="sm" onClick={createPair}>
+              <KeyRound className="h-3.5 w-3.5" />
+              Pair in 10s
+            </Button>
             <Button size="sm" onClick={load} disabled={loading}>
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               Refresh
@@ -258,6 +320,23 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
           </>
         }
       />
+
+      {pausedAll && (
+        <div className="mb-4 rounded-[8px] border border-[#fecaca] bg-[#fef2f2] px-4 py-2.5 text-[13px] text-[#991b1b]">
+          <strong>Global Kill-Switch Active:</strong> All <code>/mcp</code> requests return <code>503</code> until resumed.
+        </div>
+      )}
+
+      {pairCode && (
+        <Panel
+          title={`One-Command Pairing Code: ${pairCode.code}`}
+          subtitle="Single-use, expires in 5 minutes. Auto-detects Antigravity & Cursor and merges cleanly with a .bak backup."
+          className="mb-4 border-[#a7f3d0]"
+          actions={<Button size="sm" onClick={() => setPairCode(null)}>Dismiss</Button>}
+        >
+          <CodeBlock code={pairCode.setup_command} />
+        </Panel>
+      )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Panel title="MCP Endpoint" subtitle="Streamable HTTP transport" className="lg:col-span-2">
@@ -363,6 +442,15 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
             <CodeBlock code={activeClient.cli} />
           </div>
         )}
+        {isLoopback && (
+          <div className="mt-3 rounded-[8px] border border-[#fde68a] bg-[#fffbeb] px-3 py-2 text-[12px] text-[#92400e]">
+            This MCP URL points to loopback (<code>{endpoint}</code>). Configure <strong>Panel HTTPS</strong> or a <strong>Cloudflare Tunnel</strong> in Domains to connect remote agents directly.
+          </div>
+        )}
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[#ebebeb] bg-[#fafafa] px-3 py-2">
+          <span className="text-[12px] text-[#4d4d4d]">Starter prompt: detect stack → deploy → publish via active mode</span>
+          <CopyButton text={starterPrompt} label="Copy prompt" />
+        </div>
       </Panel>
 
       <Panel
@@ -386,7 +474,8 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
                 <span className="text-[11.5px] text-[#8f8f8f]">{a.token_name} · {fmtTime(a.created_epoch)}</span>
                 {a.status === 'pending' && (
                   <>
-                    <Button size="sm" variant="primary" onClick={() => decideApproval(a, 'approve')}><Check className="h-3 w-3" /> Approve</Button>
+                    <Button size="sm" variant="primary" onClick={() => decideApproval(a, 'approve')}><Check className="h-3 w-3" /> Once</Button>
+                    <Button size="sm" onClick={() => decideApproval(a, 'approve15m')}>Allow 15m</Button>
                     <Button size="sm" variant="danger" onClick={() => decideApproval(a, 'deny')}>Deny</Button>
                   </>
                 )}
@@ -471,6 +560,61 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
         )}
       </Panel>
 
+      <Panel
+        title="Live Agent Sessions & Undo Snapshots"
+        subtitle="See active MCP clients and roll back reversible agent file edits."
+        className="mt-4"
+      >
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <div>
+            <div className="mb-2 text-[11.5px] font-semibold uppercase tracking-wide text-[#8f8f8f]">Active Sessions ({sessions.length})</div>
+            {sessions.length === 0 ? <p className="text-[12.5px] text-[#8f8f8f]">No MCP calls recorded since startup.</p> : (
+              <div className="divide-y divide-[#ebebeb] text-[12.5px]">
+                {sessions.map((s) => (
+                  <div key={s.token_id} className="py-1.5">
+                    <strong>{s.token_name}</strong> · <span className="font-mono text-[#666]">{s.calls} calls</span>
+                    {s.last_tool && <span className="ml-2 font-mono text-[11px] text-[#0070f3]">last: {s.last_tool}</span>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+          <div>
+            <div className="mb-2 text-[11.5px] font-semibold uppercase tracking-wide text-[#8f8f8f]">Undo Snapshots ({undos.length})</div>
+            {undos.length === 0 ? <p className="text-[12.5px] text-[#8f8f8f]">No reversible agent edits yet.</p> : (
+              <div className="divide-y divide-[#ebebeb] text-[12px]">
+                {undos.slice(0, 6).map((u) => (
+                  <div key={u.id} className="flex items-center justify-between gap-2 py-1.5">
+                    <span className="truncate font-mono">{u.target_path}</span>
+                    <Button size="sm" onClick={async () => {
+                      try { await api(`/api/mcp/undo/${u.id}/restore`, { method: 'POST' }); toast('Restored snapshot'); load(); } catch (e: any) { toast(e.message, 'err'); }
+                    }}>Undo</Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </Panel>
+
+      <Panel
+        title="Server Runbook (AI Memory)"
+        subtitle="Exposed automatically at carbon://agent/runbook — every connected agent reads this."
+        className="mt-4"
+        actions={
+          <Button size="sm" variant="primary" onClick={async () => {
+            try { await api('/api/mcp/runbook', { method: 'POST', body: { content: runbook } as any }); toast('Runbook saved'); } catch (e: any) { toast(e.message, 'err'); }
+          }}>Save Runbook</Button>
+        }
+      >
+        <textarea
+          value={runbook}
+          onChange={(e) => setRunbook(e.target.value)}
+          rows={5}
+          className="w-full rounded-[8px] border border-[#ebebeb] bg-[#fafafa] p-3 font-mono text-[12px] outline-none focus:border-[#171717]"
+        />
+      </Panel>
+
       <Modal
         open={createOpen}
         title="New API token"
@@ -505,7 +649,18 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
                 { label: 'Operator', scopes: ['read', 'files', 'deploy', 'exec'] },
                 { label: 'Full access', scopes: ['admin'] },
               ].map((preset) => (
-                <Button key={preset.label} size="sm" onClick={() => setScopes(preset.scopes)}>{preset.label}</Button>
+                <Button
+                  key={preset.label}
+                  size="sm"
+                  onClick={() => {
+                    setScopes(preset.scopes);
+                    if (preset.scopes.includes('exec') || preset.scopes.includes('admin')) {
+                      setRequireApproval(true);
+                    }
+                  }}
+                >
+                  {preset.label}
+                </Button>
               ))}
             </div>
           </div>
@@ -545,7 +700,10 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
             <input type="checkbox" checked={requireApproval} onChange={(e) => setRequireApproval(e.target.checked)} className="mt-0.5" />
             <span>
               <span className="block text-[12.5px] font-medium text-[#171717]">Require operator approval for gated tools</span>
-              <span className="block text-[11.5px] leading-snug text-[#8f8f8f]">Exec, deploys, power and firewall calls pause until you approve them below. Recommended for autonomous agents.</span>
+              <span className="block text-[11.5px] leading-snug text-[#8f8f8f]">Exec, deploys, power and firewall calls pause until you approve them below. On by default for privileged scopes.</span>
+              {!requireApproval && (scopes.includes('exec') || scopes.includes('admin')) && (
+                <span className="mt-1 block text-[11.5px] font-medium text-[#b45309]">Warning: this token will execute privileged commands without approval.</span>
+              )}
             </span>
           </label>
 

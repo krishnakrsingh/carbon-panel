@@ -56,6 +56,18 @@ export function OverviewPage({
   const [services, setServices] = useState<any[]>([]);
   const [procs, setProcs] = useState<any[]>([]);
   const [activity, setActivity] = useState<any[]>([]);
+  const [profile, setProfile] = useState<any>(null);
+  const [hasAgent, setHasAgent] = useState(false);
+  const [hasProject, setHasProject] = useState(false);
+
+  useEffect(() => {
+    api<any>('/api/system/profile').then(setProfile).catch(() => {});
+    api<any[]>('/api/mcp/tokens').then((d) => setHasAgent(Array.isArray(d) && d.some((t) => t.active))).catch(() => {});
+    Promise.all([
+      api<any[]>('/api/deploys').catch(() => []),
+      api<any>('/api/sites').catch(() => ({ sites: [] })),
+    ]).then(([deps, s]) => setHasProject((deps?.length || 0) > 0 || (s?.sites?.length || 0) > 0));
+  }, []);
 
   useEffect(() => {
     const load = () => {
@@ -134,6 +146,56 @@ export function OverviewPage({
           </Button>
         </div>
       </div>
+
+      {/* Dismissible Getting Started Checklist */}
+      {profile && !profile.onboarding_done && (
+        <Panel
+          title="Getting Started"
+          subtitle={profile.exposure_mode === 'tunnel' ? 'Behind-NAT / Home PC setup' : 'Public VPS setup'}
+          className="mb-4"
+          actions={
+            <Button
+              size="sm"
+              onClick={async () => {
+                await api('/api/system/profile', { method: 'POST', body: { onboarding_done: true } as any }).catch(() => {});
+                setProfile((p: any) => ({ ...p, onboarding_done: true }));
+              }}
+            >
+              Dismiss
+            </Button>
+          }
+        >
+          <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
+            <button
+              onClick={() => onJump('tunnels')}
+              className="flex items-center justify-between rounded-[8px] border border-[#ebebeb] px-3 py-2 text-left text-[12.5px] hover:bg-[#fafafa]"
+            >
+              <span>1. {profile.exposure_mode === 'tunnel' ? 'Connect Cloudflare Tunnel' : 'Configure domain / HTTPS'}</span>
+              <span className={`font-mono text-[11px] ${(profile.exposure_mode === 'tunnel' ? profile.cf_configured : profile.panel_https_configured) ? 'text-[#059669]' : 'text-[#8f8f8f]'}`}>
+                {(profile.exposure_mode === 'tunnel' ? profile.cf_configured : profile.panel_https_configured) ? 'done' : 'setup →'}
+              </span>
+            </button>
+            <button
+              onClick={() => onJump('agents')}
+              className="flex items-center justify-between rounded-[8px] border border-[#ebebeb] px-3 py-2 text-left text-[12.5px] hover:bg-[#fafafa]"
+            >
+              <span>2. Connect AI Agent (MCP)</span>
+              <span className={`font-mono text-[11px] ${hasAgent ? 'text-[#059669]' : 'text-[#8f8f8f]'}`}>
+                {hasAgent ? 'done' : 'connect →'}
+              </span>
+            </button>
+            <button
+              onClick={() => onJump('deploys')}
+              className="flex items-center justify-between rounded-[8px] border border-[#ebebeb] px-3 py-2 text-left text-[12.5px] hover:bg-[#fafafa]"
+            >
+              <span>3. Deploy your first project</span>
+              <span className={`font-mono text-[11px] ${hasProject ? 'text-[#059669]' : 'text-[#8f8f8f]'}`}>
+                {hasProject ? 'done' : 'deploy →'}
+              </span>
+            </button>
+          </div>
+        </Panel>
+      )}
 
       {/* Unified 4-Column Metric Strip */}
       <div className="mb-4 grid grid-cols-2 overflow-hidden rounded-[10px] border border-[#ebebeb] bg-white shadow-[0_1px_1px_rgba(0,0,0,0.03)] lg:grid-cols-4">

@@ -13,6 +13,7 @@ import {
   LayoutDashboard,
   LayoutTemplate,
   Menu,
+  Moon,
   Package,
   ScrollText,
   Search,
@@ -20,6 +21,7 @@ import {
   Settings,
   ShieldCheck,
   Store,
+  Sun,
   TerminalSquare,
   Wifi,
   X,
@@ -41,15 +43,17 @@ const PackagesPage = React.lazy(() => import('./pages/SystemPages').then((m) => 
 const ProcessesPage = React.lazy(() => import('./pages/SystemPages').then((m) => ({ default: m.ProcessesPage })));
 const ServicesPage = React.lazy(() => import('./pages/SystemPages').then((m) => ({ default: m.ServicesPage })));
 const SystemLogsPage = React.lazy(() => import('./pages/SystemPages').then((m) => ({ default: m.SystemLogsPage })));
-const ActivityPage = React.lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.ActivityPage })));
-const BackupsPage = React.lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.BackupsPage })));
-const CronPage = React.lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.CronPage })));
-const DeploysPage = React.lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.DeploysPage })));
-const FilesPage = React.lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.FilesPage })));
-const HardwarePage = React.lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.HardwarePage })));
-const SettingsPage = React.lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.SettingsPage })));
-const TerminalPage = React.lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.TerminalPage })));
-const TunnelsPage = React.lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.TunnelsPage })));
+const ActivityPage = React.lazy(() => import('./pages/ActivityPage').then((m) => ({ default: m.ActivityPage })));
+const BackupsPage = React.lazy(() => import('./pages/BackupsPage').then((m) => ({ default: m.BackupsPage })));
+const CronPage = React.lazy(() => import('./pages/CronPage').then((m) => ({ default: m.CronPage })));
+const DeploysPage = React.lazy(() => import('./pages/ProjectsPage').then((m) => ({ default: m.ProjectsPage })));
+const FilesPage = React.lazy(() => import('./pages/FilesPage').then((m) => ({ default: m.FilesPage })));
+const HardwarePage = React.lazy(() => import('./pages/HardwarePage').then((m) => ({ default: m.HardwarePage })));
+const SettingsPage = React.lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const TerminalPage = React.lazy(() => import('./pages/TerminalPage').then((m) => ({ default: m.TerminalPage })));
+const DomainsPage = React.lazy(() => import('./pages/DomainsPage').then((m) => ({ default: m.DomainsPage })));
+const SecurityPage = React.lazy(() => import('./pages/SecurityPage').then((m) => ({ default: m.SecurityPage })));
+const MonitorsPage = React.lazy(() => import('./pages/MonitorsPage').then((m) => ({ default: m.MonitorsPage })));
 
 const NAV_GROUPS: { label: string; items: { id: PageId; label: string; icon: React.ComponentType<any> }[] }[] = [
   {
@@ -67,11 +71,13 @@ const NAV_GROUPS: { label: string; items: { id: PageId; label: string; icon: Rea
     items: [
       { id: 'deploys', label: 'Deployments', icon: GitBranch },
       { id: 'tunnels', label: 'Domains & Tunnels', icon: Globe },
+      { id: 'monitors', label: 'Uptime Monitors', icon: Activity },
     ],
   },
   {
     label: 'System',
     items: [
+      { id: 'security', label: 'Security Center', icon: ShieldCheck },
       { id: 'processes', label: 'Processes', icon: Cpu },
       { id: 'logs', label: 'System Logs', icon: ScrollText },
       { id: 'firewall', label: 'Firewall & Ports', icon: ShieldCheck },
@@ -115,14 +121,56 @@ export function App() {
   const [setupPass, setSetupPass] = useState('');
   const [setupPass2, setSetupPass2] = useState('');
   const [setupBind, setSetupBind] = useState('127.0.0.1:18080');
+  const [setupToken, setSetupToken] = useState('');
+  const [setupMode, setSetupMode] = useState<'direct' | 'tunnel'>('direct');
+  const [setupCfEnabled, setSetupCfEnabled] = useState(false);
   const [setupErr, setSetupErr] = useState('');
   const [setupBusy, setSetupBusy] = useState(false);
+  const [profile, setProfile] = useState<{ exposure_mode: 'direct' | 'tunnel'; cloudflare_enabled: boolean }>({
+    exposure_mode: 'direct',
+    cloudflare_enabled: false,
+  });
 
   const [page, setPage] = useState<PageId>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState('');
+  const [searchHits, setSearchHits] = useState<{ kind: string; label: string; detail: string; page: PageId }[]>([]);
+  const [darkMode, setDarkMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('carbon-theme') === 'dark';
+    } catch {
+      return false;
+    }
+  });
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', darkMode);
+    try {
+      localStorage.setItem('carbon-theme', darkMode ? 'dark' : 'light');
+    } catch {}
+  }, [darkMode]);
+
+  useEffect(() => {
+    if (!cmdOpen || !user) {
+      setSearchHits([]);
+      return;
+    }
+    const q = cmdQuery.trim();
+    if (!q) {
+      setSearchHits([]);
+      return;
+    }
+    const t = setTimeout(() => {
+      api<{ hits?: { kind: string; label: string; detail: string; page: PageId }[] }>(
+        `/api/search?q=${encodeURIComponent(q)}`,
+      )
+        .then((d) => setSearchHits(Array.isArray(d?.hits) ? d.hits : []))
+        .catch(() => setSearchHits([]));
+    }, 150);
+    return () => clearTimeout(t);
+  }, [cmdOpen, cmdQuery, user]);
 
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
   const [history, setHistory] = useState<HistoryPoint[]>([]);
@@ -134,12 +182,27 @@ export function App() {
     setTimeout(() => setToasts((p) => p.filter((x) => x.id !== id)), 3500);
   }, []);
 
+  const refreshProfile = useCallback(() => {
+    api<{ exposure_mode?: 'direct' | 'tunnel'; cloudflare_enabled?: boolean }>('/api/system/profile')
+      .then((p) => setProfile({
+        exposure_mode: p.exposure_mode === 'tunnel' ? 'tunnel' : 'direct',
+        cloudflare_enabled: !!p.cloudflare_enabled,
+      }))
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     setAuthExpiredHandler(() => setUser(null));
-    api<{ username?: string; initialized?: boolean }>('/api/auth/me')
+    api<{ username?: string; initialized?: boolean; exposure_mode?: 'direct' | 'tunnel'; cloudflare_enabled?: boolean }>('/api/auth/me')
       .then((d) => {
         setInitialized(d?.initialized !== false);
         setUser(d?.username || null);
+        if (d?.username) {
+          setProfile({
+            exposure_mode: d.exposure_mode === 'tunnel' ? 'tunnel' : 'direct',
+            cloudflare_enabled: !!d.cloudflare_enabled,
+          });
+        }
       })
       .catch(() => setUser(null))
       .finally(() => setAuthReady(true));
@@ -183,10 +246,30 @@ export function App() {
     return () => window.removeEventListener('keydown', h);
   }, []);
 
+  const edgeLabel =
+    profile.exposure_mode === 'tunnel'
+      ? 'Tunnels & Access'
+      : profile.cloudflare_enabled
+        ? 'Domains & Tunnels'
+        : 'Domains & HTTPS';
+
+  const navGroups = useMemo(
+    () =>
+      NAV_GROUPS.map((g) => ({
+        ...g,
+        items: g.items.map((item) => (item.id === 'tunnels' ? { ...item, label: edgeLabel } : item)),
+      })),
+    [edgeLabel],
+  );
+  const allNav = useMemo(
+    () => navGroups.flatMap((g) => g.items.map((i) => ({ ...i, group: g.label }))),
+    [navGroups],
+  );
+
   const cmdMatches = useMemo(() => {
     const q = cmdQuery.toLowerCase();
-    return ALL_NAV.filter((i) => !q || i.label.toLowerCase().includes(q) || i.group.toLowerCase().includes(q));
-  }, [cmdQuery]);
+    return allNav.filter((i) => !q || i.label.toLowerCase().includes(q) || i.group.toLowerCase().includes(q));
+  }, [cmdQuery, allNav]);
 
   const jump = (p: PageId) => {
     setPage(p);
@@ -204,6 +287,7 @@ export function App() {
         body: { username: loginUser.trim(), password: loginPass, ...(needTotp ? { totp_code: loginTotp.trim() } : {}) } as any,
       });
       setUser(res.username || loginUser.trim());
+      refreshProfile();
     } catch (err: any) {
       if (err.data?.totp_required) {
         setNeedTotp(true);
@@ -231,7 +315,18 @@ export function App() {
     try {
       const res = await api<{ username?: string; restart_required?: boolean }>('/api/auth/setup', {
         method: 'POST',
-        body: { username: setupUser.trim(), password: setupPass, bind: setupBind } as any,
+        body: {
+          username: setupUser.trim(),
+          password: setupPass,
+          bind: setupBind,
+          exposure_mode: setupMode,
+          cloudflare_enabled: setupMode === 'tunnel' ? true : setupCfEnabled,
+          ...(setupToken.trim() ? { setup_token: setupToken.trim() } : {}),
+        } as any,
+      });
+      setProfile({
+        exposure_mode: setupMode,
+        cloudflare_enabled: setupMode === 'tunnel' ? true : setupCfEnabled,
       });
       setInitialized(true);
       setUser(res.username || setupUser.trim());
@@ -268,6 +363,52 @@ export function App() {
             <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Confirm password</span>
             <input type="password" value={setupPass2} onChange={(e) => setSetupPass2(e.target.value)} required minLength={12} autoComplete="new-password" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13.5px] outline-none focus:border-[#171717]" />
           </label>
+          <label className="mb-3.5 block">
+            <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">One-time setup token</span>
+            <input
+              value={setupToken}
+              onChange={(e) => setSetupToken(e.target.value)}
+              required
+              autoComplete="off"
+              placeholder="Paste token from journalctl -u carbon"
+              className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px] outline-none focus:border-[#171717]"
+            />
+          </label>
+          <div className="mb-4">
+            <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Where is this server?</span>
+            <div className="grid grid-cols-1 gap-2">
+              <button
+                type="button"
+                onClick={() => setSetupMode('direct')}
+                className={`rounded-[8px] border px-3 py-2 text-left text-[12.5px] transition-colors ${
+                  setupMode === 'direct' ? 'border-[#171717] bg-[#f7f7f7]' : 'border-[#ebebeb] hover:bg-[#fafafa]'
+                }`}
+              >
+                <span className="block font-medium text-[#171717]">Public VPS (Recommended)</span>
+                <span className="block text-[11.5px] text-[#8f8f8f]">I have a public IP. Use Nginx + free Let's Encrypt HTTPS.</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setSetupMode('tunnel'); setSetupCfEnabled(true); }}
+                className={`rounded-[8px] border px-3 py-2 text-left text-[12.5px] transition-colors ${
+                  setupMode === 'tunnel' ? 'border-[#171717] bg-[#f7f7f7]' : 'border-[#ebebeb] hover:bg-[#fafafa]'
+                }`}
+              >
+                <span className="block font-medium text-[#171717]">Home PC / Behind NAT (Free Tunnel)</span>
+                <span className="block text-[11.5px] text-[#8f8f8f]">No public IP or open ports. Use free Cloudflare Tunnel.</span>
+              </button>
+            </div>
+            {setupMode === 'direct' && (
+              <label className="mt-2 flex cursor-pointer items-center gap-2 text-[11.5px] text-[#666]">
+                <input
+                  type="checkbox"
+                  checked={setupCfEnabled}
+                  onChange={(e) => setSetupCfEnabled(e.target.checked)}
+                />
+                <span>Also enable Cloudflare Tunnel alongside Nginx (you can toggle this anytime in Settings)</span>
+              </label>
+            )}
+          </div>
           <label className="mb-5 block">
             <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Listen address (applies after service restart)</span>
             <select value={setupBind} onChange={(e) => setSetupBind(e.target.value)} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13.5px] outline-none focus:border-[#171717]">
@@ -370,7 +511,7 @@ export function App() {
     );
   }
 
-  const currentMeta = ALL_NAV.find((i) => i.id === page);
+  const currentMeta = allNav.find((i) => i.id === page);
 
   return (
     <div className="flex min-h-screen bg-[#fafafa] text-[#171717]">
@@ -394,7 +535,7 @@ export function App() {
         </div>
 
         <nav className="flex-1 overflow-y-auto px-2.5 py-3">
-          {NAV_GROUPS.map((g, gi) => (
+          {navGroups.map((g, gi) => (
             <div key={g.label} className={gi > 0 ? 'mt-4' : ''}>
               <div className="mb-1 px-2.5 font-mono text-[10px] font-medium uppercase tracking-[0.06em] text-[#a1a1a1]">
                 {g.label}
@@ -428,15 +569,24 @@ export function App() {
           </div>
           <div className="flex items-center justify-between text-[11.5px] text-[#8f8f8f]">
             <span className="truncate font-mono">{user}</span>
-            <button
-              onClick={async () => {
-                await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
-                setUser(null);
-              }}
-              className="font-medium text-[#0070f3] hover:underline"
-            >
-              Sign out
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setDarkMode((v) => !v)}
+                title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
+                className="rounded p-1 text-[#8f8f8f] hover:bg-[#f2f2f2] hover:text-[#171717]"
+              >
+                {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              </button>
+              <button
+                onClick={async () => {
+                  await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
+                  setUser(null);
+                }}
+                className="font-medium text-[#0070f3] hover:underline"
+              >
+                Sign out
+              </button>
+            </div>
           </div>
         </div>
       </aside>
@@ -470,7 +620,9 @@ export function App() {
           {page === 'containers' && <ContainersPage toast={toast} onJump={jump} />}
           {page === 'databases' && <DatabasesPage toast={toast} onJump={jump} />}
           {page === 'deploys' && <DeploysPage toast={toast} />}
-          {page === 'tunnels' && <TunnelsPage toast={toast} />}
+          {page === 'tunnels' && <DomainsPage toast={toast} onJump={jump} onProfileChange={refreshProfile} />}
+          {page === 'monitors' && <MonitorsPage toast={toast} />}
+          {page === 'security' && <SecurityPage toast={toast} />}
           {page === 'processes' && <ProcessesPage toast={toast} />}
           {page === 'logs' && <SystemLogsPage toast={toast} />}
           {page === 'firewall' && <FirewallPage toast={toast} />}
@@ -483,7 +635,7 @@ export function App() {
           {page === 'hardware' && <HardwarePage />}
           {page === 'agents' && <AgentsPage toast={toast} />}
           {page === 'activity' && <ActivityPage />}
-          {page === 'settings' && <SettingsPage toast={toast} />}
+          {page === 'settings' && <SettingsPage toast={toast} onProfileChange={refreshProfile} />}
           {page === 'sites' && <SitesPage toast={toast} />}
           </React.Suspense>
         </main>
@@ -521,7 +673,7 @@ export function App() {
                 autoFocus
                 value={cmdQuery}
                 onChange={(e) => setCmdQuery(e.target.value)}
-                placeholder="Jump to any page…"
+                placeholder="Search pages, sites, deploys, cron jobs, backups…"
                 className="h-12 flex-1 px-3 text-[14px] outline-none"
               />
             </div>
@@ -539,6 +691,26 @@ export function App() {
                   </button>
                 );
               })}
+              {searchHits.length > 0 && (
+                <>
+                  <div className="mt-1.5 border-t border-[#ebebeb] px-3 pt-2 pb-1 font-mono text-[10px] uppercase tracking-[0.06em] text-[#8f8f8f]">
+                    Resources
+                  </div>
+                  {searchHits.map((h, i) => (
+                    <button
+                      key={`${h.kind}-${h.label}-${i}`}
+                      onClick={() => jump(h.page)}
+                      className="flex w-full items-center justify-between gap-2 rounded-[6px] px-3 py-2 text-left text-[13px] text-[#171717] hover:bg-[#f2f2f2]"
+                    >
+                      <span className="min-w-0 truncate">
+                        <span className="font-medium">{h.label}</span>
+                        {h.detail && <span className="ml-2 text-[11.5px] text-[#8f8f8f]">{h.detail}</span>}
+                      </span>
+                      <span className="shrink-0 font-mono text-[11px] text-[#8f8f8f]">{h.kind}</span>
+                    </button>
+                  ))}
+                </>
+              )}
             </div>
           </div>
         </div>

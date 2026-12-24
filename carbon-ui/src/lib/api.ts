@@ -40,6 +40,8 @@ export type PageId =
   | 'databases'
   | 'deploys'
   | 'tunnels'
+  | 'monitors'
+  | 'security'
   | 'processes'
   | 'logs'
   | 'firewall'
