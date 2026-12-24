@@ -1,0 +1,204 @@
+//! Unified app publishing layer across Direct VPS (`sites.rs` + Nginx) and
+//! Cloudflare Tunnel (`tunnel.rs`). Callers supply a single contract; the
+//! backend routes to the chosen mode (or the server's default `exposure_mode`).
+
+use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
+use serde::{Deserialize, Serialize};
+
+use crate::auth::{AuthState, ExposureMode};
+
+#[derive(Deserialize)]
+pub struct UnifiedPublishRequest {
+    /// Short human name or subdomain label (e.g. `myapp`).
+    pub name: String,
+    /// Full hostname for `direct` mode (e.g. `app.example.com`). Optional for
+    /// `tunnel` mode (falls back to `<name>.<zone_name>`).
+    #[serde(default)]
+    pub host: Option<String>,
+    /// Local upstream URL (e.g. `http://127.0.0.1:3000`).
+    pub upstream_url: String,
+    /// Optional override: `"direct"` or `"tunnel"`. Defaults to `exposure_mode`.
+    #[serde(default)]
+    pub mode: Option<ExposureMode>,
+    /// Tunnel mode only: create a Cloudflare Access email-OTP policy.
+    #[serde(default)]
+    pub protect_access: Option<bool>,
+    #[serde(default)]
+    pub allow_email: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct PublishCapabilities {
+    pub default_mode: ExposureMode,
+    pub cloudflare_enabled: bool,
+    pub cf_configured: bool,
+    pub available_modes: Vec<&'static str>,
+}
+
+pub fn available_modes(cloudflare_enabled: bool) -> Vec<&'static str> {
+    if cloudflare_enabled {
+        vec!["direct", "tunnel"]
+    } else {
+        vec!["direct"]
+    }
+}
+
+/// `GET /api/publish` — returns the effective publishing modes and readiness.
+pub async fn get_publish_info(State(auth): State<AuthState>) -> impl IntoResponse {
+    let (default_mode, cloudflare_enabled) = {
+        let cfg = auth.config.lock().unwrap_or_else(|e| e.into_inner());
+        (cfg.exposure_mode.clone(), cfg.cloudflare_enabled)
+    };
+    Json(PublishCapabilities {
+        default_mode,
+        cloudflare_enabled,
+        cf_configured: crate::tunnel::load_cf_config().is_some(),
+        available_modes: available_modes(cloudflare_enabled),
+    })
+}
+
+/// `POST /api/publish` — unified publish entrypoint routing to Nginx (`direct`)
+/// or Cloudflare Tunnel (`tunnel`).
+pub async fn publish_app(
+    State(auth): State<AuthState>,
+    Json(req): Json<UnifiedPublishRequest>,
+) -> impl IntoResponse {
+    let (default_mode, cloudflare_enabled) = {
+        let cfg = auth.config.lock().unwrap_or_else(|e| e.into_inner());
+        (cfg.exposure_mode.clone(), cfg.cloudflare_enabled)
+    };
+    let mode = req.mode.unwrap_or(default_mode);
+    let upstream = req.upstream_url.trim().to_string();
+    if !crate::sites::is_valid_proxy_target(&upstream) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "upstream_url must be a valid http:// or https:// URL" })),
+        )
+            .into_response();
+    }
+
+    match mode {
+        ExposureMode::Direct => {
+            let domain = req
+                .host
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| req.name.trim());
+            if !crate::sites::is_valid_domain(domain) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": "a valid domain is required for direct mode" })),
+                )
+                    .into_response();
+            }
+            let site_body = crate::sites::CreateSiteBody {
+                name: Some(crate::sites::slugify(&req.name)),
+                domains: vec![domain.to_string()],
+                docroot: None,
+                proxy_to: Some(upstream),
+                ssl_cert: None,
+                ssl_key: None,
+            };
+            let resp = crate::sites::create_site(Json(site_body))
+                .await
+                .into_response();
+            if resp.status().is_success() {
+                crate::activity::record(
+                    "publish.direct",
+                    &format!("published {domain} via nginx"),
+                    "ok",
+                );
+            }
+            resp
+        }
+        ExposureMode::Tunnel => {
+            if !cloudflare_enabled {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error": "Cloudflare Tunnel is disabled — enable it in Settings to publish via tunnel"
+                    })),
+                )
+                    .into_response();
+            }
+            let subdomain = req
+                .host
+                .as_deref()
+                .and_then(|h| h.split('.').next())
+                .unwrap_or(&req.name)
+                .trim()
+                .to_ascii_lowercase();
+            let cf_req = crate::tunnel::PublishRequest {
+                subdomain: subdomain.clone(),
+                service: upstream,
+                protect_access: req.protect_access,
+                allow_email: req.allow_email,
+            };
+            let resp = crate::tunnel::publish_route(Json(cf_req))
+                .await
+                .into_response();
+            if resp.status().is_success() {
+                crate::activity::record(
+                    "publish.tunnel",
+                    &format!("published {subdomain} via cloudflare tunnel"),
+                    "ok",
+                );
+            }
+            resp
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn available_modes_reflects_cloudflare_toggle() {
+        assert_eq!(available_modes(false), vec!["direct"]);
+        assert_eq!(available_modes(true), vec!["direct", "tunnel"]);
+    }
+
+    #[tokio::test]
+    async fn publish_rejects_tunnel_when_cloudflare_disabled() {
+        let mut cfg = crate::auth::default_config("tester", "strong-password-123");
+        cfg.exposure_mode = ExposureMode::Direct;
+        cfg.cloudflare_enabled = false;
+        let auth = crate::auth::AuthState::from_config_for_test(cfg);
+        let resp = publish_app(
+            axum::extract::State(auth),
+            Json(UnifiedPublishRequest {
+                name: "app".into(),
+                host: Some("app.example.com".into()),
+                upstream_url: "http://127.0.0.1:3000".into(),
+                mode: Some(ExposureMode::Tunnel),
+                protect_access: None,
+                allow_email: None,
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn publish_rejects_invalid_upstream_url() {
+        let cfg = crate::auth::default_config("tester", "strong-password-123");
+        let auth = crate::auth::AuthState::from_config_for_test(cfg);
+        let resp = publish_app(
+            axum::extract::State(auth),
+            Json(UnifiedPublishRequest {
+                name: "app".into(),
+                host: Some("app.example.com".into()),
+                upstream_url: "ftp://127.0.0.1:21".into(),
+                mode: Some(ExposureMode::Direct),
+                protect_access: None,
+                allow_email: None,
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+}
