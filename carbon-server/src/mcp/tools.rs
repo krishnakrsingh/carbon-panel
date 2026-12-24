@@ -128,6 +128,7 @@ fn tool_error(message: impl Into<String>) -> CallToolResult {
 
 /// Append an entry to the panel activity log for this tool invocation.
 fn audit(auth: &McpAuth, tool: &str, detail: &str) {
+    super::policy::record_tool(&auth.token_id, tool);
     let detail = if detail.is_empty() {
         tool.to_string()
     } else {
@@ -293,9 +294,9 @@ where
 fn required_scope(tool: &str) -> Option<&'static str> {
     Some(match tool {
         // File-system surface.
-        "list_directory" | "read_file" | "search_files" | "write_file" | "make_directory"
-        | "move_path" | "delete_path" | "bulk_delete" | "chmod_path" | "compress_paths"
-        | "extract_archive" => "files",
+        "list_directory" | "read_file" | "search_files" | "write_file" | "patch_file"
+        | "make_directory" | "move_path" | "delete_path" | "bulk_delete" | "chmod_path"
+        | "compress_paths" | "extract_archive" => "files",
         // Mutating infrastructure: containers, services, deploys, cron, backups, tunnels.
         "compose_up"
         | "pull_image"
@@ -322,12 +323,20 @@ fn required_scope(tool: &str) -> Option<&'static str> {
         | "test_tunnel"
         | "create_database"
         | "drop_database"
+        | "create_db_user"
+        | "drop_db_user"
+        | "kill_db_query"
+        | "export_migration_bundle"
+        | "append_runbook_note"
+        | "undo_change"
         | "set_stack_env"
         | "publish_stack_site" => "deploy",
-        // Guarded shell.
-        "run_command" => "exec",
+        // Guarded shell & async jobs.
+        "run_command" | "start_job" | "kill_job" | "batch_exec" => "exec",
         // Host-level hazards.
-        "system_power" | "signal_process" | "apply_firewall_rule" => "admin",
+        "system_power" | "signal_process" | "apply_firewall_rule" | "ban_ip" | "unban_ip" => {
+            "admin"
+        }
         // Identity probe: any authenticated token.
         "whoami" => return None,
         // Everything else is a read.
@@ -689,6 +698,75 @@ input!(
     PowerInput {
         /// `reboot` or `poweroff`.
         pub action: String,
+    }
+);
+
+input!(
+    /// Switch default exposure mode and optional Cloudflare Tunnel toggle.
+    SetExposureModeInput {
+        /// `direct` or `tunnel`.
+        pub exposure_mode: String,
+        #[serde(default)]
+        pub cloudflare_enabled: Option<bool>,
+        #[serde(default)]
+        pub public_url: Option<String>,
+    }
+);
+
+input!(
+    /// Check DNS propagation for a domain against this VPS public IP.
+    DnsCheckInput {
+        pub host: String,
+    }
+);
+
+input!(
+    /// Unified publish across Direct VPS (Nginx) and Cloudflare Tunnel.
+    PublishAppInput {
+        pub name: String,
+        #[serde(default)]
+        pub host: Option<String>,
+        pub upstream_url: String,
+        #[serde(default)]
+        pub mode: Option<String>,
+        #[serde(default)]
+        pub protect_access: Option<bool>,
+        #[serde(default)]
+        pub allow_email: Option<String>,
+    }
+);
+
+input!(
+    /// Shallow-clone a Git repository and auto-detect stack/Dockerfile.
+    DetectRepoInput {
+        pub repo_url: String,
+        #[serde(default)]
+        pub branch: Option<String>,
+    }
+);
+
+input!(
+    /// Roll back a deploy pipeline to its previous retained image tag.
+    RollbackDeployInput {
+        pub id: String,
+    }
+);
+
+input!(
+    /// One-click install `cloudflared` and bootstrap a named Cloudflare Tunnel.
+    TunnelBootstrapInput {
+        pub api_token: String,
+        pub account_id: String,
+        pub zone_id: String,
+        pub zone_name: String,
+        #[serde(default)]
+        pub tunnel_id: Option<String>,
+        #[serde(default)]
+        pub tunnel_name: Option<String>,
+        #[serde(default)]
+        pub expose_panel: Option<bool>,
+        #[serde(default)]
+        pub allow_email: Option<String>,
     }
 );
 
@@ -1628,6 +1706,9 @@ impl CarbonMcp {
                 build_command: input.build_command,
                 domain: input.domain,
                 dockerfile: input.dockerfile,
+                health_path: None,
+                auto_publish: None,
+                generated_dockerfile: None,
             },
         )))
         .await)
@@ -2004,7 +2085,772 @@ impl CarbonMcp {
         )))
         .await)
     }
+
+    // ----- v3 dual-mode: profile, edge, detect, rollback -------------------
+
+    #[tool(
+        description = "Return the server exposure profile (direct vs tunnel), cloudflare_enabled toggle, public URL/IP, and host capabilities."
+    )]
+    async fn get_server_profile(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let _auth = guard!(ctx, "read");
+        let Some(auth_state) = crate::profile::global_auth() else {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "auth state not initialised",
+            )]));
+        };
+        Ok(respond(crate::profile::get_profile(axum::extract::State(
+            auth_state,
+        )))
+        .await)
+    }
+
+    #[tool(
+        description = "Switch the default exposure_mode (direct or tunnel) and/or toggle cloudflare_enabled.",
+        annotations(destructive_hint = false)
+    )]
+    async fn set_exposure_mode(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<SetExposureModeInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "admin");
+        let mode = match input.exposure_mode.trim().to_ascii_lowercase().as_str() {
+            "direct" => crate::auth::ExposureMode::Direct,
+            "tunnel" => crate::auth::ExposureMode::Tunnel,
+            _ => {
+                return Ok(CallToolResult::error(vec![ContentBlock::text(
+                    "exposure_mode must be 'direct' or 'tunnel'",
+                )]));
+            }
+        };
+        let detail = format!("mode={:?} cf={:?}", mode, input.cloudflare_enabled);
+        approval_gate!(auth, "set_exposure_mode", &detail);
+        audit(&auth, "set_exposure_mode", &detail);
+        let Some(auth_state) = crate::profile::global_auth() else {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "auth state not initialised",
+            )]));
+        };
+        Ok(respond(crate::profile::update_profile(
+            axum::extract::State(auth_state),
+            AxumJson(crate::profile::UpdateProfileRequest {
+                exposure_mode: Some(mode),
+                cloudflare_enabled: input.cloudflare_enabled,
+                public_url: input.public_url,
+                onboarding_done: None,
+            }),
+        ))
+        .await)
+    }
+
+    #[tool(
+        description = "Check DNS A/AAAA propagation for a domain against this VPS public IPv4 address."
+    )]
+    async fn check_dns_propagation(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<DnsCheckInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let _auth = guard!(ctx, "read");
+        match crate::dns_check::check_host(&input.host).await {
+            Ok(res) => Ok(CallToolResult::success(vec![ContentBlock::text(
+                serde_json::to_string_pretty(&res).unwrap_or_default(),
+            )])),
+            Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        }
+    }
+
+    #[tool(
+        description = "Unified publish across Direct VPS (Nginx) and Cloudflare Tunnel using the server's active exposure profile.",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
+    async fn publish_app(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<PublishAppInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "deploy");
+        let mode = match input.mode.as_deref().map(|s| s.trim().to_ascii_lowercase()) {
+            Some(ref m) if m == "direct" => Some(crate::auth::ExposureMode::Direct),
+            Some(ref m) if m == "tunnel" => Some(crate::auth::ExposureMode::Tunnel),
+            Some(_) => {
+                return Ok(CallToolResult::error(vec![ContentBlock::text(
+                    "mode must be 'direct' or 'tunnel'",
+                )]));
+            }
+            None => None,
+        };
+        let detail = format!("{} -> {}", input.name, input.upstream_url);
+        approval_gate!(auth, "publish_app", &detail);
+        audit(&auth, "publish_app", &detail);
+        let Some(auth_state) = crate::profile::global_auth() else {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "auth state not initialised",
+            )]));
+        };
+        Ok(respond(crate::publish::publish_app(
+            axum::extract::State(auth_state),
+            AxumJson(crate::publish::UnifiedPublishRequest {
+                name: input.name,
+                host: input.host,
+                upstream_url: input.upstream_url,
+                mode,
+                protect_access: input.protect_access,
+                allow_email: input.allow_email,
+            }),
+        ))
+        .await)
+    }
+
+    #[tool(
+        description = "Shallow-clone a Git repository and auto-detect its stack, port, and suggested Dockerfile.carbon."
+    )]
+    async fn detect_repo_stack(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<DetectRepoInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let _auth = guard!(ctx, "read");
+        match crate::deploys::detect_repo_url(&input.repo_url, input.branch.as_deref()).await {
+            Ok(det) => Ok(CallToolResult::success(vec![ContentBlock::text(
+                serde_json::to_string_pretty(&det).unwrap_or_default(),
+            )])),
+            Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        }
+    }
+
+    #[tool(
+        description = "Roll back a deploy pipeline to its previous retained Docker image (:prev).",
+        annotations(destructive_hint = true)
+    )]
+    async fn rollback_deploy(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<RollbackDeployInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "deploy");
+        approval_gate!(auth, "rollback_deploy", &input.id);
+        audit(&auth, "rollback_deploy", &input.id);
+        match crate::deploys::rollback_by_id(&input.id).await {
+            Ok(p) => Ok(CallToolResult::success(vec![ContentBlock::text(
+                serde_json::to_string_pretty(&p).unwrap_or_default(),
+            )])),
+            Err(e) => Ok(CallToolResult::error(vec![ContentBlock::text(e)])),
+        }
+    }
+
+    #[tool(
+        description = "Install cloudflared (if missing), create or reuse a named Cloudflare Tunnel, write a 0600 systemd unit, and enable Cloudflare Tunnel mode.",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
+    async fn tunnel_bootstrap(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<TunnelBootstrapInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "admin");
+        let detail = format!("zone={} account={}", input.zone_name, input.account_id);
+        approval_gate!(auth, "tunnel_bootstrap", &detail);
+        audit(&auth, "tunnel_bootstrap", &detail);
+        let Some(auth_state) = crate::profile::global_auth() else {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "auth state not initialised",
+            )]));
+        };
+        Ok(respond(crate::tunnel::bootstrap(
+            axum::extract::State(auth_state),
+            AxumJson(crate::tunnel::BootstrapRequest {
+                api_token: input.api_token,
+                account_id: input.account_id,
+                zone_id: input.zone_id,
+                zone_name: input.zone_name,
+                tunnel_id: input.tunnel_id,
+                tunnel_name: input.tunnel_name,
+                expose_panel: input.expose_panel,
+                allow_email: input.allow_email,
+            }),
+        ))
+        .await)
+    }
+
+    // ---- Carbon v4: Database Suite + Pro Security + Monitoring + Migration ----
+
+    #[tool(description = "List users/roles/ACLs on a managed database container.")]
+    async fn list_db_users(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<IdInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "read");
+        audit(&auth, "list_db_users", &input.id);
+        Ok(respond(crate::db_ops::list_users(AxumPath(input.id))).await)
+    }
+
+    #[tool(
+        description = "Create a database user/role with read, readwrite, or admin privilege preset.",
+        annotations(destructive_hint = false)
+    )]
+    async fn create_db_user(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<DbUserCreateInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "deploy");
+        let detail = format!(
+            "{} user={} priv={:?}",
+            input.id, input.username, input.privilege
+        );
+        approval_gate!(auth, "create_db_user", &detail);
+        audit(&auth, "create_db_user", &detail);
+        Ok(respond(crate::db_ops::create_user(
+            AxumPath(input.id),
+            AxumJson(crate::db_ops::CreateUserBody {
+                username: input.username,
+                password: input.password,
+                database: input.database,
+                privilege: input.privilege,
+                host: input.host,
+            }),
+        ))
+        .await)
+    }
+
+    #[tool(
+        description = "Drop a non-reserved database user/role from a managed database container.",
+        annotations(destructive_hint = true)
+    )]
+    async fn drop_db_user(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<DbUserDropInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "deploy");
+        let detail = format!("{} user={}", input.id, input.username);
+        approval_gate!(auth, "drop_db_user", &detail);
+        audit(&auth, "drop_db_user", &detail);
+        let mut q = std::collections::HashMap::new();
+        if let Some(h) = input.host {
+            q.insert("host".to_string(), h);
+        }
+        Ok(respond(crate::db_ops::drop_user(
+            AxumPath((input.id, input.username)),
+            AxumQuery(q),
+        ))
+        .await)
+    }
+
+    #[tool(
+        description = "Inspect table/collection sizes and health stats for a database container."
+    )]
+    async fn get_db_stats(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<IdInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "read");
+        audit(&auth, "get_db_stats", &input.id);
+        Ok(respond(crate::db_ops::get_stats(
+            AxumPath(input.id),
+            AxumQuery(std::collections::HashMap::new()),
+        ))
+        .await)
+    }
+
+    #[tool(description = "List active queries/connections inside a database container.")]
+    async fn list_db_processes(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<IdInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "read");
+        audit(&auth, "list_db_processes", &input.id);
+        Ok(respond(crate::db_ops::list_processes(AxumPath(input.id))).await)
+    }
+
+    #[tool(
+        description = "Terminate an active database query/connection by PID.",
+        annotations(destructive_hint = true)
+    )]
+    async fn kill_db_query(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<DbKillInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "deploy");
+        let detail = format!("{} pid={}", input.id, input.pid);
+        approval_gate!(auth, "kill_db_query", &detail);
+        audit(&auth, "kill_db_query", &detail);
+        Ok(respond(crate::db_ops::kill_process(AxumPath((input.id, input.pid)))).await)
+    }
+
+    #[tool(
+        description = "Run the Carbon security risk audit and return a 0-100 posture score with findings."
+    )]
+    async fn get_security_audit(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "read");
+        audit(&auth, "get_security_audit", "host");
+        let Some(auth_state) = crate::profile::global_auth() else {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(
+                "auth state not initialised",
+            )]));
+        };
+        Ok(
+            respond(crate::security_audit::run_audit(axum::extract::State(
+                auth_state,
+            )))
+            .await,
+        )
+    }
+
+    #[tool(description = "Inspect recent WAF blocked requests (403/429/444) and top attacker IPs.")]
+    async fn get_waf_hits(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "read");
+        audit(&auth, "get_waf_hits", "nginx");
+        Ok(respond(crate::waf::get_waf_hits(AxumQuery(
+            std::collections::HashMap::new(),
+        )))
+        .await)
+    }
+
+    #[tool(
+        description = "Ban an IP address in Carbon's persistent ban list (and optional fail2ban jail).",
+        annotations(destructive_hint = true)
+    )]
+    async fn ban_ip(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<BanIpInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "admin");
+        let detail = format!("ip={} jail={:?}", input.ip, input.jail);
+        approval_gate!(auth, "ban_ip", &detail);
+        audit(&auth, "ban_ip", &detail);
+        Ok(respond(crate::fail2ban::ban_ip(AxumJson(
+            crate::fail2ban::BanBody {
+                ip: input.ip,
+                jail: input.jail,
+                reason: input.reason,
+                ttl_hours: input.ttl_hours,
+            },
+        )))
+        .await)
+    }
+
+    #[tool(
+        description = "Remove an IP address from Carbon's persistent ban list and fail2ban jails.",
+        annotations(destructive_hint = false)
+    )]
+    async fn unban_ip(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<IdInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "admin");
+        approval_gate!(auth, "unban_ip", &input.id);
+        audit(&auth, "unban_ip", &input.id);
+        Ok(respond(crate::fail2ban::unban_ip(AxumPath(input.id))).await)
+    }
+
+    #[tool(description = "List file-integrity tamper watches and last detected changes.")]
+    async fn list_tamper_watches(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "read");
+        audit(&auth, "list_tamper_watches", "all");
+        Ok(respond(crate::tamper::list_watches()).await)
+    }
+
+    #[tool(description = "List uptime monitors, latency, and uptime percentages.")]
+    async fn list_monitors(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "read");
+        audit(&auth, "list_monitors", "all");
+        Ok(respond(crate::monitors::list_monitors()).await)
+    }
+
+    #[tool(
+        description = "Get traffic analytics (status buckets, top paths, top IPs, bots) for a managed Nginx site."
+    )]
+    async fn get_site_analytics(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<IdInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "read");
+        audit(&auth, "get_site_analytics", &input.id);
+        Ok(respond(crate::site_analytics::get_site_analytics(AxumPath(
+            input.id,
+        )))
+        .await)
+    }
+
+    #[tool(
+        description = "Export a checksummed whole-host Carbon configuration migration bundle.",
+        annotations(destructive_hint = false)
+    )]
+    async fn export_migration_bundle(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "deploy");
+        approval_gate!(auth, "export_migration_bundle", "host");
+        audit(&auth, "export_migration_bundle", "host");
+        Ok(respond(crate::migration::export_migration_bundle()).await)
+    }
+
+    // ---- MCP Power-Up: SRE Triage, Surgical Patch, Async Jobs, Undo, Runbook ----
+
+    #[tool(
+        description = "One-call parallel host triage: telemetry, doctor checks, security posture score, listening ports, monitors, and runbook summary."
+    )]
+    async fn host_triage(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "read");
+        audit(&auth, "host_triage", "host");
+        let (telemetry, ports, monitors) = tokio::join!(
+            json_body(crate::telemetry::get_telemetry()),
+            json_body(crate::network::list_ports()),
+            json_body(crate::monitors::list_monitors()),
+        );
+        let audit_score = if let Some(st) = crate::profile::global_auth() {
+            json_body(crate::security_audit::run_audit(axum::extract::State(st)))
+                .await
+                .ok()
+        } else {
+            None
+        };
+        Ok(CallToolResult::structured(serde_json::json!({
+            "telemetry": telemetry.ok(),
+            "security_audit": audit_score,
+            "ports": ports.ok(),
+            "monitors": monitors.ok(),
+            "live_sessions": super::policy::list_sessions(),
+            "runbook_excerpt": super::runbook::read_runbook().chars().take(1200).collect::<String>(),
+        })))
+    }
+
+    #[tool(
+        description = "Surgical exact search-and-replace inside a file (auto-records an undo snapshot; supports dry_run preview)."
+    )]
+    async fn patch_file(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<PatchFileInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "files");
+        audit(&auth, "patch_file", &input.path);
+        let path = std::path::PathBuf::from(input.path.trim());
+        if !crate::files::is_safe_path(&path) {
+            return Ok(tool_error("unsafe file path"));
+        }
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            return Ok(tool_error(format!("cannot read {}", input.path)));
+        };
+        let matches = content.matches(&input.target).count();
+        if matches == 0 {
+            return Ok(tool_error("target string not found in file"));
+        }
+        if matches > 1 && !input.replace_all.unwrap_or(false) {
+            return Ok(tool_error(format!(
+                "target string matched {matches} times; pass more context or set replace_all: true"
+            )));
+        }
+        let updated = if input.replace_all.unwrap_or(false) {
+            content.replace(&input.target, &input.replacement)
+        } else {
+            content.replacen(&input.target, &input.replacement, 1)
+        };
+        if input.dry_run.unwrap_or(false) {
+            return Ok(CallToolResult::structured(serde_json::json!({
+                "dry_run": true,
+                "path": input.path,
+                "matches": matches,
+                "bytes_before": content.len(),
+                "bytes_after": updated.len(),
+            })));
+        }
+        let undo_id = super::undo::record_snapshot("patch_file", &path);
+        if let Err(e) = crate::paths::atomic_write(&path, updated) {
+            return Ok(tool_error(format!("failed to write file: {e}")));
+        }
+        Ok(CallToolResult::structured(serde_json::json!({
+            "status": "patched",
+            "path": input.path,
+            "matches": matches,
+            "undo_id": undo_id,
+        })))
+    }
+
+    #[tool(
+        description = "Start a non-blocking async background shell job (prevents 60s MCP client timeouts on docker build / apt upgrade)."
+    )]
+    async fn start_job(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<StartJobInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "exec");
+        let detail = input.command.chars().take(160).collect::<String>();
+        approval_gate!(auth, "start_job", &detail);
+        audit(&auth, "start_job", &detail);
+        let cwd = input.cwd.unwrap_or_else(|| self.state.workspace.clone());
+        match super::jobs::start_job(input.command, cwd) {
+            Ok(snap) => Ok(CallToolResult::structured(serde_json::json!(snap))),
+            Err(e) => Ok(tool_error(e)),
+        }
+    }
+
+    #[tool(description = "List running and recent async background jobs.")]
+    async fn list_jobs(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "read");
+        audit(&auth, "list_jobs", "all");
+        Ok(CallToolResult::structured(serde_json::json!(
+            super::jobs::list_jobs()
+        )))
+    }
+
+    #[tool(description = "Fetch status, exit code, and trailing logs of an async background job.")]
+    async fn tail_job_logs(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<IdInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "read");
+        audit(&auth, "tail_job_logs", &input.id);
+        match super::jobs::get_job(&input.id) {
+            Some(snap) => Ok(CallToolResult::structured(serde_json::json!(snap))),
+            None => Ok(tool_error("job not found")),
+        }
+    }
+
+    #[tool(
+        description = "Kill a running async background job process group.",
+        annotations(destructive_hint = true)
+    )]
+    async fn kill_job(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<IdInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "exec");
+        approval_gate!(auth, "kill_job", &input.id);
+        audit(&auth, "kill_job", &input.id);
+        Ok(CallToolResult::structured(serde_json::json!({
+            "killed": super::jobs::kill_job(&input.id),
+            "id": input.id,
+        })))
+    }
+
+    #[tool(
+        description = "Run an ordered list of shell commands sequentially with per-step timing and optional stop_on_error."
+    )]
+    async fn batch_exec(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<BatchExecInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "exec");
+        let summary = format!("{} step(s)", input.commands.len());
+        approval_gate!(auth, "batch_exec", &summary);
+        audit(&auth, "batch_exec", &summary);
+        let cwd = input.cwd.unwrap_or_else(|| self.state.workspace.clone());
+        let stop_on_error = input.stop_on_error.unwrap_or(true);
+        let mut results = Vec::new();
+        for cmd in input.commands.into_iter().take(15) {
+            let req = exec::ExecRequest {
+                command: &cmd,
+                cwd: &cwd,
+                timeout: Some(Duration::from_secs(60)),
+                env: None,
+            };
+            match exec::run(self.state.exec, req).await {
+                Ok(out) => {
+                    let failed = out.exit_code != Some(0) || out.timed_out;
+                    results.push(serde_json::json!({ "command": cmd, "outcome": out }));
+                    if failed && stop_on_error {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    results.push(serde_json::json!({ "command": cmd, "error": e }));
+                    if stop_on_error {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(CallToolResult::structured(
+            serde_json::json!({ "results": results }),
+        ))
+    }
+
+    #[tool(
+        description = "Read the persistent server runbook (host notes, ports, backups, conventions)."
+    )]
+    async fn get_runbook(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "read");
+        audit(&auth, "get_runbook", "read");
+        Ok(CallToolResult::structured(serde_json::json!({
+            "content": super::runbook::read_runbook(),
+        })))
+    }
+
+    #[tool(
+        description = "Append a durable operational note to the server runbook for future agents."
+    )]
+    async fn append_runbook_note(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<RunbookNoteInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "deploy");
+        approval_gate!(auth, "append_runbook_note", &input.note);
+        audit(&auth, "append_runbook_note", &input.note);
+        match super::runbook::append_note(&input.note) {
+            Ok(_) => Ok(CallToolResult::structured(
+                serde_json::json!({ "status": "appended" }),
+            )),
+            Err(e) => Ok(tool_error(e)),
+        }
+    }
+
+    #[tool(description = "List recent reversible undo snapshots captured before agent file edits.")]
+    async fn list_undo_snapshots(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "read");
+        audit(&auth, "list_undo_snapshots", "all");
+        let items: Vec<serde_json::Value> = super::undo::list_undo()
+            .into_iter()
+            .rev()
+            .map(|u| {
+                serde_json::json!({
+                    "id": u.id,
+                    "tool": u.tool,
+                    "target_path": u.target_path,
+                    "created_epoch": u.created_epoch,
+                    "prev_bytes_len": u.prev_bytes_len,
+                })
+            })
+            .collect();
+        Ok(CallToolResult::structured(serde_json::json!(items)))
+    }
+
+    #[tool(
+        description = "Restore a file to its previous state from an undo snapshot ID.",
+        annotations(destructive_hint = true)
+    )]
+    async fn undo_change(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<IdInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "deploy");
+        approval_gate!(auth, "undo_change", &input.id);
+        audit(&auth, "undo_change", &input.id);
+        match super::undo::restore_snapshot(&input.id) {
+            Ok(path) => Ok(CallToolResult::structured(
+                serde_json::json!({ "status": "restored", "path": path }),
+            )),
+            Err(e) => Ok(tool_error(e)),
+        }
+    }
 }
+
+input!(
+    /// Exact search-and-replace patch for a file.
+    PatchFileInput {
+        pub path: String,
+        pub target: String,
+        pub replacement: String,
+        pub replace_all: Option<bool>,
+        pub dry_run: Option<bool>,
+    }
+);
+
+input!(
+    /// Start an async background shell job.
+    StartJobInput {
+        pub command: String,
+        pub cwd: Option<String>,
+    }
+);
+
+input!(
+    /// Ordered multi-step shell script.
+    BatchExecInput {
+        pub commands: Vec<String>,
+        pub cwd: Option<String>,
+        pub stop_on_error: Option<bool>,
+    }
+);
+
+input!(
+    /// Durable note appended to the server runbook.
+    RunbookNoteInput {
+        pub note: String,
+    }
+);
+
+input!(
+    /// Create a DB user with optional password, database, privilege preset, and host pattern.
+    DbUserCreateInput {
+        pub id: String,
+        pub username: String,
+        pub password: Option<String>,
+        pub database: Option<String>,
+        pub privilege: Option<String>,
+        pub host: Option<String>,
+    }
+);
+
+input!(
+    /// Drop a DB user by container id and username.
+    DbUserDropInput {
+        pub id: String,
+        pub username: String,
+        pub host: Option<String>,
+    }
+);
+
+input!(
+    /// Terminate a DB query/connection PID.
+    DbKillInput {
+        pub id: String,
+        pub pid: u64,
+    }
+);
+
+input!(
+    /// Ban an IP address with optional fail2ban jail, reason, and TTL hours.
+    BanIpInput {
+        pub ip: String,
+        pub jail: Option<String>,
+        pub reason: Option<String>,
+        pub ttl_hours: Option<u64>,
+    }
+);
 
 // ---------------------------------------------------------------------------
 // Prompt surface
@@ -2147,6 +2993,11 @@ const RESOURCE_PORTS: &str = "carbon://system/ports";
 const RESOURCE_OVERVIEW: &str = "carbon://system/overview";
 const RESOURCE_CAPABILITIES: &str = "carbon://system/capabilities";
 const RESOURCE_MCP_INFO: &str = "carbon://mcp/info";
+const RESOURCE_RUNBOOK: &str = "carbon://agent/runbook";
+const RESOURCE_SECURITY_AUDIT: &str = "carbon://security/audit";
+const RESOURCE_DATABASES: &str = "carbon://databases/list";
+const RESOURCE_MONITORS: &str = "carbon://monitors/status";
+const RESOURCE_APPROVALS: &str = "carbon://mcp/approvals/pending";
 const TEMPLATE_JOURNAL: &str = "carbon://journal/{unit}";
 
 /// The concrete, always-available resources.
@@ -2172,6 +3023,21 @@ fn resource_catalog() -> Vec<Resource> {
             .with_mime_type("application/json"),
         Resource::new(RESOURCE_MCP_INFO, "MCP session info")
             .with_description("Identity, granted scopes and exec limits for the calling token.")
+            .with_mime_type("application/json"),
+        Resource::new(RESOURCE_RUNBOOK, "Agent server runbook")
+            .with_description("Persistent markdown notes describing ports, backups, conventions, and do-not-touch rules.")
+            .with_mime_type("text/markdown"),
+        Resource::new(RESOURCE_SECURITY_AUDIT, "Security posture audit")
+            .with_description("Live 0-100 host security score and remediation findings.")
+            .with_mime_type("application/json"),
+        Resource::new(RESOURCE_DATABASES, "Database instances")
+            .with_description("Detected database engines, exposure status, and capabilities.")
+            .with_mime_type("application/json"),
+        Resource::new(RESOURCE_MONITORS, "Uptime monitors")
+            .with_description("Active HTTP/TCP monitors with uptime % and latency.")
+            .with_mime_type("application/json"),
+        Resource::new(RESOURCE_APPROVALS, "Pending MCP approvals")
+            .with_description("Approval requests currently awaiting operator confirmation.")
             .with_mime_type("application/json"),
     ]
 }
@@ -2341,6 +3207,20 @@ impl ServerHandler for CarbonMcp {
             RESOURCE_ACTIVITY => json_body(crate::activity::list_activity()).await,
             RESOURCE_SERVICES => json_body(crate::services::list_services()).await,
             RESOURCE_PORTS => json_body(crate::network::list_ports()).await,
+            RESOURCE_RUNBOOK => Ok(serde_json::Value::String(super::runbook::read_runbook())),
+            RESOURCE_SECURITY_AUDIT => {
+                if let Some(st) = crate::profile::global_auth() {
+                    json_body(crate::security_audit::run_audit(axum::extract::State(st))).await
+                } else {
+                    Err("auth state unavailable".to_string())
+                }
+            }
+            RESOURCE_DATABASES => json_body(crate::databases::list_databases()).await,
+            RESOURCE_MONITORS => json_body(crate::monitors::list_monitors()).await,
+            RESOURCE_APPROVALS => Ok(serde_json::json!(super::approvals::list_approvals()
+                .into_iter()
+                .filter(|a| a.status == "pending")
+                .collect::<Vec<_>>())),
             RESOURCE_MCP_INFO => Ok(serde_json::json!({
                 "server": "carbon-panel",
                 "version": env!("CARGO_PKG_VERSION"),

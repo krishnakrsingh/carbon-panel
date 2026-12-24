@@ -21,8 +21,9 @@ pub struct CreateTokenRequest {
     #[serde(default)]
     pub expires_days: Option<u64>,
     /// Require operator approval before gated tools execute.
+    /// Defaults to `true` when omitted and scopes include `exec` or `admin`.
     #[serde(default)]
-    pub require_approval: bool,
+    pub require_approval: Option<bool>,
 }
 
 fn token_json(t: &super::ApiToken) -> serde_json::Value {
@@ -66,9 +67,11 @@ pub async fn list_tokens() -> impl IntoResponse {
 /// token, which is shown to the operator once and never persisted.
 pub async fn create_token(Json(body): Json<CreateTokenRequest>) -> impl IntoResponse {
     let expires = super::TokenStore::expiry_from_days(body.expires_days);
+    let require_approval =
+        super::tokens::resolve_require_approval(&body.scopes, body.require_approval);
     match state()
         .tokens
-        .create(&body.name, body.scopes, expires, body.require_approval)
+        .create(&body.name, body.scopes, expires, require_approval)
     {
         Ok((record, token)) => {
             activity::record(
@@ -111,36 +114,140 @@ pub async fn list_approvals() -> impl IntoResponse {
     Json(super::approvals::list_approvals())
 }
 
-/// `POST /api/mcp/approvals/{id}/{decision}` — decision is `approve` or `deny`.
+/// `POST /api/mcp/approvals/{id}/{decision}` — decision is `approve`, `approve15m`, or `deny`.
 pub async fn decide_approval(
     AxumPath((id, decision)): AxumPath<(String, String)>,
 ) -> impl IntoResponse {
-    let approve = match decision.as_str() {
-        "approve" => true,
-        "deny" => false,
+    let (approve, allow_15m) = match decision.as_str() {
+        "approve" => (true, false),
+        "approve15m" => (true, true),
+        "deny" => (false, false),
         _ => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "decision must be approve or deny" })),
+                Json(json!({ "error": "decision must be approve, approve15m, or deny" })),
             )
                 .into_response()
         }
     };
-    if super::approvals::decide(&id, approve) {
+    if super::approvals::decide_with_mode(&id, approve, allow_15m) {
         activity::record(
             "mcp.approval.decision",
             &format!(
-                "{} approval {id}",
-                if approve { "approved" } else { "denied" }
+                "{} approval {id}{}",
+                if approve { "approved" } else { "denied" },
+                if allow_15m { " (15m tool grant)" } else { "" }
             ),
             "ok",
         );
-        Json(json!({ "status": "ok", "id": id, "approved": approve })).into_response()
+        Json(json!({ "status": "ok", "id": id, "approved": approve, "allow_15m": allow_15m }))
+            .into_response()
     } else {
         (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "approval not found or no longer pending" })),
         )
             .into_response()
+    }
+}
+
+pub async fn approvals_stream() -> axum::response::sse::Sse<
+    impl futures_util::Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>,
+> {
+    let rx = super::approvals::subscribe_events();
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        match rx.recv().await {
+            Ok(msg) => Some((Ok(axum::response::sse::Event::default().data(msg)), rx)),
+            Err(_) => Some((
+                Ok(axum::response::sse::Event::default().data("heartbeat")),
+                rx,
+            )),
+        }
+    });
+    axum::response::sse::Sse::new(stream).keep_alive(axum::response::sse::KeepAlive::default())
+}
+
+pub async fn get_settings() -> impl IntoResponse {
+    Json(super::policy::load_settings())
+}
+
+#[derive(Deserialize)]
+pub struct PauseBody {
+    pub paused_all: bool,
+    #[serde(default)]
+    pub wait_for_approval_secs: Option<u64>,
+}
+
+pub async fn set_paused(Json(body): Json<PauseBody>) -> impl IntoResponse {
+    let mut s = super::policy::load_settings();
+    s.paused_all = body.paused_all;
+    if let Some(w) = body.wait_for_approval_secs {
+        s.wait_for_approval_secs = w.min(120);
+    }
+    match super::policy::save_settings(&s) {
+        Ok(()) => {
+            activity::record(
+                "mcp.killswitch",
+                if s.paused_all {
+                    "paused all MCP agents"
+                } else {
+                    "resumed MCP agents"
+                },
+                "ok",
+            );
+            Json(s).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn list_sessions() -> impl IntoResponse {
+    Json(super::policy::list_sessions())
+}
+
+pub async fn list_undo() -> impl IntoResponse {
+    let items: Vec<serde_json::Value> = super::undo::list_undo()
+        .into_iter()
+        .rev()
+        .map(|u| {
+            json!({
+                "id": u.id,
+                "tool": u.tool,
+                "target_path": u.target_path,
+                "created_epoch": u.created_epoch,
+                "prev_bytes_len": u.prev_bytes_len,
+            })
+        })
+        .collect();
+    Json(items)
+}
+
+pub async fn restore_undo(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+    match super::undo::restore_snapshot(&id) {
+        Ok(path) => Json(json!({ "status": "restored", "path": path })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    }
+}
+
+pub async fn get_runbook() -> impl IntoResponse {
+    Json(json!({ "content": super::runbook::read_runbook() }))
+}
+
+#[derive(Deserialize)]
+pub struct RunbookBody {
+    pub content: String,
+}
+
+pub async fn save_runbook(Json(body): Json<RunbookBody>) -> impl IntoResponse {
+    match super::runbook::write_runbook(&body.content) {
+        Ok(()) => {
+            activity::record("mcp.runbook", "updated agent runbook", "ok");
+            Json(json!({ "status": "saved" })).into_response()
+        }
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     }
 }

@@ -1,0 +1,219 @@
+//! Async background jobs for MCP (`start_job` / `list_jobs` / `tail_job_logs`
+//! / `kill_job`) so builds, upgrades, and restores never hit 60s client timeouts.
+
+use serde::Serialize;
+use std::{
+    collections::{HashMap, VecDeque},
+    path::Path,
+    process::Stdio,
+    sync::{Arc, Mutex, OnceLock},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::{io::AsyncReadExt, process::Command};
+
+const MAX_JOBS: usize = 20;
+const MAX_LOG_BYTES: usize = 256 * 1024;
+
+#[derive(Clone, Serialize)]
+pub struct JobSnapshot {
+    pub id: String,
+    pub command: String,
+    pub cwd: String,
+    pub status: String, // "running" | "done" | "failed" | "killed"
+    pub exit_code: Option<i32>,
+    pub started_epoch: u64,
+    pub finished_epoch: Option<u64>,
+    pub log_tail: String,
+}
+
+struct JobEntry {
+    snap: JobSnapshot,
+    pid: Option<u32>,
+}
+
+static JOBS: OnceLock<Arc<Mutex<HashMap<String, JobEntry>>>> = OnceLock::new();
+
+fn store() -> &'static Arc<Mutex<HashMap<String, JobEntry>>> {
+    JOBS.get_or_init(|| Arc::new(Mutex::new(HashMap::new())))
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+pub fn start_job(command: String, cwd: String) -> Result<JobSnapshot, String> {
+    if command.trim().is_empty() {
+        return Err("command is required".into());
+    }
+    let cwd_path = Path::new(&cwd);
+    if !cwd_path.is_absolute() || !crate::files::is_safe_path(cwd_path) || !cwd_path.is_dir() {
+        return Err(format!("invalid working directory: {cwd}"));
+    }
+    let id = format!(
+        "job-{}-{}",
+        now_secs() % 100_000,
+        rand_core::OsRng.next_u32() % 10_000
+    );
+    let snap = JobSnapshot {
+        id: id.clone(),
+        command: command.clone(),
+        cwd: cwd.clone(),
+        status: "running".into(),
+        exit_code: None,
+        started_epoch: now_secs(),
+        finished_epoch: None,
+        log_tail: String::new(),
+    };
+    {
+        let mut map = store().lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() >= MAX_JOBS {
+            if let Some(oldest) = map
+                .iter()
+                .filter(|(_, j)| j.snap.status != "running")
+                .min_by_key(|(_, j)| j.snap.started_epoch)
+                .map(|(k, _)| k.clone())
+            {
+                map.remove(&oldest);
+            }
+        }
+        map.insert(
+            id.clone(),
+            JobEntry {
+                snap: snap.clone(),
+                pid: None,
+            },
+        );
+    }
+
+    let jobs_arc = store().clone();
+    let job_id = id.clone();
+    tokio::spawn(async move {
+        let mut cmd = Command::new("/bin/sh");
+        cmd.arg("-lc")
+            .arg(&command)
+            .current_dir(&cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        #[cfg(unix)]
+        cmd.process_group(0);
+
+        let Ok(mut child) = cmd.spawn() else {
+            let mut map = jobs_arc.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(j) = map.get_mut(&job_id) {
+                j.snap.status = "failed".into();
+                j.snap.finished_epoch = Some(now_secs());
+                j.snap.log_tail = "failed to spawn command".into();
+            }
+            return;
+        };
+        let pid = child.id();
+        {
+            let mut map = jobs_arc.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(j) = map.get_mut(&job_id) {
+                j.pid = pid;
+            }
+        }
+
+        let buf = Arc::new(Mutex::new(VecDeque::<u8>::new()));
+        let push_stream = |mut s: tokio::process::ChildStdout, b: Arc<Mutex<VecDeque<u8>>>| {
+            tokio::spawn(async move {
+                let mut chunk = [0u8; 4096];
+                while let Ok(n) = s.read(&mut chunk).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut q = b.lock().unwrap_or_else(|e| e.into_inner());
+                    for &byte in &chunk[..n] {
+                        if q.len() >= MAX_LOG_BYTES {
+                            q.pop_front();
+                        }
+                        q.push_back(byte);
+                    }
+                }
+            })
+        };
+        let push_err = |mut s: tokio::process::ChildStderr, b: Arc<Mutex<VecDeque<u8>>>| {
+            tokio::spawn(async move {
+                let mut chunk = [0u8; 4096];
+                while let Ok(n) = s.read(&mut chunk).await {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut q = b.lock().unwrap_or_else(|e| e.into_inner());
+                    for &byte in &chunk[..n] {
+                        if q.len() >= MAX_LOG_BYTES {
+                            q.pop_front();
+                        }
+                        q.push_back(byte);
+                    }
+                }
+            })
+        };
+        let t1 = child.stdout.take().map(|s| push_stream(s, buf.clone()));
+        let t2 = child.stderr.take().map(|s| push_err(s, buf.clone()));
+        let status = child.wait().await.ok();
+        if let Some(t) = t1 {
+            let _ = t.await;
+        }
+        if let Some(t) = t2 {
+            let _ = t.await;
+        }
+        let log_bytes: Vec<u8> = buf
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .copied()
+            .collect();
+        let code = status.and_then(|s| s.code());
+        let mut map = jobs_arc.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(j) = map.get_mut(&job_id) {
+            j.snap.exit_code = code;
+            j.snap.finished_epoch = Some(now_secs());
+            j.snap.log_tail = String::from_utf8_lossy(&log_bytes).into_owned();
+            if j.snap.status == "running" {
+                j.snap.status = if code == Some(0) { "done" } else { "failed" }.into();
+            }
+        }
+    });
+
+    Ok(snap)
+}
+
+use rand_core::RngCore;
+
+pub fn list_jobs() -> Vec<JobSnapshot> {
+    let map = store().lock().unwrap_or_else(|e| e.into_inner());
+    let mut out: Vec<JobSnapshot> = map.values().map(|j| j.snap.clone()).collect();
+    out.sort_by_key(|j| std::cmp::Reverse(j.started_epoch));
+    out
+}
+
+pub fn get_job(id: &str) -> Option<JobSnapshot> {
+    store()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(id)
+        .map(|j| j.snap.clone())
+}
+
+pub fn kill_job(id: &str) -> bool {
+    let mut map = store().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(j) = map.get_mut(id) else {
+        return false;
+    };
+    if let Some(pid) = j.pid {
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+        }
+        let _ = pid;
+    }
+    j.snap.status = "killed".into();
+    j.snap.finished_epoch = Some(now_secs());
+    true
+}

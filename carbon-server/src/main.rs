@@ -2,30 +2,47 @@ mod acme;
 mod activity;
 mod auth;
 mod backups;
+mod catalog;
 mod certs;
+mod cloud_backup;
 mod cron;
 mod databases;
+mod db_ops;
 mod deploys;
+mod detect;
+mod dns_check;
 mod docker;
 mod doctor;
+mod fail2ban;
 mod files;
+mod hosts;
 mod journal;
 mod log;
 mod mcp;
 mod metrics;
+mod migration;
+mod monitors;
 mod network;
 mod notifications;
 mod packages;
 mod paths;
 mod processes;
+mod profile;
+mod publish;
+mod search;
+mod security_audit;
 mod services;
+mod site_analytics;
 mod sites;
+mod ssh_hardening;
 mod sshkeys;
+mod tamper;
 mod telemetry;
 mod terminal;
 mod totp;
 mod tunnel;
 mod ui;
+mod waf;
 
 use axum::{
     body::Body,
@@ -101,7 +118,11 @@ async fn healthz(State(_auth): State<auth::AuthState>) -> impl IntoResponse {
 /// vendored xterm, inline style attributes (React), and the Google Fonts
 /// stylesheet the index page references; everything else is same-origin.
 async fn security_headers(req: Request<Body>, next: middleware::Next) -> Response {
-    let secure = auth::request_is_secure(req.headers());
+    let peer = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<SocketAddr>>()
+        .map(|ci| ci.0.ip());
+    let secure = auth::request_is_secure(req.headers(), peer);
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
     let set = |headers: &mut axum::http::HeaderMap, name: &'static str, value: &'static str| {
@@ -261,7 +282,7 @@ fn run_mcp_token_cli(args: &[String]) -> i32 {
             let mut name = String::new();
             let mut scopes: Vec<String> = Vec::new();
             let mut days: Option<u64> = None;
-            let mut require_approval = false;
+            let mut explicit_approval: Option<bool> = None;
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_str() {
@@ -282,7 +303,11 @@ fn run_mcp_token_cli(args: &[String]) -> i32 {
                         i += 2;
                     }
                     "--require-approval" => {
-                        require_approval = true;
+                        explicit_approval = Some(true);
+                        i += 1;
+                    }
+                    "--no-approval" => {
+                        explicit_approval = Some(false);
                         i += 1;
                     }
                     _ => i += 1,
@@ -290,6 +315,13 @@ fn run_mcp_token_cli(args: &[String]) -> i32 {
             }
             if scopes.is_empty() {
                 scopes = vec!["read".to_string()];
+            }
+            let require_approval =
+                mcp::tokens::resolve_require_approval(&scopes, explicit_approval);
+            if !require_approval && mcp::tokens::scopes_require_default_approval(&scopes) {
+                eprintln!(
+                    "warning: --no-approval set for privileged scope(s); this token can run gated tools without operator approval"
+                );
             }
             let expires = mcp::TokenStore::expiry_from_days(days);
             match store.create(&name, scopes, expires, require_approval) {
@@ -300,8 +332,9 @@ fn run_mcp_token_cli(args: &[String]) -> i32 {
                         "ok",
                     );
                     println!("MCP token created for '{}'", record.name);
-                    println!("  id:      {}", record.id);
-                    println!("  scopes:  {}", record.scopes.join(", "));
+                    println!("  id:               {}", record.id);
+                    println!("  scopes:           {}", record.scopes.join(", "));
+                    println!("  require_approval: {}", record.require_approval);
                     match record.expires_epoch {
                         Some(exp) => println!("  expires: {exp} (epoch)"),
                         None => println!("  expires: never"),
@@ -379,7 +412,7 @@ fn run_mcp_token_cli(args: &[String]) -> i32 {
         _ => {
             eprintln!("Usage: carbon mcp-token <create|list|revoke>");
             eprintln!(
-                "  create --name NAME [--scopes read,deploy] [--days N] [--require-approval]"
+                "  create --name NAME [--scopes read,deploy] [--days N] [--require-approval | --no-approval]"
             );
             eprintln!("  list");
             eprintln!("  revoke --id ID");
@@ -404,8 +437,8 @@ async fn main() {
     let bind = match std::env::var("CARBON_BIND") {
         Ok(b) => b,
         Err(_) if !auth::is_initialized() => {
-            log::error("setup", "first-run setup mode: listening on 0.0.0.0:18080 until an admin is created — complete the web setup wizard now and restart the service to apply the chosen bind");
-            "0.0.0.0:18080".to_string()
+            log::info("setup", "first-run setup mode: listening on 127.0.0.1:18080 (forward via SSH or set CARBON_BIND explicitly) — enter the one-time setup token logged above in the web wizard");
+            "127.0.0.1:18080".to_string()
         }
         Err(_) => cfg_bind,
     };
@@ -422,9 +455,11 @@ async fn main() {
     notifications::spawn_checker();
     backups::spawn_scheduler();
     acme::spawn_renewer();
+    monitors::spawn_monitor_loop();
 
     // Install the MCP control plane: shared scoped-token store, guarded exec
     // limits and the agent workspace. Must run before any /mcp route is served.
+    profile::register_auth(auth_state.clone());
     mcp::init(std::sync::Arc::new(mcp::McpState::new(
         mcp::TokenStore::load(),
     )));
@@ -498,6 +533,11 @@ async fn main() {
         )
         .route("/api/sites/{id}/config", get(sites::site_config))
         .route("/api/sites/{id}/{action}", post(sites::site_action))
+        .route(
+            "/api/sites/{name}/analytics",
+            get(site_analytics::get_site_analytics),
+        )
+        .route("/api/sites/{name}/logs", get(site_analytics::get_site_logs))
         // Databases
         .route("/api/databases", get(databases::list_databases))
         .route(
@@ -516,6 +556,31 @@ async fn main() {
         .route(
             "/api/databases/{id}/restore",
             post(databases::restore_database),
+        )
+        .route(
+            "/api/databases/{id}/users",
+            get(db_ops::list_users).post(db_ops::create_user),
+        )
+        .route(
+            "/api/databases/{id}/users/{username}",
+            delete(db_ops::drop_user),
+        )
+        .route(
+            "/api/databases/{id}/users/{username}/password",
+            post(db_ops::rotate_user_password),
+        )
+        .route("/api/databases/{id}/stats", get(db_ops::get_stats))
+        .route("/api/databases/{id}/processes", get(db_ops::list_processes))
+        .route(
+            "/api/databases/{id}/processes/{pid}/kill",
+            post(db_ops::kill_process),
+        )
+        .route("/api/databases/{id}/slow-log", get(db_ops::get_slow_log))
+        .route("/api/databases/{id}/tuning", get(db_ops::get_tuning))
+        .route("/api/databases/{id}/query", post(db_ops::run_query))
+        .route(
+            "/api/databases/{id}/admin-ui",
+            get(db_ops::get_admin_ui_recommendation),
         )
         // Processes & System Logs
         .route("/api/processes", get(processes::list_processes))
@@ -552,6 +617,65 @@ async fn main() {
             "/api/backups/policies/{id}/run",
             post(backups::run_policy_now),
         )
+        .route(
+            "/api/backups/cloud",
+            get(cloud_backup::list_destinations).post(cloud_backup::add_destination),
+        )
+        .route(
+            "/api/backups/cloud/{id}",
+            delete(cloud_backup::delete_destination),
+        )
+        .route(
+            "/api/backups/cloud/{id}/test",
+            post(cloud_backup::test_destination),
+        )
+        .route(
+            "/api/backups/{name}/encrypt",
+            post(cloud_backup::encrypt_backup),
+        )
+        .route(
+            "/api/backups/migration/export",
+            post(migration::export_migration_bundle),
+        )
+        // Security Suite (WAF, Fail2ban, Tamper, Audit, SSH Hardening)
+        .route("/api/security/waf", get(waf::get_waf).post(waf::save_waf))
+        .route("/api/security/waf/block", post(waf::block_ip))
+        .route("/api/security/waf/hits", get(waf::get_waf_hits))
+        .route("/api/security/fail2ban", get(fail2ban::get_status))
+        .route("/api/security/fail2ban/ban", post(fail2ban::ban_ip))
+        .route(
+            "/api/security/fail2ban/ban/{ip}",
+            delete(fail2ban::unban_ip),
+        )
+        .route(
+            "/api/security/tamper",
+            get(tamper::list_watches).post(tamper::add_watch),
+        )
+        .route("/api/security/tamper/{id}", delete(tamper::delete_watch))
+        .route("/api/security/tamper/{id}/scan", post(tamper::scan_watch))
+        .route(
+            "/api/security/tamper/{id}/rebaseline",
+            post(tamper::rebaseline_watch),
+        )
+        .route("/api/security/tamper/{id}/lock", post(tamper::set_lock))
+        .route("/api/security/audit", get(security_audit::run_audit))
+        .route(
+            "/api/security/ssh",
+            get(ssh_hardening::get_ssh_hardening).post(ssh_hardening::apply_ssh_hardening),
+        )
+        // Uptime Monitors
+        .route(
+            "/api/monitors",
+            get(monitors::list_monitors).post(monitors::create_monitor),
+        )
+        .route("/api/monitors/{id}", delete(monitors::delete_monitor))
+        .route(
+            "/api/monitors/{id}/check",
+            post(monitors::check_monitor_now),
+        )
+        // Multi-host switcher (single operator)
+        .route("/api/hosts", get(hosts::list_hosts).post(hosts::add_host))
+        .route("/api/hosts/{id}", delete(hosts::delete_host))
         // TLS certificates
         .route(
             "/api/certs",
@@ -594,6 +718,17 @@ async fn main() {
         .route("/api/system/timezone", post(packages::set_timezone))
         .route("/api/system/power", post(packages::system_power))
         .route("/api/system/doctor", get(doctor::get_doctor))
+        .route(
+            "/api/system/profile",
+            get(profile::get_profile).post(profile::update_profile),
+        )
+        .route("/api/system/panel-domain", post(profile::set_panel_domain))
+        .route("/api/domains/check", get(dns_check::check_dns))
+        .route(
+            "/api/publish",
+            get(publish::get_publish_info).post(publish::publish_app),
+        )
+        .route("/api/search", get(search::global_search))
         .route("/api/docker/images", get(docker::list_images))
         .route("/api/docker/images/pull", post(docker::pull_image))
         .route("/api/docker/images/prune", post(docker::prune_images))
@@ -610,8 +745,10 @@ async fn main() {
             get(deploys::list_deploys).post(deploys::create_deploy),
         )
         .route("/api/deploys/branches", get(deploys::list_branches))
+        .route("/api/deploys/detect", post(deploys::detect_deploy))
         .route("/api/deploys/{id}", delete(deploys::delete_deploy))
         .route("/api/deploys/{id}/trigger", post(deploys::trigger_deploy))
+        .route("/api/deploys/{id}/rollback", post(deploys::rollback_deploy))
         // Services
         .route("/api/services", get(services::list_services))
         .route(
@@ -627,6 +764,13 @@ async fn main() {
         .route("/api/tunnels/routes", get(tunnel::list_routes))
         .route("/api/tunnels/publish", post(tunnel::publish_route))
         .route("/api/tunnels/route", delete(tunnel::delete_route))
+        .route("/api/tunnels/discover", post(tunnel::discover))
+        .route("/api/tunnels/bootstrap", post(tunnel::bootstrap))
+        .route(
+            "/api/tunnels/quick",
+            get(tunnel::list_quick_tunnels).post(tunnel::start_quick_tunnel),
+        )
+        .route("/api/tunnels/quick/{id}", delete(tunnel::stop_quick_tunnel))
         // Cron Scheduler
         .route("/api/crons", get(cron::list_crons).post(cron::create_cron))
         .route("/api/crons/{id}", delete(cron::delete_cron))
@@ -644,6 +788,7 @@ async fn main() {
         .route("/healthz", get(healthz))
         .route("/readyz", get(healthz))
         .route("/livez", get(livez))
+        .route("/status", get(monitors::public_status))
         .route("/api/auth/setup/status", get(auth::setup_status))
         .route("/api/auth/setup", post(auth::setup))
         .route("/api/auth/login", post(auth::login))
@@ -651,7 +796,8 @@ async fn main() {
         .route("/api/auth/me", get(auth::me))
         // Public HMAC-verified GitHub webhook endpoint
         .route("/api/hooks/deploy/{id}", post(deploys::webhook_deploy))
-        // MCP Streamable-HTTP endpoint — carries its own bearer-token middleware.
+        // MCP discovery, OAuth 2.1, magic pairing, and Streamable-HTTP endpoint.
+        .merge(mcp::public_router())
         .merge(mcp::router(mcp::state()))
         .merge(protected)
         .fallback(ui::static_handler)

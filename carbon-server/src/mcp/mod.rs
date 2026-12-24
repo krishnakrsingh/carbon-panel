@@ -13,9 +13,15 @@
 //! - [`rest`]   — cookie-authenticated REST endpoints for token management.
 pub mod approvals;
 pub mod exec;
+pub mod jobs;
+pub mod oauth;
+pub mod pair;
+pub mod policy;
 pub mod rest;
+pub mod runbook;
 pub mod tokens;
 pub mod tools;
+pub mod undo;
 
 pub use tokens::{ApiToken, TokenStore, SCOPES};
 
@@ -198,6 +204,12 @@ pub async fn require_mcp_auth(
     mut req: Request,
     next: Next,
 ) -> Response {
+    if policy::is_globally_paused() {
+        return reject(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "all AI agents are currently paused by the operator",
+        );
+    }
     let raw = req
         .headers()
         .get(header::AUTHORIZATION)
@@ -213,10 +225,15 @@ pub async fn require_mcp_auth(
         return reject(StatusCode::UNAUTHORIZED, "missing bearer token");
     };
 
+    let ua = req
+        .headers()
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+
     match state.tokens.verify(raw) {
         Some(token) => {
-            // Per-token request budget so a leaked or runaway agent cannot
-            // flood the host. `0` disables the limit.
             if !state.rate_limit.allow(&token.id) {
                 let mut resp = reject(
                     StatusCode::TOO_MANY_REQUESTS,
@@ -229,6 +246,7 @@ pub async fn require_mcp_auth(
                     .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
                 return resp;
             }
+            policy::record_request(&token.id, &token.name, &ua);
             req.extensions_mut().insert(McpAuth {
                 token_id: token.id,
                 token_name: token.name,
@@ -310,8 +328,45 @@ pub fn rest_router() -> axum::Router<crate::auth::AuthState> {
         )
         .route("/api/mcp/tokens/{id}", delete(rest::revoke_token))
         .route("/api/mcp/approvals", get(rest::list_approvals))
+        .route("/api/mcp/approvals/stream", get(rest::approvals_stream))
         .route(
             "/api/mcp/approvals/{id}/{decision}",
             post(rest::decide_approval),
         )
+        .route("/api/mcp/pair", post(pair::create_pair))
+        .route("/api/mcp/test", post(pair::test_endpoint))
+        .route(
+            "/api/mcp/pause",
+            get(rest::get_settings).post(rest::set_paused),
+        )
+        .route("/api/mcp/sessions", get(rest::list_sessions))
+        .route("/api/mcp/undo", get(rest::list_undo))
+        .route("/api/mcp/undo/{id}/restore", post(rest::restore_undo))
+        .route(
+            "/api/mcp/runbook",
+            get(rest::get_runbook).post(rest::save_runbook),
+        )
+        .route(
+            "/mcp/oauth/authorize/approve",
+            post(oauth::authorize_approve),
+        )
+}
+
+/// Public MCP discovery, OAuth 2.1, and 1-command pairing endpoints.
+pub fn public_router() -> axum::Router<crate::auth::AuthState> {
+    use axum::routing::{get, post};
+    axum::Router::new()
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(oauth::protected_resource_metadata),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(oauth::authorization_server_metadata),
+        )
+        .route("/mcp/oauth/register", post(oauth::register_client))
+        .route("/mcp/oauth/authorize", get(oauth::authorize_get))
+        .route("/mcp/oauth/token", post(oauth::token_exchange))
+        .route("/mcp/pair/exchange", post(pair::exchange_pair))
+        .route("/mcp/setup.sh", get(pair::setup_script))
 }
