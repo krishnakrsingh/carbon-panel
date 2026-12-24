@@ -55,6 +55,14 @@ fn fatal_config(msg: &str) -> ! {
     std::process::exit(2)
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ExposureMode {
+    #[default]
+    Direct,
+    Tunnel,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PanelConfig {
     pub username: String,
@@ -80,12 +88,33 @@ pub struct PanelConfig {
     /// payload, so old tokens fail verification immediately.
     #[serde(default)]
     pub session_version: u64,
+    /// Default publishing mode for new projects (`direct` = VPS IP + Nginx/ACME,
+    /// `tunnel` = Cloudflare Tunnel).
+    #[serde(default)]
+    pub exposure_mode: ExposureMode,
+    /// Independent Cloudflare Tunnel feature toggle. Off by default on fresh
+    /// `direct` VPS installs to keep the UI calm; on by default for `tunnel`
+    /// installs; can be enabled anytime in Settings so operators can use both.
+    #[serde(default)]
+    pub cloudflare_enabled: bool,
+    /// Optional public panel origin (e.g. `https://panel.example.com`) used to
+    /// render ready-to-paste MCP snippets and onboarding links.
+    #[serde(default)]
+    pub public_url: Option<String>,
+    /// Whether the operator has finished or dismissed the onboarding checklist.
+    #[serde(default)]
+    pub onboarding_done: bool,
 }
 
 #[derive(Clone)]
 pub struct AuthState {
     pub config: Arc<Mutex<PanelConfig>>,
     attempts: Arc<Mutex<HashMap<String, Vec<Instant>>>>,
+    /// One-time CSPRNG token required to complete `POST /api/auth/setup`.
+    /// Populated only while the panel is uninitialized; cleared on success.
+    setup_token: Arc<Mutex<Option<String>>>,
+    /// Server-side revoked individual session token digests (`sha256 -> exp`).
+    revoked_sessions: Arc<Mutex<HashMap<String, u64>>>,
 }
 
 impl AuthState {
@@ -98,6 +127,7 @@ impl AuthState {
         let insecure_dev = std::env::var("CARBON_ALLOW_INSECURE_DEFAULT_ADMIN")
             .map(|v| v.trim() == "1")
             .unwrap_or(false);
+        let mut generated_setup_token: Option<String> = None;
         let cfg = if path.exists() {
             match fs::read_to_string(&path)
                 .ok()
@@ -116,14 +146,78 @@ impl AuthState {
         } else {
             // Setup mode: no config yet. Nothing authenticates against this
             // placeholder (random password nobody knows); the first-run web
-            // wizard (`POST /api/auth/setup`) creates the real config.
-            eprintln!("warning: no panel config found — starting in first-run setup mode; complete setup in the web UI promptly");
+            // wizard (`POST /api/auth/setup`) creates the real config and
+            // requires the one-time setup token logged below.
+            let tok = random_hex(24);
+            crate::log::info(
+                "setup",
+                &format!("first-run setup token (enter this in the web setup wizard): {tok}"),
+            );
+            generated_setup_token = Some(tok);
             default_config("admin", &random_hex(32))
         };
         Self {
             config: Arc::new(Mutex::new(cfg)),
             attempts: Arc::new(Mutex::new(HashMap::new())),
+            setup_token: Arc::new(Mutex::new(generated_setup_token)),
+            revoked_sessions: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub fn has_setup_token(&self) -> bool {
+        self.setup_token
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
+    pub fn verify_setup_token(&self, candidate: &str) -> bool {
+        let guard = self.setup_token.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(expected) = guard.as_deref() else {
+            return false;
+        };
+        constant_time_eq(expected.as_bytes(), candidate.trim().as_bytes())
+    }
+
+    pub fn clear_setup_token(&self) {
+        *self.setup_token.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    #[cfg(test)]
+    pub fn from_config_for_test(cfg: PanelConfig) -> Self {
+        Self {
+            config: Arc::new(Mutex::new(cfg)),
+            attempts: Arc::new(Mutex::new(HashMap::new())),
+            setup_token: Arc::new(Mutex::new(None)),
+            revoked_sessions: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn revoke_single_token(&self, token: &str) {
+        let exp = token
+            .split('.')
+            .nth(1)
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or_else(|| now_secs() + SESSION_TTL_SECS);
+        let key = crate::totp::hash_recovery(token);
+        let now = now_secs();
+        let mut map = self
+            .revoked_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, v| *v >= now);
+        map.insert(key, exp);
+    }
+
+    fn is_token_revoked(&self, token: &str) -> bool {
+        let key = crate::totp::hash_recovery(token);
+        let now = now_secs();
+        let mut map = self
+            .revoked_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, v| *v >= now);
+        map.contains_key(&key)
     }
 
     fn sign_token(&self, username: &str, exp: u64) -> String {
@@ -137,6 +231,9 @@ impl AuthState {
     }
 
     pub fn verify_token(&self, token: &str) -> Option<String> {
+        if self.is_token_revoked(token) {
+            return None;
+        }
         let mut parts = token.splitn(3, '.');
         let user = parts.next()?;
         let exp: u64 = parts.next()?.parse().ok()?;
@@ -226,6 +323,10 @@ pub fn default_config(user: &str, password: &str) -> PanelConfig {
         totp_recovery_hashes: Vec::new(),
         ip_allowlist: Vec::new(),
         session_version: 0,
+        exposure_mode: ExposureMode::Direct,
+        cloudflare_enabled: false,
+        public_url: None,
+        onboarding_done: false,
     }
 }
 
@@ -312,14 +413,71 @@ pub fn csrf_ok(headers: &HeaderMap, method: &Method) -> bool {
     true
 }
 
+/// True when `peer` is loopback or listed in `CARBON_TRUSTED_PROXIES`
+/// (comma-separated exact IPs or CIDR ranges). Forwarded headers are only
+/// honoured from trusted proxies so arbitrary clients cannot spoof them.
+pub fn is_trusted_proxy(peer: std::net::IpAddr) -> bool {
+    if peer.is_loopback() {
+        return true;
+    }
+    if let Ok(raw) = std::env::var("CARBON_TRUSTED_PROXIES") {
+        let list: Vec<String> = raw
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !list.is_empty() && ip_allowed(peer, &list) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Derive the client IP string used for login/setup rate limiting. Only
+/// honours `CF-Connecting-IP` / `X-Forwarded-For` when the direct peer is a
+/// trusted proxy (loopback or `CARBON_TRUSTED_PROXIES`).
+pub fn client_rate_key(prefix: &str, peer: std::net::IpAddr, headers: &HeaderMap) -> String {
+    let ip = if is_trusted_proxy(peer) {
+        headers
+            .get("cf-connecting-ip")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| s.parse::<std::net::IpAddr>().is_ok())
+            .map(str::to_string)
+            .or_else(|| {
+                headers
+                    .get("x-forwarded-for")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.split(',').next())
+                    .map(str::trim)
+                    .filter(|s| s.parse::<std::net::IpAddr>().is_ok())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| peer.to_string())
+    } else {
+        peer.to_string()
+    };
+    if prefix.is_empty() {
+        ip
+    } else {
+        format!("{prefix}:{ip}")
+    }
+}
+
 /// Whether session cookies should carry `Secure`: explicit env override wins,
-/// otherwise trust the proxy's forwarded-proto (Cloudflare Tunnel / reverse
-/// proxy terminate TLS in front of the plain-HTTP panel).
-pub fn request_is_secure(headers: &HeaderMap) -> bool {
+/// otherwise trust forwarded-proto headers only from trusted proxies
+/// (loopback or `CARBON_TRUSTED_PROXIES`).
+pub fn request_is_secure(headers: &HeaderMap, peer: Option<std::net::IpAddr>) -> bool {
     match std::env::var("CARBON_COOKIE_SECURE") {
         Ok(v) if v.trim() == "1" => return true,
         Ok(v) if v.trim() == "0" => return false,
         _ => {}
+    }
+    let Some(peer_ip) = peer else {
+        return false;
+    };
+    if !is_trusted_proxy(peer_ip) {
+        return false;
     }
     for name in [
         "x-forwarded-proto",
@@ -428,6 +586,12 @@ pub struct SetupRequest {
     pub password: String,
     #[serde(default)]
     pub bind: Option<String>,
+    #[serde(default)]
+    pub setup_token: Option<String>,
+    #[serde(default)]
+    pub exposure_mode: Option<ExposureMode>,
+    #[serde(default)]
+    pub cloudflare_enabled: Option<bool>,
 }
 
 /// Pure setup-input validation. Returns `(username, bind)`.
@@ -457,13 +621,17 @@ pub fn validate_setup_input(
 }
 
 /// `GET /api/auth/setup/status` — public, used by the UI to pick wizard vs login.
-pub async fn setup_status() -> impl IntoResponse {
-    Json(serde_json::json!({ "initialized": is_initialized() }))
+pub async fn setup_status(State(auth): State<AuthState>) -> impl IntoResponse {
+    Json(serde_json::json!({
+        "initialized": is_initialized(),
+        "setup_token_required": auth.has_setup_token(),
+    }))
 }
 
 /// `POST /api/auth/setup` — first-run admin creation. Only works while no
-/// config exists; once initialized it is permanently closed (409). The
-/// chosen bind applies on next service restart.
+/// config exists; once initialized it is permanently closed (409). Requires
+/// the one-time setup token logged on startup when present. The chosen bind
+/// applies on next service restart.
 pub async fn setup(
     State(auth): State<AuthState>,
     ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
@@ -477,13 +645,29 @@ pub async fn setup(
         )
             .into_response();
     }
-    let rate_key = format!("setup:{}", addr.ip());
+    let rate_key = client_rate_key("setup", addr.ip(), &headers);
     if !auth.check_rate_limit(&rate_key) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             Json(serde_json::json!({ "error": "too many setup attempts, wait 1 minute" })),
         )
             .into_response();
+    }
+    if auth.has_setup_token() {
+        let supplied = body
+            .setup_token
+            .as_deref()
+            .or_else(|| headers.get("x-setup-token").and_then(|v| v.to_str().ok()))
+            .unwrap_or("");
+        if supplied.trim().is_empty() || !auth.verify_setup_token(supplied) {
+            auth.record_failure(&rate_key);
+            crate::activity::record("auth.setup_denied", "invalid setup token", "err");
+            return (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({ "error": "invalid or missing setup token (check journalctl -u carbon)" })),
+            )
+                .into_response();
+        }
     }
     let (user, bind) =
         match validate_setup_input(&body.username, &body.password, body.bind.as_deref()) {
@@ -499,6 +683,13 @@ pub async fn setup(
         };
     let mut cfg = default_config(&user, &body.password);
     cfg.bind = bind.clone();
+    let mode = body.exposure_mode.unwrap_or(ExposureMode::Direct);
+    cfg.cloudflare_enabled = body
+        .cloudflare_enabled
+        .unwrap_or(mode == ExposureMode::Tunnel);
+    cfg.exposure_mode = mode;
+    let exposure_mode = cfg.exposure_mode.clone();
+    let cloudflare_enabled = cfg.cloudflare_enabled;
     match save_config(&cfg) {
         Ok(()) => {}
         Err(e) => {
@@ -509,15 +700,27 @@ pub async fn setup(
                 .into_response();
         }
     }
+    auth.clear_setup_token();
     crate::activity::record("auth.setup", &user, "ok");
     *auth.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
     let exp = now_secs() + SESSION_TTL_SECS;
     let token = auth.sign_token(&user, exp);
-    let cookie = build_cookie(&token, SESSION_TTL_SECS, request_is_secure(&headers));
+    let cookie = build_cookie(
+        &token,
+        SESSION_TTL_SECS,
+        request_is_secure(&headers, Some(addr.ip())),
+    );
     (
         StatusCode::OK,
         [(header::SET_COOKIE, cookie)],
-        Json(serde_json::json!({ "status": "ok", "username": user, "bind": bind, "restart_required": true })),
+        Json(serde_json::json!({
+            "status": "ok",
+            "username": user,
+            "bind": bind,
+            "exposure_mode": exposure_mode,
+            "cloudflare_enabled": cloudflare_enabled,
+            "restart_required": true
+        })),
     )
         .into_response()
 }
@@ -528,9 +731,16 @@ pub async fn login(
     headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> impl IntoResponse {
-    // Per-source-IP budget (12/min): a global bucket would let any attacker
-    // lock the legitimate operator out indefinitely.
-    let rate_key = addr.ip().to_string();
+    // Per-source-IP budget (12/min): honours forwarded IP headers only when
+    // arriving through a trusted proxy (loopback / CARBON_TRUSTED_PROXIES).
+    let rate_key = client_rate_key("", addr.ip(), &headers);
+    if crate::fail2ban::is_ip_banned(&rate_key) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "your IP is temporarily banned" })),
+        )
+            .into_response();
+    }
     if !auth.check_rate_limit(&rate_key) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -602,7 +812,11 @@ pub async fn login(
     crate::activity::record("auth.login", &user, "ok");
     let exp = now_secs() + SESSION_TTL_SECS;
     let token = auth.sign_token(&user, exp);
-    let cookie = build_cookie(&token, SESSION_TTL_SECS, request_is_secure(&headers));
+    let cookie = build_cookie(
+        &token,
+        SESSION_TTL_SECS,
+        request_is_secure(&headers, Some(addr.ip())),
+    );
     (
         StatusCode::OK,
         [(header::SET_COOKIE, cookie)],
@@ -611,21 +825,48 @@ pub async fn login(
         .into_response()
 }
 
-pub async fn logout(State(auth): State<AuthState>, headers: HeaderMap) -> impl IntoResponse {
-    // Revoke server-side: bump the session version so every outstanding
-    // token (including a stolen copy) stops verifying immediately.
-    let mut cfg = auth
-        .config
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    cfg.session_version = cfg.session_version.wrapping_add(1);
-    if let Err(e) = save_config(&cfg) {
-        eprintln!("warning: failed to persist session revocation on logout: {e}");
-    } else {
-        *auth.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
+#[derive(Deserialize, Default)]
+pub struct LogoutRequest {
+    #[serde(default)]
+    pub logout_all: bool,
+}
+
+pub async fn logout(
+    State(auth): State<AuthState>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    req: Request<Body>,
+) -> impl IntoResponse {
+    let query_all = req
+        .uri()
+        .query()
+        .map(|q| q.split('&').any(|p| p == "all=1" || p == "logout_all=true"))
+        .unwrap_or(false);
+    let raw_tok = extract_cookie(&req);
+    let body_bytes = axum::body::to_bytes(req.into_body(), 1024)
+        .await
+        .unwrap_or_default();
+    let body_all = serde_json::from_slice::<LogoutRequest>(&body_bytes)
+        .map(|b| b.logout_all)
+        .unwrap_or(false);
+
+    if query_all || body_all {
+        let mut cfg = auth
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        cfg.session_version = cfg.session_version.wrapping_add(1);
+        if let Err(e) = save_config(&cfg) {
+            eprintln!("warning: failed to persist session revocation on logout: {e}");
+        } else {
+            *auth.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
+        }
+    } else if let Some(tok) = raw_tok {
+        auth.revoke_single_token(&tok);
     }
-    let cookie = build_cookie("", 0, request_is_secure(&headers));
+
+    let cookie = build_cookie("", 0, request_is_secure(&headers, Some(addr.ip())));
     (
         StatusCode::OK,
         [(header::SET_COOKIE, cookie)],
@@ -636,15 +877,28 @@ pub async fn logout(State(auth): State<AuthState>, headers: HeaderMap) -> impl I
 pub async fn me(State(auth): State<AuthState>, req: Request<Body>) -> impl IntoResponse {
     if let Some(tok) = extract_cookie(&req) {
         if let Some(user) = auth.verify_token(&tok) {
-            let totp_enabled = auth
-                .config
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .totp_secret
-                .is_some();
+            let (totp_enabled, exposure_mode, cloudflare_enabled, public_url, onboarding_done) = {
+                let cfg = auth.config.lock().unwrap_or_else(|e| e.into_inner());
+                (
+                    cfg.totp_secret.is_some(),
+                    cfg.exposure_mode.clone(),
+                    cfg.cloudflare_enabled,
+                    cfg.public_url.clone(),
+                    cfg.onboarding_done,
+                )
+            };
             return (
                 StatusCode::OK,
-                Json(serde_json::json!({ "authenticated": true, "initialized": true, "username": user, "totp_enabled": totp_enabled })),
+                Json(serde_json::json!({
+                    "authenticated": true,
+                    "initialized": true,
+                    "username": user,
+                    "totp_enabled": totp_enabled,
+                    "exposure_mode": exposure_mode,
+                    "cloudflare_enabled": cloudflare_enabled,
+                    "public_url": public_url,
+                    "onboarding_done": onboarding_done,
+                })),
             )
                 .into_response();
         }
@@ -658,6 +912,7 @@ pub async fn me(State(auth): State<AuthState>, req: Request<Body>) -> impl IntoR
 
 pub async fn change_password(
     State(auth): State<AuthState>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
     Json(body): Json<ChangePasswordRequest>,
 ) -> impl IntoResponse {
@@ -706,7 +961,11 @@ pub async fn change_password(
     *auth.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
     let exp = now_secs() + SESSION_TTL_SECS;
     let token = auth.sign_token(&cfg.username, exp);
-    let cookie = build_cookie(&token, SESSION_TTL_SECS, request_is_secure(&headers));
+    let cookie = build_cookie(
+        &token,
+        SESSION_TTL_SECS,
+        request_is_secure(&headers, Some(addr.ip())),
+    );
     (
         StatusCode::OK,
         [(header::SET_COOKIE, cookie)],
@@ -1003,7 +1262,7 @@ pub async fn totp_enable(
             .into_response();
     }
     crate::activity::record("auth.totp_enabled", &username, "ok");
-    let cookie = session_cookie(&auth, &username, request_is_secure(&headers));
+    let cookie = session_cookie(&auth, &username, request_is_secure(&headers, None));
     (
         StatusCode::OK,
         [(header::SET_COOKIE, cookie)],
@@ -1061,7 +1320,7 @@ pub async fn totp_disable(
             .into_response();
     }
     crate::activity::record("auth.totp_disabled", &username, "ok");
-    let cookie = session_cookie(&auth, &username, request_is_secure(&headers));
+    let cookie = session_cookie(&auth, &username, request_is_secure(&headers, None));
     (
         StatusCode::OK,
         [(header::SET_COOKIE, cookie)],
@@ -1150,6 +1409,8 @@ mod tests {
         let state = AuthState {
             config: Arc::new(Mutex::new(default_config("tester", "pw1234567890"))),
             attempts: Arc::new(Mutex::new(HashMap::new())),
+            setup_token: Arc::new(Mutex::new(None)),
+            revoked_sessions: Arc::new(Mutex::new(HashMap::new())),
         };
         let tok = state.sign_token("tester", now_secs() + 60);
         assert!(state.verify_token(&tok).is_some());
@@ -1162,6 +1423,58 @@ mod tests {
             state.verify_token(&tok).is_none(),
             "logout bump must revoke old tokens"
         );
+    }
+
+    #[test]
+    fn test_single_session_revocation_keeps_other_sessions() {
+        let state = AuthState {
+            config: Arc::new(Mutex::new(default_config("tester", "pw1234567890"))),
+            attempts: Arc::new(Mutex::new(HashMap::new())),
+            setup_token: Arc::new(Mutex::new(None)),
+            revoked_sessions: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let tok1 = state.sign_token("tester", now_secs() + 60);
+        let tok2 = state.sign_token("tester", now_secs() + 120);
+        state.revoke_single_token(&tok1);
+        assert!(state.verify_token(&tok1).is_none());
+        assert!(state.verify_token(&tok2).is_some());
+    }
+
+    #[test]
+    fn test_setup_token_verification_and_clear() {
+        let state = AuthState {
+            config: Arc::new(Mutex::new(default_config("tester", "pw1234567890"))),
+            attempts: Arc::new(Mutex::new(HashMap::new())),
+            setup_token: Arc::new(Mutex::new(Some("secret-setup-token".into()))),
+            revoked_sessions: Arc::new(Mutex::new(HashMap::new())),
+        };
+        assert!(state.has_setup_token());
+        assert!(!state.verify_setup_token("wrong"));
+        assert!(state.verify_setup_token("secret-setup-token"));
+        state.clear_setup_token();
+        assert!(!state.has_setup_token());
+        assert!(!state.verify_setup_token("secret-setup-token"));
+    }
+
+    #[test]
+    fn test_request_is_secure_only_trusts_trusted_proxy() {
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-proto", "https".parse().unwrap());
+        let untrusted = "203.0.113.9".parse().unwrap();
+        let loopback = "127.0.0.1".parse().unwrap();
+        assert!(!request_is_secure(&h, None));
+        assert!(!request_is_secure(&h, Some(untrusted)));
+        assert!(request_is_secure(&h, Some(loopback)));
+    }
+
+    #[test]
+    fn test_client_rate_key_only_trusts_proxy_headers_from_loopback() {
+        let mut h = HeaderMap::new();
+        h.insert("cf-connecting-ip", "198.51.100.7".parse().unwrap());
+        let untrusted = "203.0.113.9".parse().unwrap();
+        let loopback = "127.0.0.1".parse().unwrap();
+        assert_eq!(client_rate_key("", untrusted, &h), "203.0.113.9");
+        assert_eq!(client_rate_key("", loopback, &h), "198.51.100.7");
     }
 
     #[test]
@@ -1213,6 +1526,8 @@ mod tests {
         let state = AuthState {
             config: Arc::new(Mutex::new(default_config("tester", "pw123456"))),
             attempts: Arc::new(Mutex::new(HashMap::new())),
+            setup_token: Arc::new(Mutex::new(None)),
+            revoked_sessions: Arc::new(Mutex::new(HashMap::new())),
         };
         let tok = state.sign_token("tester", now_secs() + 60);
         assert_eq!(state.verify_token(&tok).as_deref(), Some("tester"));

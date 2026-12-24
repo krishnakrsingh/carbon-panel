@@ -39,7 +39,22 @@ curl -fsSL --retry 3 -o "$TMP/$ART" "$BASE/$ART"
 if curl -fsSL -o "$TMP/$ART.sha256" "$BASE/$ART.sha256"; then
   (cd "$TMP" && sha256sum -c "$ART.sha256")
 else
-  echo "warning: no .sha256 available for this release; skipping checksum" >&2
+  echo "error: .sha256 checksum file unavailable for ${ART} (${VERSION}); aborting install" >&2
+  exit 1
+fi
+# Optional cryptographic signature verification (DIST-03): when a minisign
+# public key is provided (via CARBON_MINISIGN_PUBKEY), fail closed if the
+# signature is missing or invalid.
+if [ -n "${CARBON_MINISIGN_PUBKEY:-}" ]; then
+  if ! command -v minisign >/dev/null 2>&1; then
+    echo "error: CARBON_MINISIGN_PUBKEY is set but minisign is not installed; aborting" >&2
+    exit 1
+  fi
+  curl -fsSL -o "$TMP/$ART.minisig" "$BASE/$ART.minisig" || {
+    echo "error: .minisig signature unavailable for ${ART} (${VERSION}); aborting" >&2
+    exit 1
+  }
+  minisign -Vm "$TMP/$ART" -P "$CARBON_MINISIGN_PUBKEY" -x "$TMP/$ART.minisig"
 fi
 chmod 0755 "$TMP/$ART"
 "$TMP/$ART" version
@@ -55,9 +70,15 @@ UNIT_SRC="$(dirname "$0")/carbon.service"
 if [ -f "$UNIT_SRC" ]; then
   install -m 0644 "$UNIT_SRC" /etc/systemd/system/carbon.service
 else
-  # Running from a release tarball / curl-pipe: unit path is best-effort.
+  # Pin the unit file to the requested release tag when possible.
+  if [ "$VERSION" != "latest" ]; then
+    UNIT_REF="$VERSION"
+  else
+    UNIT_REF="main"
+    echo "warning: VERSION=latest; fetching carbon.service from ${UNIT_REF} (pass an explicit tag to pin)" >&2
+  fi
   curl -fsSL -o /etc/systemd/system/carbon.service \
-    "https://raw.githubusercontent.com/${REPO}/main/packaging/carbon.service"
+    "https://raw.githubusercontent.com/${REPO}/${UNIT_REF}/packaging/carbon.service"
 fi
 systemctl daemon-reload
 
@@ -66,9 +87,11 @@ systemctl daemon-reload
 # admin (finish promptly — setup mode only works pre-init by design).
 if [ ! -f /etc/carbon-panel/config.json ]; then
   if [ -z "${CARBON_ADMIN_PASSWORD:-}" ]; then
-    echo "==> No config yet and no CARBON_ADMIN_PASSWORD: starting in setup mode."
-    echo "    Open http://<this-host>:18080/ now and complete the web setup wizard (trusted network only),"
-    echo "    then: sudo systemctl restart carbon   # applies the bind you chose in the wizard"
+    echo "==> No config yet and no CARBON_ADMIN_PASSWORD: starting in loopback-only setup mode."
+    echo "    1. Forward port 18080 over SSH:  ssh -L 18080:127.0.0.1:18080 <user>@<this-host>"
+    echo "    2. Grab the one-time setup token: sudo journalctl -u carbon | grep 'setup token'"
+    echo "    3. Open http://127.0.0.1:18080/ and complete the wizard, then:"
+    echo "       sudo systemctl restart carbon   # applies the bind you chose in the wizard"
   else
     BIND="${CARBON_BIND:-127.0.0.1:18080}"
     echo "==> Initialising panel for admin@${BIND} (set CARBON_BIND=0.0.0.0:18080 only behind a firewall/tunnel)"

@@ -119,16 +119,40 @@ fn file_stamp() -> Option<(u64, u64)> {
     Some((mtime, md.len()))
 }
 
-fn read_tokens() -> Vec<ApiToken> {
-    fs::read_to_string(tokens_path())
-        .ok()
-        .and_then(|s| serde_json::from_str::<Vec<ApiToken>>(&s).ok())
-        .unwrap_or_default()
+/// True when the requested scopes include privileged operations that should
+/// default to operator approval gates (`exec` or `admin`).
+pub fn scopes_require_default_approval(scopes: &[String]) -> bool {
+    scopes.iter().any(|s| {
+        let s = s.trim().to_ascii_lowercase();
+        s == "exec" || s == "admin"
+    })
+}
+
+/// Resolve the effective `require_approval` flag: honour an explicit choice
+/// when given, otherwise default to `true` for `exec`/`admin` scopes.
+pub fn resolve_require_approval(scopes: &[String], explicit: Option<bool>) -> bool {
+    explicit.unwrap_or_else(|| scopes_require_default_approval(scopes))
+}
+
+fn read_tokens() -> Result<Vec<ApiToken>, String> {
+    let path = tokens_path();
+    match fs::read_to_string(&path) {
+        Ok(raw) => serde_json::from_str::<Vec<ApiToken>>(&raw)
+            .map_err(|e| format!("corrupt token store at {}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("unreadable token store at {}: {e}", path.display())),
+    }
 }
 
 impl TokenStore {
     pub fn load() -> Self {
-        let list = read_tokens();
+        let list = match read_tokens() {
+            Ok(v) => v,
+            Err(e) => {
+                crate::log::error("mcp.tokens", &format!("{e} — failing closed with empty active list; refusing to overwrite until fixed"));
+                Vec::new()
+            }
+        };
         Self {
             inner: Arc::new(Mutex::new(list)),
             last_flush: Arc::new(Mutex::new(Instant::now())),
@@ -144,8 +168,18 @@ impl TokenStore {
         if *self.stamp.lock().unwrap_or_else(|e| e.into_inner()) == current {
             return;
         }
-        *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = read_tokens();
-        *self.stamp.lock().unwrap_or_else(|e| e.into_inner()) = current;
+        match read_tokens() {
+            Ok(list) => {
+                *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = list;
+                *self.stamp.lock().unwrap_or_else(|e| e.into_inner()) = current;
+            }
+            Err(e) => {
+                crate::log::error(
+                    "mcp.tokens",
+                    &format!("{e} — keeping last known in-memory state"),
+                );
+            }
+        }
     }
 
     fn persist(&self, list: &[ApiToken]) -> Result<(), String> {
@@ -200,26 +234,31 @@ impl TokenStore {
             require_approval,
         };
 
-        self.refresh();
-        let mut list = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        list.push(record.clone());
-        self.persist(&list)?;
+        crate::paths::with_file_lock(&tokens_path(), || {
+            let mut list = read_tokens()?;
+            list.push(record.clone());
+            self.persist(&list)?;
+            *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = list;
+            Ok(())
+        })?;
         Ok((record, token))
     }
 
     /// Mark a token revoked. Returns `false` when the id is unknown.
     pub fn revoke(&self, id: &str) -> Result<bool, String> {
-        self.refresh();
-        let mut list = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let mut found = false;
-        if let Some(token) = list.iter_mut().find(|t| t.id == id) {
-            token.revoked = true;
-            found = true;
-        }
-        if found {
-            self.persist(&list)?;
-        }
-        Ok(found)
+        crate::paths::with_file_lock(&tokens_path(), || {
+            let mut list = read_tokens()?;
+            let mut found = false;
+            if let Some(token) = list.iter_mut().find(|t| t.id == id) {
+                token.revoked = true;
+                found = true;
+            }
+            if found {
+                self.persist(&list)?;
+                *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = list;
+            }
+            Ok(found)
+        })
     }
 
     /// Validate a raw bearer token. Returns the matching active record and
@@ -247,8 +286,19 @@ impl TokenStore {
         let mut flush = self.last_flush.lock().unwrap_or_else(|e| e.into_inner());
         if flush.elapsed().as_secs() >= 30 {
             *flush = Instant::now();
-            let snapshot = self.inner.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let _ = self.persist(&snapshot);
+            let id = record.id.clone();
+            let last_used = record.last_used_epoch;
+            let _ = crate::paths::with_file_lock(&tokens_path(), || {
+                let mut disk = read_tokens()?;
+                if let Some(t) = disk.iter_mut().find(|t| t.id == id) {
+                    if last_used > t.last_used_epoch {
+                        t.last_used_epoch = last_used;
+                        self.persist(&disk)?;
+                        *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = disk;
+                    }
+                }
+                Ok(())
+            });
         }
         Some(record)
     }
@@ -348,6 +398,19 @@ mod tests {
         record.revoked = true;
         store.inner.lock().unwrap_or_else(|e| e.into_inner())[0] = record;
         assert!(store.verify(&token).is_none());
+    }
+
+    #[test]
+    fn default_approval_for_privileged_scopes() {
+        let read = vec!["read".to_string()];
+        let exec = vec!["read".to_string(), "exec".to_string()];
+        let admin = vec!["admin".to_string()];
+        assert!(!resolve_require_approval(&read, None));
+        assert!(resolve_require_approval(&read, Some(true)));
+        assert!(resolve_require_approval(&exec, None));
+        assert!(!resolve_require_approval(&exec, Some(false)));
+        assert!(resolve_require_approval(&admin, None));
+        assert!(!resolve_require_approval(&admin, Some(false)));
     }
 
     #[test]

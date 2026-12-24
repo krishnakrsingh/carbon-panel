@@ -173,9 +173,65 @@ pub fn atomic_write(path: &std::path::Path, data: impl AsRef<[u8]>) -> Result<()
     Ok(())
 }
 
+/// Acquire an advisory exclusive lock on a sibling `.lock` file while `f`
+/// runs. Prevents cross-process lost updates between the running daemon and
+/// CLI subcommands (`carbon mcp-token …`) that share JSON state files.
+pub fn with_file_lock<T>(
+    path: &std::path::Path,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::io::AsRawFd;
+        let lock_path = path.with_file_name(format!(
+            ".{}.lock",
+            path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        ));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|e| e.to_string())?;
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        if rc != 0 {
+            return Err(format!(
+                "failed to lock {}: {}",
+                lock_path.display(),
+                std::io::Error::last_os_error()
+            ));
+        }
+        let result = f();
+        let _ = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_UN) };
+        result
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        f()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_file_lock_runs_closure_and_propagates_result() {
+        let dir = std::env::temp_dir().join(format!("carbon-lock-test-{}", std::process::id()));
+        let path = dir.join("state.json");
+        let out = with_file_lock(&path, || Ok::<_, String>(42)).unwrap();
+        assert_eq!(out, 42);
+        let err = with_file_lock(&path, || Err::<(), _>("boom".to_string())).unwrap_err();
+        assert_eq!(err, "boom");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn atomic_write_replaces_and_preserves() {
