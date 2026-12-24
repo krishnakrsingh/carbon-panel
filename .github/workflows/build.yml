@@ -18,7 +18,7 @@ jobs:
       # The UI is embedded into the binary at compile time, so the frontend
       # must be built (and type-checked) before any cargo step — a stale
       # committed dist/ can never silently ship again.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
           cache: npm
@@ -60,7 +60,7 @@ jobs:
             artifact: carbon-linux-arm64
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "20"
           cache: npm
