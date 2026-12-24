@@ -14,7 +14,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # The UI is embedded into the binary at compile time, so the frontend
       # must be built (and type-checked) before any cargo step — a stale
       # committed dist/ can never silently ship again.
@@ -59,7 +59,7 @@ jobs:
           - target: aarch64-unknown-linux-musl
             artifact: carbon-linux-arm64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
