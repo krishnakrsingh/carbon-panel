@@ -1,9 +1,4 @@
-use axum::{
-    extract::Query,
-    http::StatusCode,
-    response::IntoResponse,
-    Json,
-};
+use axum::{extract::Query, http::StatusCode, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 use std::process::Command;
 
@@ -26,15 +21,16 @@ pub struct PowerBody {
 }
 
 pub async fn list_updates() -> impl IntoResponse {
-    let out = tokio::task::spawn_blocking(|| {
-        Command::new("apt")
-            .args(["list", "--upgradable"])
-            .output()
-    })
-    .await;
+    let out =
+        tokio::task::spawn_blocking(|| Command::new("apt").args(["list", "--upgradable"]).output())
+            .await;
 
     let Ok(Ok(o)) = out else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "apt failed" }))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "apt failed" })),
+        )
+            .into_response();
     };
     let mut updates = Vec::new();
     for line in String::from_utf8_lossy(&o.stdout).lines() {
@@ -43,7 +39,11 @@ pub async fn list_updates() -> impl IntoResponse {
         }
         updates.push(line.to_string());
     }
-    (StatusCode::OK, Json(serde_json::json!({ "count": updates.len(), "updates": updates }))).into_response()
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "count": updates.len(), "updates": updates })),
+    )
+        .into_response()
 }
 
 pub async fn list_installed(Query(q): Query<PkgQuery>) -> impl IntoResponse {
@@ -58,7 +58,11 @@ pub async fn list_installed(Query(q): Query<PkgQuery>) -> impl IntoResponse {
     .await;
 
     let Ok(Ok(o)) = out else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "dpkg-query failed" }))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "dpkg-query failed" })),
+        )
+            .into_response();
     };
 
     let mut packages = Vec::new();
@@ -67,22 +71,30 @@ pub async fn list_installed(Query(q): Query<PkgQuery>) -> impl IntoResponse {
         let name = cols.next().unwrap_or("").to_string();
         let version = cols.next().unwrap_or("").to_string();
         let arch = cols.next().unwrap_or("").to_string();
-        if name.is_empty() { continue; }
+        if name.is_empty() {
+            continue;
+        }
         if !filter.is_empty() && !name.to_ascii_lowercase().contains(&filter) {
             continue;
         }
-        packages.push(PackageEntry { name, version, arch });
+        packages.push(PackageEntry {
+            name,
+            version,
+            arch,
+        });
     }
     let total = packages.len();
     packages.truncate(limit);
-    (StatusCode::OK, Json(serde_json::json!({ "total": total, "packages": packages }))).into_response()
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "total": total, "packages": packages })),
+    )
+        .into_response()
 }
 
 pub async fn refresh_updates() -> impl IntoResponse {
-    let out = tokio::task::spawn_blocking(|| {
-        Command::new("apt-get").args(["update"]).output()
-    })
-    .await;
+    let out =
+        tokio::task::spawn_blocking(|| Command::new("apt-get").args(["update"]).output()).await;
     match out {
         Ok(Ok(o)) if o.status.success() => {
             crate::activity::record("packages", "refreshed apt index", "ok");
@@ -103,13 +115,21 @@ pub struct PackageActionBody {
 pub fn is_valid_package_name(name: &str) -> bool {
     let n = name.trim();
     (2..=128).contains(&n.len())
-        && n.chars().next().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false)
-        && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.' | ':' | '~'))
+        && n.chars()
+            .next()
+            .map(|c| c.is_ascii_alphanumeric())
+            .unwrap_or(false)
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.' | ':' | '~'))
 }
 
 async fn apt_action(verb: &str, name: &str) -> impl IntoResponse {
     if !is_valid_package_name(name) {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "invalid package name" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid package name" })),
+        )
+            .into_response();
     }
     let pkg = name.trim().to_string();
     let verb_owned = verb.to_string();
@@ -156,8 +176,14 @@ pub fn is_valid_hostname(name: &str) -> bool {
         && n.len() <= 253
         && !n.starts_with('-')
         && !n.ends_with('-')
-        && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
-        && n.split('.').all(|label| !label.is_empty() && label.len() <= 63 && !label.starts_with('-') && !label.ends_with('-'))
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
+        && n.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        })
 }
 
 pub fn is_valid_timezone(tz: &str) -> bool {
@@ -166,25 +192,37 @@ pub fn is_valid_timezone(tz: &str) -> bool {
         && t.len() <= 64
         && !t.contains("..")
         && !t.starts_with('/')
-        && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '/'))
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '/'))
 }
 
 pub async fn get_host() -> impl IntoResponse {
     let out = tokio::task::spawn_blocking(|| {
-        let hostname = Command::new("hostname").output().ok()
+        let hostname = Command::new("hostname")
+            .output()
+            .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_default();
         let timezone = Command::new("timedatectl")
             .args(["show", "-p", "Timezone", "--value"])
-            .output().ok()
+            .output()
+            .ok()
             .and_then(|o| parse_timezone_output(&String::from_utf8_lossy(&o.stdout)))
             .unwrap_or_default();
         (hostname, timezone)
     })
     .await;
     match out {
-        Ok((hostname, timezone)) => (StatusCode::OK, Json(serde_json::json!({ "hostname": hostname, "timezone": timezone }))).into_response(),
-        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "host query failed" }))).into_response(),
+        Ok((hostname, timezone)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "hostname": hostname, "timezone": timezone })),
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "host query failed" })),
+        )
+            .into_response(),
     }
 }
 
@@ -195,12 +233,18 @@ pub struct HostnameBody {
 
 pub async fn set_hostname(Json(body): Json<HostnameBody>) -> impl IntoResponse {
     if !is_valid_hostname(&body.hostname) {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "invalid hostname" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid hostname" })),
+        )
+            .into_response();
     }
     let name = body.hostname.trim().to_string();
     let name_for_cmd = name.clone();
     let out = tokio::task::spawn_blocking(move || {
-        Command::new("hostnamectl").args(["set-hostname", &name_for_cmd]).output()
+        Command::new("hostnamectl")
+            .args(["set-hostname", &name_for_cmd])
+            .output()
     })
     .await;
     match out {
@@ -220,12 +264,18 @@ pub struct TimezoneBody {
 
 pub async fn set_timezone(Json(body): Json<TimezoneBody>) -> impl IntoResponse {
     if !is_valid_timezone(&body.timezone) {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "invalid timezone" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid timezone" })),
+        )
+            .into_response();
     }
     let tz = body.timezone.trim().to_string();
     let tz_for_cmd = tz.clone();
     let out = tokio::task::spawn_blocking(move || {
-        Command::new("timedatectl").args(["set-timezone", &tz_for_cmd]).output()
+        Command::new("timedatectl")
+            .args(["set-timezone", &tz_for_cmd])
+            .output()
     })
     .await;
     match out {
@@ -241,7 +291,11 @@ pub async fn set_timezone(Json(body): Json<TimezoneBody>) -> impl IntoResponse {
 pub async fn system_power(Json(body): Json<PowerBody>) -> impl IntoResponse {
     let action = body.action.as_str();
     if action != "reboot" && action != "poweroff" {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "unsupported power action" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "unsupported power action" })),
+        )
+            .into_response();
     }
     crate::activity::record("system", &format!("triggered {action}"), "ok");
     let act = action.to_string();
@@ -249,7 +303,11 @@ pub async fn system_power(Json(body): Json<PowerBody>) -> impl IntoResponse {
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;
         let _ = Command::new("systemctl").arg(&act).spawn();
     });
-    (StatusCode::OK, Json(serde_json::json!({ "status": "scheduled", "action": action }))).into_response()
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "status": "scheduled", "action": action })),
+    )
+        .into_response()
 }
 
 #[cfg(test)]
@@ -292,7 +350,10 @@ mod tests {
 
     #[test]
     fn timezone_output_parsing() {
-        assert_eq!(parse_timezone_output("Asia/Kolkata\n").as_deref(), Some("Asia/Kolkata"));
+        assert_eq!(
+            parse_timezone_output("Asia/Kolkata\n").as_deref(),
+            Some("Asia/Kolkata")
+        );
         assert_eq!(parse_timezone_output(""), None);
         assert_eq!(parse_timezone_output("two words"), None);
     }

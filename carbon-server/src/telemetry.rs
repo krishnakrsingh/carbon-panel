@@ -93,7 +93,10 @@ fn parse_meminfo() -> MemInfo {
         for line in text.lines() {
             let mut parts = line.split_whitespace();
             let key = parts.next().unwrap_or("");
-            let val = parts.next().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+            let val = parts
+                .next()
+                .and_then(|v| v.parse::<u64>().ok())
+                .unwrap_or(0);
             match key {
                 "MemTotal:" => total_kb = val,
                 "MemAvailable:" => available_kb = val,
@@ -156,10 +159,17 @@ fn read_net_totals() -> (u64, u64) {
                 continue;
             };
             let name = iface.trim();
-            if name == "lo" || name.starts_with("veth") || name.starts_with("docker") || name.starts_with("br-") {
+            if name == "lo"
+                || name.starts_with("veth")
+                || name.starts_with("docker")
+                || name.starts_with("br-")
+            {
                 continue;
             }
-            let cols: Vec<u64> = rest.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+            let cols: Vec<u64> = rest
+                .split_whitespace()
+                .filter_map(|v| v.parse().ok())
+                .collect();
             if cols.len() >= 9 {
                 rx += cols[0];
                 tx += cols[8];
@@ -211,8 +221,9 @@ pub fn collect_snapshot(prev_cpu: (u64, u64)) -> (TelemetrySnapshot, (u64, u64))
     if let Some(root) = stat_disk("/") {
         disks.push(root);
     }
-    if Path::new("/home/arduino").exists() {
-        if let Some(home) = stat_disk("/home/arduino") {
+    let home_path = crate::paths::default_home_string();
+    if Path::new(&home_path).exists() {
+        if let Some(home) = stat_disk(&home_path) {
             if disks.first().map(|d| d.total_bytes) != Some(home.total_bytes) {
                 disks.push(home);
             }
@@ -255,14 +266,14 @@ pub async fn get_telemetry() -> Json<TelemetrySnapshot> {
     Json(snap)
 }
 
-pub async fn stream_telemetry(
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+pub async fn stream_telemetry() -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     let mut prev = read_cpu_stat();
-    let stream = IntervalStream::new(tokio::time::interval(Duration::from_secs(2))).map(move |_| {
-        let (snap, cur) = collect_snapshot(prev);
-        prev = cur;
-        let data = serde_json::to_string(&snap).unwrap_or_default();
-        Ok(Event::default().data(data))
-    });
+    let stream =
+        IntervalStream::new(tokio::time::interval(Duration::from_secs(2))).map(move |_| {
+            let (snap, cur) = collect_snapshot(prev);
+            prev = cur;
+            let data = serde_json::to_string(&snap).unwrap_or_default();
+            Ok(Event::default().data(data))
+        });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }

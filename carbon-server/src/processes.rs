@@ -83,7 +83,9 @@ pub async fn list_processes(Query(q): Query<ProcessQuery>) -> impl IntoResponse 
         if parts.len() < 10 {
             continue;
         }
-        let Ok(pid) = parts[0].parse::<u32>() else { continue };
+        let Ok(pid) = parts[0].parse::<u32>() else {
+            continue;
+        };
         let ppid = parts[1].parse::<u32>().unwrap_or(0);
         let user = parts[2].to_string();
         let cpu = parts[3].parse::<f64>().unwrap_or(0.0);
@@ -117,15 +119,27 @@ pub async fn list_processes(Query(q): Query<ProcessQuery>) -> impl IntoResponse 
     }
 
     match sort_by.as_str() {
-        "mem" => procs.sort_by(|a, b| b.rss_kb.cmp(&a.rss_kb)),
-        "pid" => procs.sort_by(|a, b| a.pid.cmp(&b.pid)),
-        "name" => procs.sort_by(|a, b| a.comm.to_ascii_lowercase().cmp(&b.comm.to_ascii_lowercase())),
-        _ => procs.sort_by(|a, b| b.cpu.partial_cmp(&a.cpu).unwrap_or(std::cmp::Ordering::Equal)),
+        "mem" => procs.sort_by_key(|a| std::cmp::Reverse(a.rss_kb)),
+        "pid" => procs.sort_by_key(|a| a.pid),
+        "name" => procs.sort_by(|a, b| {
+            a.comm
+                .to_ascii_lowercase()
+                .cmp(&b.comm.to_ascii_lowercase())
+        }),
+        _ => procs.sort_by(|a, b| {
+            b.cpu
+                .partial_cmp(&a.cpu)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        }),
     }
     let total = procs.len();
     procs.truncate(limit);
 
-    (StatusCode::OK, Json(serde_json::json!({ "total": total, "processes": procs }))).into_response()
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "total": total, "processes": procs })),
+    )
+        .into_response()
 }
 
 pub async fn signal_process(
@@ -139,7 +153,10 @@ pub async fn signal_process(
         )
             .into_response();
     }
-    let sig = body.signal.unwrap_or_else(|| "TERM".to_string()).to_ascii_uppercase();
+    let sig = body
+        .signal
+        .unwrap_or_else(|| "TERM".to_string())
+        .to_ascii_uppercase();
     if !["TERM", "KILL", "HUP", "STOP", "CONT"].contains(&sig.as_str()) {
         return (
             StatusCode::BAD_REQUEST,

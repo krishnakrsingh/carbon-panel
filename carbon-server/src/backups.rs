@@ -1,5 +1,4 @@
 use axum::{
-    body::Body,
     extract::Path as AxumPath,
     http::{header, StatusCode},
     response::IntoResponse,
@@ -13,7 +12,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const BACKUP_DIR: &str = "/home/arduino/server-data/backups";
+fn backup_dir() -> std::path::PathBuf {
+    crate::paths::backup_dir()
+}
 
 #[derive(Clone, Serialize)]
 pub struct BackupFile {
@@ -33,15 +34,19 @@ pub fn is_valid_backup_name(name: &str) -> bool {
         && !name.contains('/')
         && !name.contains('\\')
         && !name.contains("..")
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 pub async fn list_backups() -> Json<Vec<BackupFile>> {
     let mut files = Vec::new();
-    if let Ok(rd) = fs::read_dir(BACKUP_DIR) {
+    if let Ok(rd) = fs::read_dir(backup_dir()) {
         for entry in rd.flatten() {
             let Ok(meta) = entry.metadata() else { continue };
-            if !meta.is_file() { continue; }
+            if !meta.is_file() {
+                continue;
+            }
             let modified_epoch = meta
                 .modified()
                 .ok()
@@ -55,21 +60,26 @@ pub async fn list_backups() -> Json<Vec<BackupFile>> {
             });
         }
     }
-    files.sort_by(|a, b| b.modified_epoch.cmp(&a.modified_epoch));
+    files.sort_by_key(|f| std::cmp::Reverse(f.modified_epoch));
     Json(files)
 }
 
 fn sanitise_label(label: &str) -> String {
-    let cleaned: String = label.chars()
+    let cleaned: String = label
+        .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
         .collect();
-    if cleaned.is_empty() { "snapshot".to_string() } else { cleaned }
+    if cleaned.is_empty() {
+        "snapshot".to_string()
+    } else {
+        cleaned
+    }
 }
 
 fn resolve_source(target: &str) -> Result<String, String> {
     match target {
         "config" => Ok(crate::paths::config_dir().to_string_lossy().into_owned()),
-        "compose" => Ok("/home/arduino/server-data/compose".to_string()),
+        "compose" => Ok(crate::paths::compose_dir().to_string_lossy().into_owned()),
         other if other.starts_with('/') && !other.contains("..") => Ok(other.to_string()),
         _ => Err("invalid backup target".to_string()),
     }
@@ -79,36 +89,60 @@ fn resolve_source(target: &str) -> Result<String, String> {
 /// Err carries (status, message) matching the historical API behaviour.
 async fn create_archive(target: &str, label: &str) -> Result<BackupFile, (StatusCode, String)> {
     let safe_label = sanitise_label(label);
-    let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     let archive_name = format!("carbon-{safe_label}-{ts}.tar.gz");
-    let archive_path = format!("{BACKUP_DIR}/{archive_name}");
+    let archive_path = format!("{}/{archive_name}", backup_dir().display());
     let source_path = match resolve_source(target) {
         Ok(s) => s,
         Err(e) => return Err((StatusCode::BAD_REQUEST, e)),
     };
     if !Path::new(&source_path).exists() {
-        return Err((StatusCode::BAD_REQUEST, format!("source path does not exist: {source_path}")));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("source path does not exist: {source_path}"),
+        ));
     }
-    let _ = fs::create_dir_all(BACKUP_DIR);
+    let _ = fs::create_dir_all(backup_dir());
     let src_clone = source_path.clone();
     let out_clone = archive_path.clone();
     let res = tokio::task::spawn_blocking(move || {
         Command::new("tar")
-            .args(["-czf", &out_clone, "-C", "/", src_clone.trim_start_matches('/')])
+            .args([
+                "-czf",
+                &out_clone,
+                "-C",
+                "/",
+                src_clone.trim_start_matches('/'),
+            ])
             .output()
     })
     .await;
     match res {
         Ok(Ok(o)) if o.status.success() => {
             let size = fs::metadata(&archive_path).map(|m| m.len()).unwrap_or(0);
-            let modified_epoch = fs::metadata(&archive_path).ok()
+            let modified_epoch = fs::metadata(&archive_path)
+                .ok()
                 .and_then(|m| m.modified().ok())
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs()).unwrap_or(ts);
-            Ok(BackupFile { name: archive_name, size_bytes: size, modified_epoch })
+                .map(|d| d.as_secs())
+                .unwrap_or(ts);
+            Ok(BackupFile {
+                name: archive_name,
+                size_bytes: size,
+                modified_epoch,
+            })
         }
-        Ok(Ok(o)) => Err((StatusCode::INTERNAL_SERVER_ERROR, String::from_utf8_lossy(&o.stderr).trim().to_string())),
-        _ => Err((StatusCode::INTERNAL_SERVER_ERROR, "backup command failed".to_string())),
+        Ok(Ok(o)) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            String::from_utf8_lossy(&o.stderr).trim().to_string(),
+        )),
+        _ => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "backup command failed".to_string(),
+        )),
     }
 }
 
@@ -118,7 +152,11 @@ pub async fn create_backup(Json(body): Json<CreateBackupBody>) -> impl IntoRespo
     match create_archive(&target, &label).await {
         Ok(f) => {
             crate::activity::record("backup", &format!("created {}", f.name), "ok");
-            (StatusCode::OK, Json(serde_json::json!({ "name": f.name, "size_bytes": f.size_bytes }))).into_response()
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "name": f.name, "size_bytes": f.size_bytes })),
+            )
+                .into_response()
         }
         Err((status, e)) => (status, Json(serde_json::json!({ "error": e }))).into_response(),
     }
@@ -126,34 +164,60 @@ pub async fn create_backup(Json(body): Json<CreateBackupBody>) -> impl IntoRespo
 
 pub async fn download_backup(AxumPath(name): AxumPath<String>) -> impl IntoResponse {
     if !is_valid_backup_name(&name) {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "invalid backup name" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid backup name" })),
+        )
+            .into_response();
     }
-    let path = PathBuf::from(BACKUP_DIR).join(&name);
-    match tokio::fs::read(&path).await {
-        Ok(bytes) => (
+    let path = backup_dir().join(&name);
+    if !path.exists() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "backup not found" })),
+        )
+            .into_response();
+    }
+    match crate::files::stream_file_body(&path).await {
+        Ok(body) => (
             StatusCode::OK,
             [
                 (header::CONTENT_TYPE, "application/gzip".to_string()),
-                (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{name}\""),
+                ),
             ],
-            Body::from(bytes),
+            body,
         )
             .into_response(),
-        Err(_) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "backup not found" }))).into_response(),
+        Err((code, msg)) => (code, msg).into_response(),
     }
 }
 
 pub async fn delete_backup(AxumPath(name): AxumPath<String>) -> impl IntoResponse {
     if !is_valid_backup_name(&name) {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "invalid backup name" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid backup name" })),
+        )
+            .into_response();
     }
-    let path = PathBuf::from(BACKUP_DIR).join(&name);
+    let path = backup_dir().join(&name);
     match tokio::fs::remove_file(&path).await {
         Ok(_) => {
             crate::activity::record("backup", &format!("deleted {name}"), "ok");
-            (StatusCode::OK, Json(serde_json::json!({ "status": "deleted", "name": name }))).into_response()
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "status": "deleted", "name": name })),
+            )
+                .into_response()
         }
-        Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -178,7 +242,8 @@ fn policies_path() -> PathBuf {
 }
 
 fn load_policies() -> Vec<BackupPolicy> {
-    fs::read_to_string(policies_path()).ok()
+    fs::read_to_string(policies_path())
+        .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
@@ -188,8 +253,11 @@ fn save_policies(policies: &[BackupPolicy]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    fs::write(&path, serde_json::to_string_pretty(policies).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())
+    crate::paths::atomic_write(
+        &path,
+        serde_json::to_string_pretty(policies).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// A policy is due when it never ran, or its interval has elapsed. Pure.
@@ -200,30 +268,52 @@ pub fn policy_due(policy: &BackupPolicy, now: u64) -> bool {
     if policy.last_run_epoch == 0 {
         return true;
     }
-    let interval = if policy.interval == "weekly" { 7 * 86400 } else { 86400 };
+    let interval = if policy.interval == "weekly" {
+        7 * 86400
+    } else {
+        86400
+    };
     now.saturating_sub(policy.last_run_epoch) >= interval
 }
 
 /// Names (newest first) of archives for `label` beyond `retention` — pure
 /// selection over (name, modified) pairs so pruning is unit-testable.
-pub fn prune_candidates(mut files: Vec<(String, u64)>, label: &str, retention: usize) -> Vec<String> {
+pub fn prune_candidates(
+    mut files: Vec<(String, u64)>,
+    label: &str,
+    retention: usize,
+) -> Vec<String> {
     let prefix = format!("carbon-{}-", sanitise_label(label));
     files.retain(|(name, _)| name.starts_with(&prefix));
-    files.sort_by(|a, b| b.1.cmp(&a.1));
-    files.into_iter().skip(retention.max(1)).map(|(name, _)| name).collect()
+    files.sort_by_key(|f| std::cmp::Reverse(f.1));
+    files
+        .into_iter()
+        .skip(retention.max(1))
+        .map(|(name, _)| name)
+        .collect()
 }
 
 fn prune_for_policy(label: &str, retention: usize) -> usize {
-    let files: Vec<(String, u64)> = fs::read_dir(BACKUP_DIR).ok()
-        .map(|rd| rd.flatten().filter_map(|e| {
-            let meta = e.metadata().ok()?;
-            let modified = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
-            Some((e.file_name().to_string_lossy().into_owned(), modified))
-        }).collect())
+    let files: Vec<(String, u64)> = fs::read_dir(backup_dir())
+        .ok()
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| {
+                    let meta = e.metadata().ok()?;
+                    let modified = meta
+                        .modified()
+                        .ok()?
+                        .duration_since(UNIX_EPOCH)
+                        .ok()?
+                        .as_secs();
+                    Some((e.file_name().to_string_lossy().into_owned(), modified))
+                })
+                .collect()
+        })
         .unwrap_or_default();
     let mut deleted = 0;
     for name in prune_candidates(files, label, retention) {
-        if fs::remove_file(PathBuf::from(BACKUP_DIR).join(&name)).is_ok() {
+        if fs::remove_file(backup_dir().join(&name)).is_ok() {
             deleted += 1;
         }
     }
@@ -231,31 +321,55 @@ fn prune_for_policy(label: &str, retention: usize) -> usize {
 }
 
 async fn run_policy(policy: &BackupPolicy) -> Result<BackupFile, String> {
-    let file = create_archive(&policy.target, &policy.label).await
+    let file = create_archive(&policy.target, &policy.label)
+        .await
         .map_err(|(_, e)| e)?;
     if !policy.destination.trim().is_empty() {
-        let archive_path = PathBuf::from(BACKUP_DIR).join(&file.name);
+        let archive_path = backup_dir().join(&file.name);
         let dest = policy.destination.trim().to_string();
         let res = tokio::task::spawn_blocking(move || {
             Command::new("scp")
-                .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", archive_path.to_string_lossy().as_ref(), &dest])
+                .args([
+                    "-o",
+                    "BatchMode=yes",
+                    "-o",
+                    "ConnectTimeout=15",
+                    archive_path.to_string_lossy().as_ref(),
+                    &dest,
+                ])
                 .output()
-        }).await;
+        })
+        .await;
         match res {
             Ok(Ok(o)) if o.status.success() => {}
-            Ok(Ok(o)) => return Err(format!("remote copy failed: {}", String::from_utf8_lossy(&o.stderr).trim())),
+            Ok(Ok(o)) => {
+                return Err(format!(
+                    "remote copy failed: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ))
+            }
             _ => return Err("remote copy failed to run (is scp installed?)".to_string()),
         }
     }
     let pruned = prune_for_policy(&policy.label, policy.retention);
-    crate::activity::record("backup.policy", &format!("policy {} ran -> {} (pruned {pruned})", policy.name, file.name), "ok");
+    crate::activity::record(
+        "backup.policy",
+        &format!(
+            "policy {} ran -> {} (pruned {pruned})",
+            policy.name, file.name
+        ),
+        "ok",
+    );
     Ok(file)
 }
 
 pub fn spawn_scheduler() {
     tokio::spawn(async move {
         loop {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
             let mut policies = load_policies();
             let mut changed = false;
             for policy in policies.iter_mut() {
@@ -267,7 +381,11 @@ pub fn spawn_scheduler() {
                             changed = true;
                         }
                         Err(e) => {
-                            crate::activity::record("backup.policy", &format!("policy {} failed: {e}", policy.name), "err");
+                            crate::activity::record(
+                                "backup.policy",
+                                &format!("policy {} failed: {e}", policy.name),
+                                "err",
+                            );
                             // Still stamp a retry time so a broken target doesn't hammer every minute.
                             policy.last_run_epoch = now;
                             changed = true;
@@ -306,23 +424,46 @@ pub struct PolicyBody {
 pub async fn create_policy(Json(body): Json<PolicyBody>) -> impl IntoResponse {
     let interval = body.interval.clone().unwrap_or_else(|| "daily".to_string());
     if interval != "daily" && interval != "weekly" {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "interval must be daily or weekly" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "interval must be daily or weekly" })),
+        )
+            .into_response();
     }
     let retention = body.retention.unwrap_or(7).clamp(1, 50);
     if resolve_source(&body.target).is_err() {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "invalid backup target" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid backup target" })),
+        )
+            .into_response();
     }
     if body.name.trim().is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "policy name required" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "policy name required" })),
+        )
+            .into_response();
     }
     if let Some(dest) = &body.destination {
         // scp-style `user@host:/path` or `host:/path` only — no shell metachars.
         let d = dest.trim();
-        if !d.is_empty() && (!d.contains(':') || d.chars().any(|c| matches!(c, ';' | '|' | '&' | '`' | '$' | '\n'))) {
-            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "destination must look like user@host:/path" }))).into_response();
+        if !d.is_empty()
+            && (!d.contains(':')
+                || d.chars()
+                    .any(|c| matches!(c, ';' | '|' | '&' | '`' | '$' | '\n')))
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "destination must look like user@host:/path" })),
+            )
+                .into_response();
         }
     }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     let mut policies = load_policies();
     let base_id = format!("{}-{}", sanitise_label(&body.name), now % 100_000);
     let mut id = base_id.clone();
@@ -345,10 +486,18 @@ pub async fn create_policy(Json(body): Json<PolicyBody>) -> impl IntoResponse {
     policies.push(policy.clone());
     match save_policies(&policies) {
         Ok(()) => {
-            crate::activity::record("backup.policy", &format!("created policy {}", policy.name), "ok");
+            crate::activity::record(
+                "backup.policy",
+                &format!("created policy {}", policy.name),
+                "ok",
+            );
             (StatusCode::OK, Json(serde_json::json!(policy))).into_response()
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
     }
 }
 
@@ -357,27 +506,54 @@ pub async fn delete_policy(AxumPath(id): AxumPath<String>) -> impl IntoResponse 
     let before = policies.len();
     policies.retain(|p| p.id != id);
     if policies.len() == before {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "policy not found" }))).into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "policy not found" })),
+        )
+            .into_response();
     }
     match save_policies(&policies) {
-        Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "status": "deleted" }))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+        Ok(()) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "status": "deleted" })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
     }
 }
 
 pub async fn run_policy_now(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let mut policies = load_policies();
     let Some(pos) = policies.iter().position(|p| p.id == id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "policy not found" }))).into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "policy not found" })),
+        )
+            .into_response();
     };
     let snapshot = policies[pos].clone();
     match run_policy(&snapshot).await {
         Ok(file) => {
-            policies[pos].last_run_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+            policies[pos].last_run_epoch = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
             let _ = save_policies(&policies);
-            (StatusCode::OK, Json(serde_json::json!({ "status": "ok", "name": file.name }))).into_response()
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "status": "ok", "name": file.name })),
+            )
+                .into_response()
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
     }
 }
 
@@ -405,45 +581,92 @@ pub struct RestoreBody {
     pub target_dir: String,
 }
 
-pub async fn restore_backup(AxumPath(name): AxumPath<String>, Json(body): Json<RestoreBody>) -> impl IntoResponse {
+pub async fn restore_backup(
+    AxumPath(name): AxumPath<String>,
+    Json(body): Json<RestoreBody>,
+) -> impl IntoResponse {
     if !is_valid_backup_name(&name) {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "invalid backup name" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid backup name" })),
+        )
+            .into_response();
     }
     let target = PathBuf::from(body.target_dir.trim());
     if !crate::files::is_safe_path(&target) {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "unsafe restore target directory" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "unsafe restore target directory" })),
+        )
+            .into_response();
     }
-    let archive = PathBuf::from(BACKUP_DIR).join(&name);
+    let archive = backup_dir().join(&name);
     if !archive.exists() {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "backup not found" }))).into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "backup not found" })),
+        )
+            .into_response();
     }
     let res = tokio::task::spawn_blocking(move || -> Result<usize, String> {
-        let listing = Command::new("tar").args(["-tzf", archive.to_string_lossy().as_ref()]).output()
+        let listing = Command::new("tar")
+            .args(["-tzf", archive.to_string_lossy().as_ref()])
+            .output()
             .map_err(|e| e.to_string())?;
         if !listing.status.success() {
             return Err("archive is not a readable tar.gz".to_string());
         }
-        let entries: Vec<String> = String::from_utf8_lossy(&listing.stdout).lines().map(|s| s.to_string()).collect();
+        let entries: Vec<String> = String::from_utf8_lossy(&listing.stdout)
+            .lines()
+            .map(|s| s.to_string())
+            .collect();
         if !validate_tar_listing(&entries) {
             return Err("archive contains unsafe paths; refusing to restore".to_string());
         }
         fs::create_dir_all(&target).map_err(|e| e.to_string())?;
         let count = entries.iter().filter(|e| !e.trim().is_empty()).count();
         let out = Command::new("tar")
-            .args(["-xzf", archive.to_string_lossy().as_ref(), "-C", target.to_string_lossy().as_ref(), "--no-same-owner"])
-            .output().map_err(|e| e.to_string())?;
+            .args([
+                "-xzf",
+                archive.to_string_lossy().as_ref(),
+                "-C",
+                target.to_string_lossy().as_ref(),
+                "--no-same-owner",
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
         if !out.status.success() {
-            return Err(format!("extract failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+            return Err(format!(
+                "extract failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
         }
         Ok(count)
-    }).await;
+    })
+    .await;
     match res {
         Ok(Ok(count)) => {
-            crate::activity::record("backup.restore", &format!("restored {name} -> {}", body.target_dir), "ok");
-            (StatusCode::OK, Json(serde_json::json!({ "status": "ok", "entries": count }))).into_response()
+            crate::activity::record(
+                "backup.restore",
+                &format!("restored {name} -> {}", body.target_dir),
+                "ok",
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "status": "ok", "entries": count })),
+            )
+                .into_response()
         }
-        Ok(Err(e)) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -452,7 +675,17 @@ mod tests {
     use super::*;
 
     fn policy(interval: &str, last: u64, enabled: bool) -> BackupPolicy {
-        BackupPolicy { id: "p1".into(), name: "t".into(), target: "config".into(), label: "config".into(), interval: interval.into(), retention: 3, destination: String::new(), enabled, last_run_epoch: last }
+        BackupPolicy {
+            id: "p1".into(),
+            name: "t".into(),
+            target: "config".into(),
+            label: "config".into(),
+            interval: interval.into(),
+            retention: 3,
+            destination: String::new(),
+            enabled,
+            last_run_epoch: last,
+        }
     }
 
     #[test]
@@ -474,13 +707,19 @@ mod tests {
             ("carbon-stacks-999.tar.gz".to_string(), 999),
             ("other.tar.gz".to_string(), 9999),
         ];
-        assert_eq!(prune_candidates(files.clone(), "config", 2), vec!["carbon-config-100.tar.gz"]);
+        assert_eq!(
+            prune_candidates(files.clone(), "config", 2),
+            vec!["carbon-config-100.tar.gz"]
+        );
         assert!(prune_candidates(files, "config", 5).is_empty());
     }
 
     #[test]
     fn test_tar_listing_validation() {
-        assert!(validate_tar_listing(&["home/arduino/file.txt".into(), "etc/carbon/config.json".into()]));
+        assert!(validate_tar_listing(&[
+            "home/arduino/file.txt".into(),
+            "etc/carbon/config.json".into()
+        ]));
         assert!(!validate_tar_listing(&["/etc/passwd".into()]));
         assert!(!validate_tar_listing(&["../evil".into()]));
         assert!(!validate_tar_listing(&["ok/../../evil".into()]));

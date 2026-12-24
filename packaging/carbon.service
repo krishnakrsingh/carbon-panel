@@ -1,0 +1,31 @@
+[Unit]
+Description=Carbon Panel Server
+Documentation=https://github.com/krishnakrsingh/carbon-panel
+After=network-online.target docker.service
+Wants=network-online.target
+# Crash-loop protection: at most 5 restarts per minute, then back off.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/carbon serve
+Restart=on-failure
+RestartSec=2
+# Graceful shutdown window (drains HTTP/SSE/WS on SIGTERM).
+TimeoutStopSec=20
+# The panel needs root-equivalent host control (docker.sock, systemd, apt,
+# iptables) — that is an explicit, documented trade-off for a single-operator
+# panel. These options still remove the privileges it does not need:
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+# Optional overrides: CARBON_BIND, CARBON_CONFIG_DIR, CARBON_DATA_DIR,
+# CARBON_COOKIE_SECURE=1 (behind TLS-terminating proxy/tunnel).
+EnvironmentFile=-/etc/carbon-panel/carbon.env
+
+[Install]
+WantedBy=multi-user.target

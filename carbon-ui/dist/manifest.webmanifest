@@ -1,0 +1,14 @@
+{
+  "name": "Carbon Panel",
+  "short_name": "Carbon",
+  "description": "Self-hosted Linux server control panel",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#fafafa",
+  "theme_color": "#171717",
+  "icons": [
+    { "src": "/logo.jpg", "sizes": "any", "type": "image/jpeg", "purpose": "any" },
+    { "src": "/favicon.png", "sizes": "any", "type": "image/png", "purpose": "any" }
+  ]
+}

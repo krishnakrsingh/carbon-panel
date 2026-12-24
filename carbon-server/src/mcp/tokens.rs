@@ -48,7 +48,10 @@ fn clean_scopes(scopes: Vec<String>) -> Result<Vec<String>, String> {
     for scope in scopes {
         let scope = scope.trim().to_ascii_lowercase();
         if !SCOPES.contains(&scope.as_str()) {
-            return Err(format!("unknown scope '{scope}' (valid: {})", SCOPES.join(", ")));
+            return Err(format!(
+                "unknown scope '{scope}' (valid: {})",
+                SCOPES.join(", ")
+            ));
         }
         if !clean.contains(&scope) {
             clean.push(scope);
@@ -77,6 +80,10 @@ pub struct ApiToken {
     pub expires_epoch: Option<u64>,
     #[serde(default)]
     pub revoked: bool,
+    /// When true, gated MCP tools need a one-time operator approval
+    /// (see `super::approvals`) before they execute.
+    #[serde(default)]
+    pub require_approval: bool,
 }
 
 impl ApiToken {
@@ -134,11 +141,11 @@ impl TokenStore {
     /// would only take effect after the long-running server restarts.
     fn refresh(&self) {
         let current = file_stamp();
-        if *self.stamp.lock().unwrap() == current {
+        if *self.stamp.lock().unwrap_or_else(|e| e.into_inner()) == current {
             return;
         }
-        *self.inner.lock().unwrap() = read_tokens();
-        *self.stamp.lock().unwrap() = current;
+        *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = read_tokens();
+        *self.stamp.lock().unwrap_or_else(|e| e.into_inner()) = current;
     }
 
     fn persist(&self, list: &[ApiToken]) -> Result<(), String> {
@@ -147,19 +154,19 @@ impl TokenStore {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-        fs::write(&path, json).map_err(|e| e.to_string())?;
+        crate::paths::atomic_write(&path, json).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
         }
-        *self.stamp.lock().unwrap() = file_stamp();
+        *self.stamp.lock().unwrap_or_else(|e| e.into_inner()) = file_stamp();
         Ok(())
     }
 
     pub fn list(&self) -> Vec<ApiToken> {
         self.refresh();
-        self.inner.lock().unwrap().clone()
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Mint a new token. Returns the record plus the plaintext token, which is
@@ -169,6 +176,7 @@ impl TokenStore {
         name: &str,
         scopes: Vec<String>,
         expires_epoch: Option<u64>,
+        require_approval: bool,
     ) -> Result<(ApiToken, String), String> {
         let name = name.trim();
         if name.is_empty() {
@@ -189,10 +197,11 @@ impl TokenStore {
             last_used_epoch: 0,
             expires_epoch,
             revoked: false,
+            require_approval,
         };
 
         self.refresh();
-        let mut list = self.inner.lock().unwrap();
+        let mut list = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         list.push(record.clone());
         self.persist(&list)?;
         Ok((record, token))
@@ -201,7 +210,7 @@ impl TokenStore {
     /// Mark a token revoked. Returns `false` when the id is unknown.
     pub fn revoke(&self, id: &str) -> Result<bool, String> {
         self.refresh();
-        let mut list = self.inner.lock().unwrap();
+        let mut list = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut found = false;
         if let Some(token) = list.iter_mut().find(|t| t.id == id) {
             token.revoked = true;
@@ -224,7 +233,7 @@ impl TokenStore {
         }
         let digest = sha256_hex(secret);
 
-        let mut list = self.inner.lock().unwrap();
+        let mut list = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let idx = list
             .iter()
             .position(|t| t.id == id && constant_time_eq(digest.as_bytes(), t.hash.as_bytes()))?;
@@ -235,10 +244,10 @@ impl TokenStore {
         let record = list[idx].clone();
         drop(list);
 
-        let mut flush = self.last_flush.lock().unwrap();
+        let mut flush = self.last_flush.lock().unwrap_or_else(|e| e.into_inner());
         if flush.elapsed().as_secs() >= 30 {
             *flush = Instant::now();
-            let snapshot = self.inner.lock().unwrap().clone();
+            let snapshot = self.inner.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let _ = self.persist(&snapshot);
         }
         Some(record)
@@ -260,7 +269,7 @@ mod tests {
 
     #[test]
     fn verify_accepts_minted_token_and_rejects_tampering() {
-        let _guard = FS_LOCK.lock().unwrap();
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let store = TokenStore {
             inner: Arc::new(Mutex::new(Vec::new())),
             last_flush: Arc::new(Mutex::new(Instant::now())),
@@ -284,8 +293,13 @@ mod tests {
                 last_used_epoch: 0,
                 expires_epoch: None,
                 revoked: false,
+                require_approval: false,
             };
-            store.inner.lock().unwrap().push(record.clone());
+            store
+                .inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(record.clone());
             (record, token)
         };
         assert!(store.verify(&token).is_some());
@@ -316,62 +330,69 @@ mod tests {
             last_used_epoch: 0,
             expires_epoch: None,
             revoked: false,
+            require_approval: false,
         };
-        store.inner.lock().unwrap().push(record.clone());
+        store
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(record.clone());
         (record, token)
     }
 
     #[test]
     fn revoked_token_is_rejected() {
-        let _guard = FS_LOCK.lock().unwrap();
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let store = in_memory_store();
         let (mut record, token) = mint_into(&store, "revoked", &["read"]);
         record.revoked = true;
-        store.inner.lock().unwrap()[0] = record;
+        store.inner.lock().unwrap_or_else(|e| e.into_inner())[0] = record;
         assert!(store.verify(&token).is_none());
     }
 
     #[test]
     fn expired_token_is_rejected() {
-        let _guard = FS_LOCK.lock().unwrap();
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let store = in_memory_store();
         let (mut record, token) = mint_into(&store, "expired", &["read"]);
         record.expires_epoch = Some(now_secs() - 10);
-        store.inner.lock().unwrap()[0] = record;
+        store.inner.lock().unwrap_or_else(|e| e.into_inner())[0] = record;
         assert!(store.verify(&token).is_none());
     }
 
     #[test]
     fn unexpired_token_is_accepted() {
-        let _guard = FS_LOCK.lock().unwrap();
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let store = in_memory_store();
         let (mut record, token) = mint_into(&store, "future", &["read"]);
         record.expires_epoch = Some(now_secs() + 3600);
-        store.inner.lock().unwrap()[0] = record;
+        store.inner.lock().unwrap_or_else(|e| e.into_inner())[0] = record;
         assert!(store.verify(&token).is_some());
     }
 
     #[test]
     fn create_rejects_empty_name() {
-        let _guard = FS_LOCK.lock().unwrap();
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let store = in_memory_store();
-        assert!(store.create("   ", vec!["read".into()], None).is_err());
+        assert!(store
+            .create("   ", vec!["read".into()], None, false)
+            .is_err());
     }
 
     #[test]
     fn create_rejects_unknown_scope() {
-        let _guard = FS_LOCK.lock().unwrap();
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let store = in_memory_store();
         assert!(store
-            .create("x", vec!["read".into(), "sudo".into()], None)
+            .create("x", vec!["read".into(), "sudo".into()], None, false)
             .is_err());
     }
 
     #[test]
     fn create_rejects_empty_scopes() {
-        let _guard = FS_LOCK.lock().unwrap();
+        let _guard = FS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let store = in_memory_store();
-        assert!(store.create("x", vec![], None).is_err());
+        assert!(store.create("x", vec![], None, false).is_err());
     }
 
     #[test]
@@ -393,9 +414,16 @@ mod tests {
     #[test]
     fn is_active_reflects_revocation_and_expiry() {
         let active = ApiToken {
-            id: "a".into(), name: "a".into(), display: String::new(),
-            hash: String::new(), scopes: vec![], created_epoch: 0,
-            last_used_epoch: 0, expires_epoch: None, revoked: false,
+            id: "a".into(),
+            name: "a".into(),
+            display: String::new(),
+            hash: String::new(),
+            scopes: vec![],
+            created_epoch: 0,
+            last_used_epoch: 0,
+            expires_epoch: None,
+            revoked: false,
+            require_approval: false,
         };
         assert!(active.is_active());
 

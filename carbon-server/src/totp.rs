@@ -21,16 +21,21 @@ pub fn sha1(input: &[u8]) -> [u8; 20] {
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
 
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 80];
         for i in 0..16 {
-            w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
         }
         for i in 16..80 {
             w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
         }
         let (mut a, mut b, mut c, mut d, mut e) = (h[0], h[1], h[2], h[3], h[4]);
-        for i in 0..80 {
+        for (i, &word) in w.iter().enumerate() {
             let (f, k) = match i {
                 0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
                 20..=39 => (b ^ c ^ d, 0x6ED9EBA1),
@@ -42,7 +47,7 @@ pub fn sha1(input: &[u8]) -> [u8; 20] {
                 .wrapping_add(f)
                 .wrapping_add(e)
                 .wrapping_add(k)
-                .wrapping_add(w[i]);
+                .wrapping_add(word);
             e = d;
             d = c;
             c = b.rotate_left(30);
@@ -91,6 +96,7 @@ pub fn hotp(secret: &[u8], counter: u64, digits: u32) -> String {
 }
 
 /// Current TOTP code (6 digits) for a Base32 secret at `at_secs`.
+#[cfg(test)]
 pub fn totp_code(secret_b32: &str, at_secs: u64) -> Option<String> {
     let secret = base32_decode(secret_b32)?;
     Some(hotp(&secret, at_secs / 30, 6))
@@ -98,7 +104,9 @@ pub fn totp_code(secret_b32: &str, at_secs: u64) -> Option<String> {
 
 /// Verify a user-supplied code (spaces ignored) within a ±1 step window.
 pub fn verify_code(secret_b32: &str, code: &str, at_secs: u64) -> bool {
-    let Some(secret) = base32_decode(secret_b32) else { return false };
+    let Some(secret) = base32_decode(secret_b32) else {
+        return false;
+    };
     let supplied: String = code.chars().filter(|c| !c.is_whitespace()).collect();
     if supplied.len() != 6 || !supplied.bytes().all(|b| b.is_ascii_digit()) {
         return false;
@@ -114,7 +122,8 @@ pub fn verify_code(secret_b32: &str, code: &str, at_secs: u64) -> bool {
         if delta == 1 && step == 0 {
             continue;
         }
-        if crate::auth::constant_time_eq(hotp(&secret, counter, 6).as_bytes(), supplied.as_bytes()) {
+        if crate::auth::constant_time_eq(hotp(&secret, counter, 6).as_bytes(), supplied.as_bytes())
+        {
             return true;
         }
     }
@@ -232,8 +241,14 @@ mod tests {
 
     #[test]
     fn sha1_known_answers() {
-        assert_eq!(hex::encode(sha1(b"")), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
-        assert_eq!(hex::encode(sha1(b"abc")), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        assert_eq!(
+            hex::encode(sha1(b"")),
+            "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+        );
+        assert_eq!(
+            hex::encode(sha1(b"abc")),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
         assert_eq!(
             hex::encode(sha1(b"The quick brown fox jumps over the lazy dog")),
             "2fd4e1c67a2d28fced849ee1bb76e7391b93eb12"
@@ -243,11 +258,15 @@ mod tests {
     #[test]
     fn hotp_rfc4226_vectors() {
         let expected = [
-            "755224", "287082", "359152", "969429", "338314",
-            "254676", "287922", "162583", "399871", "520489",
+            "755224", "287082", "359152", "969429", "338314", "254676", "287922", "162583",
+            "399871", "520489",
         ];
         for (counter, want) in expected.iter().enumerate() {
-            assert_eq!(hotp(RFC_SECRET, counter as u64, 6), *want, "counter {counter}");
+            assert_eq!(
+                hotp(RFC_SECRET, counter as u64, 6),
+                *want,
+                "counter {counter}"
+            );
         }
     }
 

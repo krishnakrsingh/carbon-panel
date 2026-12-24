@@ -1,9 +1,4 @@
-use axum::{
-    extract::Path as AxumPath,
-    http::StatusCode,
-    response::IntoResponse,
-    Json,
-};
+use axum::{extract::Path as AxumPath, http::StatusCode, response::IntoResponse, Json};
 use serde::Serialize;
 use std::process::Command;
 
@@ -56,12 +51,22 @@ pub async fn list_services() -> Json<Vec<ServiceStatus>> {
     Json(statuses)
 }
 
-pub async fn service_action(AxumPath((name, action)): AxumPath<(String, String)>) -> impl IntoResponse {
+pub async fn service_action(
+    AxumPath((name, action)): AxumPath<(String, String)>,
+) -> impl IntoResponse {
     if !CANDIDATE_SERVICES.contains(&name.as_str()) {
-        return (StatusCode::FORBIDDEN, Json(serde_json::json!({ "error": "service not in allowlist" }))).into_response();
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "service not in allowlist" })),
+        )
+            .into_response();
     }
     if !["start", "stop", "restart"].contains(&action.as_str()) {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "unsupported action" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "unsupported action" })),
+        )
+            .into_response();
     }
     match Command::new("systemctl").args([&action, &name]).output() {
         Ok(o) if o.status.success() => {

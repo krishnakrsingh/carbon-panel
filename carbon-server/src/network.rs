@@ -1,5 +1,5 @@
-use axum::Json;
-use serde::Serialize;
+use axum::{http::StatusCode, response::IntoResponse, Json};
+use serde::{Deserialize, Serialize};
 use std::process::Command;
 
 #[derive(Serialize)]
@@ -21,10 +21,7 @@ pub struct WifiNetwork {
 }
 
 pub async fn list_ports() -> Json<Vec<ListeningPort>> {
-    let out = tokio::task::spawn_blocking(|| {
-        Command::new("ss").args(["-tulpnH"]).output()
-    })
-    .await;
+    let out = tokio::task::spawn_blocking(|| Command::new("ss").args(["-tulpnH"]).output()).await;
 
     let mut ports = Vec::new();
     if let Ok(Ok(o)) = out {
@@ -42,10 +39,21 @@ pub async fn list_ports() -> Json<Vec<ListeningPort>> {
             } else {
                 String::new()
             };
-            ports.push(ListeningPort { proto, state, local, port, process });
+            ports.push(ListeningPort {
+                proto,
+                state,
+                local,
+                port,
+                process,
+            });
         }
     }
-    ports.sort_by(|a, b| a.port.parse::<u32>().unwrap_or(99999).cmp(&b.port.parse::<u32>().unwrap_or(99999)));
+    ports.sort_by(|a, b| {
+        a.port
+            .parse::<u32>()
+            .unwrap_or(99999)
+            .cmp(&b.port.parse::<u32>().unwrap_or(99999))
+    });
     Json(ports)
 }
 
@@ -75,7 +83,8 @@ pub async fn get_firewall() -> Json<serde_json::Value> {
             None => (String::new(), "iptables not found."),
         };
 
-        let script = std::fs::read_to_string("/usr/local/sbin/unoq-firewall.sh").unwrap_or_default();
+        let script =
+            std::fs::read_to_string("/usr/local/sbin/unoq-firewall.sh").unwrap_or_default();
         (status, rules, note.to_string(), script)
     })
     .await;
@@ -104,7 +113,9 @@ pub async fn get_wifi() -> Json<serde_json::Value> {
             .lines()
             .filter_map(|line| {
                 let cols: Vec<&str> = line.split_whitespace().collect();
-                if cols.len() < 2 { return None; }
+                if cols.len() < 2 {
+                    return None;
+                }
                 Some(serde_json::json!({
                     "name": cols[0],
                     "state": cols[1],
@@ -115,7 +126,16 @@ pub async fn get_wifi() -> Json<serde_json::Value> {
 
         let mut networks = Vec::new();
         if let Ok(o) = Command::new("nmcli")
-            .args(["-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY,FREQ", "dev", "wifi", "list", "--rescan", "no"])
+            .args([
+                "-t",
+                "-f",
+                "IN-USE,SSID,SIGNAL,SECURITY,FREQ",
+                "dev",
+                "wifi",
+                "list",
+                "--rescan",
+                "no",
+            ])
             .output()
         {
             for line in String::from_utf8_lossy(&o.stdout).lines() {
@@ -131,7 +151,14 @@ pub async fn get_wifi() -> Json<serde_json::Value> {
                 }
             }
         }
-        networks.sort_by(|a, b| b.active.cmp(&a.active).then_with(|| b.signal.parse::<u32>().unwrap_or(0).cmp(&a.signal.parse::<u32>().unwrap_or(0))));
+        networks.sort_by(|a, b| {
+            b.active.cmp(&a.active).then_with(|| {
+                b.signal
+                    .parse::<u32>()
+                    .unwrap_or(0)
+                    .cmp(&a.signal.parse::<u32>().unwrap_or(0))
+            })
+        });
 
         let arduino_cli = Command::new("/usr/bin/arduino-cli")
             .arg("version")
@@ -143,7 +170,12 @@ pub async fn get_wifi() -> Json<serde_json::Value> {
         let usb_out = Command::new("lsusb")
             .output()
             .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).lines().map(|s| s.to_string()).collect::<Vec<_>>())
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default();
 
         (interfaces, networks, arduino_cli, usb_out)
@@ -158,5 +190,183 @@ pub async fn get_wifi() -> Json<serde_json::Value> {
             "usb_devices": usb_devices,
         })),
         Err(e) => Json(serde_json::json!({ "error": e.to_string() })),
+    }
+}
+
+// ---------- Firewall rule editor (NET-02) ----------
+//
+// Single-rule ACCEPT add/delete only — no flush, no chain surgery, no shell.
+// `dry_run` returns the exact iptables argv without executing it. Deleting
+// the inbound SSH allow rule is refused (operator lockout guard).
+
+#[derive(Deserialize)]
+pub struct FirewallRuleBody {
+    pub action: String,   // "add" | "delete"
+    pub protocol: String, // tcp | udp
+    pub port: u16,
+    #[serde(default)]
+    pub source: Option<String>, // IP or CIDR, empty = anywhere
+    #[serde(default)]
+    pub direction: Option<String>, // in | out (default in)
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+pub fn valid_source(source: &str) -> bool {
+    let s = source.trim();
+    if s.is_empty() {
+        return true;
+    }
+    match s.split_once('/') {
+        None => s.parse::<std::net::IpAddr>().is_ok(),
+        Some((network, prefix)) => {
+            let Ok(ip) = network.parse::<std::net::IpAddr>() else {
+                return false;
+            };
+            let Ok(len): Result<u32, _> = prefix.parse() else {
+                return false;
+            };
+            match ip {
+                std::net::IpAddr::V4(_) => len <= 32,
+                std::net::IpAddr::V6(_) => len <= 128,
+            }
+        }
+    }
+}
+
+/// Pure: validate a rule request and build the iptables argv. Err is a
+/// user-facing message.
+pub fn build_rule_args(body: &FirewallRuleBody) -> Result<Vec<String>, String> {
+    let proto = body.protocol.trim().to_ascii_lowercase();
+    if proto != "tcp" && proto != "udp" {
+        return Err("protocol must be tcp or udp".to_string());
+    }
+    if body.port == 0 {
+        return Err("port must be 1-65535".to_string());
+    }
+    let direction = body
+        .direction
+        .as_deref()
+        .unwrap_or("in")
+        .trim()
+        .to_ascii_lowercase();
+    let chain = match direction.as_str() {
+        "in" => "INPUT",
+        "out" => "OUTPUT",
+        _ => return Err("direction must be in or out".to_string()),
+    };
+    let source = body.source.as_deref().unwrap_or("").trim();
+    if !valid_source(source) {
+        return Err("source must be an IP address or CIDR range".to_string());
+    }
+    let verb = match body.action.trim().to_ascii_lowercase().as_str() {
+        "add" => "-A",
+        "delete" => {
+            if chain == "INPUT" && proto == "tcp" && body.port == 22 && source.is_empty() {
+                return Err("refusing to delete the inbound SSH allow rule (lockout guard); pass a specific source CIDR to narrow it instead".to_string());
+            }
+            "-D"
+        }
+        _ => return Err("action must be add or delete".to_string()),
+    };
+    let mut args = vec![
+        verb.to_string(),
+        chain.to_string(),
+        "-p".to_string(),
+        proto,
+        "--dport".to_string(),
+        body.port.to_string(),
+    ];
+    if !source.is_empty() {
+        args.push("-s".to_string());
+        args.push(source.to_string());
+    }
+    args.push("-j".to_string());
+    args.push("ACCEPT".to_string());
+    Ok(args)
+}
+
+pub async fn apply_firewall_rule(Json(body): Json<FirewallRuleBody>) -> impl IntoResponse {
+    let args = match build_rule_args(&body) {
+        Ok(a) => a,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": e })),
+            )
+                .into_response()
+        }
+    };
+    if body.dry_run {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({ "dry_run": true, "command": std::iter::once("iptables".to_string()).chain(args).collect::<Vec<_>>() })),
+        )
+            .into_response();
+    }
+    match crate::docker::run_bounded("iptables", &args, 15).await {
+        Ok((true, _, _)) => {
+            crate::activity::record(
+                "firewall",
+                &format!(
+                    "iptables {} {} dport {}{}",
+                    body.action,
+                    body.protocol,
+                    body.port,
+                    body.source
+                        .as_deref()
+                        .map(|s| format!(" from {s}"))
+                        .unwrap_or_default()
+                ),
+                "ok",
+            );
+            (StatusCode::OK, Json(serde_json::json!({ "status": "applied", "command": std::iter::once("iptables".to_string()).chain(args).collect::<Vec<_>>() }))).into_response()
+        }
+        Ok((false, _, stderr)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": stderr.trim().to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body(action: &str, proto: &str, port: u16, source: &str) -> FirewallRuleBody {
+        FirewallRuleBody {
+            action: action.into(),
+            protocol: proto.into(),
+            port,
+            source: Some(source.into()),
+            direction: Some("in".into()),
+            dry_run: false,
+        }
+    }
+
+    #[test]
+    fn firewall_rule_validation() {
+        assert_eq!(
+            build_rule_args(&body("add", "tcp", 8080, "")).unwrap(),
+            vec!["-A", "INPUT", "-p", "tcp", "--dport", "8080", "-j", "ACCEPT"]
+        );
+        assert!(build_rule_args(&body("add", "tcp", 8080, "10.0.0.0/8"))
+            .unwrap()
+            .contains(&"10.0.0.0/8".to_string()));
+        assert!(build_rule_args(&body("add", "sctp", 1, "")).is_err());
+        assert!(build_rule_args(&body("add", "tcp", 0, "")).is_err());
+        assert!(build_rule_args(&body("flush", "tcp", 80, "")).is_err());
+        assert!(build_rule_args(&body("add", "tcp", 80, "not-an-ip")).is_err());
+        assert!(build_rule_args(&body("add", "tcp", 80, "10.0.0.0/99")).is_err());
+        // SSH lockout guard only triggers on the unrestricted delete
+        assert!(build_rule_args(&body("delete", "tcp", 22, "")).is_err());
+        assert!(build_rule_args(&body("delete", "tcp", 22, "192.168.1.0/24")).is_ok());
+        assert!(build_rule_args(&body("add", "tcp", 22, "")).is_ok());
     }
 }

@@ -1,5 +1,13 @@
-use axum::Json;
-use serde::Serialize;
+use axum::{
+    body::Body,
+    extract::Path as AxumPath,
+    http::{header, StatusCode},
+    response::IntoResponse,
+    Json,
+};
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use std::process::Stdio;
 
 #[derive(Serialize)]
 pub struct DatabaseInstance {
@@ -15,7 +23,10 @@ pub struct DatabaseInstance {
 fn detect_engine(image: &str) -> Option<(&'static str, &'static str)> {
     let low = image.to_ascii_lowercase();
     if low.contains("postgres") {
-        Some(("PostgreSQL", "postgresql://postgres:<password>@127.0.0.1:{port}/postgres"))
+        Some((
+            "PostgreSQL",
+            "postgresql://postgres:<password>@127.0.0.1:{port}/postgres",
+        ))
     } else if low.contains("mariadb") {
         Some(("MariaDB", "mysql://root:<password>@127.0.0.1:{port}/db"))
     } else if low.contains("mysql") {
@@ -32,7 +43,8 @@ fn detect_engine(image: &str) -> Option<(&'static str, &'static str)> {
 }
 
 pub async fn list_databases() -> Json<Vec<DatabaseInstance>> {
-    let Ok((code, raw)) = crate::docker::docker_http_raw("GET", "/containers/json?all=1").await else {
+    let Ok((code, raw)) = crate::docker::docker_http_raw("GET", "/containers/json?all=1").await
+    else {
         return Json(Vec::new());
     };
     if code >= 400 {
@@ -41,20 +53,39 @@ pub async fn list_databases() -> Json<Vec<DatabaseInstance>> {
     let containers: Vec<serde_json::Value> = serde_json::from_str(&raw).unwrap_or_default();
     let mut dbs = Vec::new();
     for ct in containers {
-        let image = ct.get("Image").and_then(|x| x.as_str()).unwrap_or("").to_string();
-        let Some((engine, tmpl)) = detect_engine(&image) else { continue };
-        let id: String = ct.get("Id").and_then(|x| x.as_str()).unwrap_or("").chars().take(12).collect();
+        let image = ct
+            .get("Image")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        let Some((engine, tmpl)) = detect_engine(&image) else {
+            continue;
+        };
+        let id: String = ct
+            .get("Id")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .chars()
+            .take(12)
+            .collect();
         let name = ct
             .pointer("/Names/0")
             .and_then(|x| x.as_str())
             .unwrap_or(&id)
             .trim_start_matches('/')
             .to_string();
-        let state = ct.get("State").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let state = ct
+            .get("State")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
         let port = ct
             .get("Ports")
             .and_then(|x| x.as_array())
-            .and_then(|arr| arr.iter().find_map(|p| p.get("PublicPort").and_then(|n| n.as_u64())))
+            .and_then(|arr| {
+                arr.iter()
+                    .find_map(|p| p.get("PublicPort").and_then(|n| n.as_u64()))
+            })
             .map(|n| n.to_string())
             .unwrap_or_default();
         let conn_template = if port.is_empty() {
@@ -73,4 +104,522 @@ pub async fn list_databases() -> Json<Vec<DatabaseInstance>> {
         });
     }
     Json(dbs)
+}
+
+// ---------- SQL database management (DB-02/04 core) ----------
+//
+// Management runs *inside* the database container with its own CLI tools
+// (psql/pg_dump, mysql/mysqldump), so credentials already present in the
+// container env are used in-place and never travel to (or through) the
+// panel. Identifiers are strictly validated before being interpolated.
+
+#[derive(Deserialize)]
+pub struct DatabaseNameBody {
+    pub name: String,
+}
+
+fn sql_engine(engine: &str) -> bool {
+    matches!(engine, "PostgreSQL" | "MariaDB" | "MySQL")
+}
+
+/// Strict identifier: letter/underscore first, then alphanumerics/`_`/`$`,
+/// ≤63 chars. Pure — the injection barrier for every statement below.
+pub fn valid_db_name(name: &str) -> bool {
+    let n = name.trim();
+    !n.is_empty()
+        && n.len() <= 63
+        && n.chars()
+            .next()
+            .map(|c| c.is_ascii_alphabetic() || c == '_')
+            .unwrap_or(false)
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+fn is_reserved_db(engine: &str, name: &str) -> bool {
+    let n = name.trim().to_ascii_lowercase();
+    match engine {
+        "PostgreSQL" => matches!(n.as_str(), "postgres" | "template0" | "template1"),
+        "MariaDB" | "MySQL" => matches!(
+            n.as_str(),
+            "information_schema" | "mysql" | "performance_schema" | "sys"
+        ),
+        _ => true,
+    }
+}
+
+struct ContainerInfo {
+    engine: String,
+    env: std::collections::HashMap<String, String>,
+}
+
+async fn container_info(id: &str) -> Result<ContainerInfo, (StatusCode, String)> {
+    if id.is_empty()
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err((StatusCode::BAD_REQUEST, "invalid container id".to_string()));
+    }
+    let (code, body) = crate::docker::docker_http_raw("GET", &format!("/containers/{id}/json"))
+        .await
+        .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
+    if code >= 400 {
+        return Err((StatusCode::NOT_FOUND, "container not found".to_string()));
+    }
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+    let image = v
+        .pointer("/Config/Image")
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    let Some((engine, _)) = detect_engine(image) else {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "not a managed SQL database container".to_string(),
+        ));
+    };
+    let mut env = std::collections::HashMap::new();
+    if let Some(arr) = v.pointer("/Config/Env").and_then(|x| x.as_array()) {
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                if let Some((k, val)) = s.split_once('=') {
+                    env.insert(k.to_string(), val.to_string());
+                }
+            }
+        }
+    }
+    Ok(ContainerInfo {
+        engine: engine.to_string(),
+        env,
+    })
+}
+
+async fn exec_in_container(
+    id: &str,
+    args: &[&str],
+    stdin_data: Option<&[u8]>,
+    timeout_secs: u64,
+) -> Result<(bool, Vec<u8>, String), String> {
+    let mut full: Vec<String> = vec!["exec".to_string(), "-i".to_string(), id.to_string()];
+    full.extend(args.iter().map(|s| s.to_string()));
+    let mut cmd = tokio::process::Command::new("docker");
+    cmd.args(&full)
+        .stdin(if stdin_data.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("docker exec failed to start: {e}"))?;
+    if let Some(data) = stdin_data {
+        if let Some(mut stdin) = child.stdin.take() {
+            use tokio::io::AsyncWriteExt;
+            let _ = stdin.write_all(data).await;
+        }
+    }
+    let out = match tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs),
+        child.wait_with_output(),
+    )
+    .await
+    {
+        Ok(Ok(o)) => o,
+        Ok(Err(e)) => return Err(format!("docker exec failed: {e}")),
+        Err(_) => return Err(format!("docker exec timed out after {timeout_secs}s")),
+    };
+    const CAP: usize = 32 * 1024 * 1024;
+    if out.stdout.len() > CAP {
+        return Err("command output exceeds 32 MiB cap".to_string());
+    }
+    Ok((
+        out.status.success(),
+        out.stdout,
+        String::from_utf8_lossy(&out.stderr).to_string(),
+    ))
+}
+
+fn pg_user(info: &ContainerInfo) -> String {
+    info.env
+        .get("POSTGRES_USER")
+        .cloned()
+        .unwrap_or_else(|| "postgres".to_string())
+}
+
+/// Shell snippet resolving the root password from whichever env var the
+/// image sets (MariaDB vs MySQL). The secret value itself never appears in
+/// argv — only inside the container's shell.
+const MYSQL_PW_SNIPPET: &str = r#"mysql -uroot -p"${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}""#;
+const MYSQLDUMP_PW_SNIPPET: &str =
+    r#"mysqldump -uroot -p"${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}""#;
+
+fn names_sql(engine: &str, user: &str) -> (Vec<String>, Option<String>) {
+    match engine {
+        "PostgreSQL" => (
+            vec![
+                "psql".into(),
+                "-U".into(),
+                user.into(),
+                "-tAc".into(),
+                "SELECT datname FROM pg_database WHERE NOT datistemplate ORDER BY 1;".into(),
+            ],
+            None,
+        ),
+        _ => (
+            vec![
+                "sh".into(),
+                "-c".into(),
+                format!("{MYSQL_PW_SNIPPET} -N -e \"SHOW DATABASES;\""),
+            ],
+            None,
+        ),
+    }
+}
+
+pub async fn list_database_names(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+    let info = match container_info(&id).await {
+        Ok(i) => i,
+        Err((code, e)) => return (code, Json(serde_json::json!({ "error": e }))).into_response(),
+    };
+    if !sql_engine(&info.engine) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "engine does not support SQL database listing" })),
+        )
+            .into_response();
+    }
+    let (args, _) = names_sql(&info.engine, &pg_user(&info));
+    let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    match exec_in_container(&id, &args_ref, None, 30).await {
+        Ok((true, stdout, _)) => {
+            let names: Vec<String> = String::from_utf8_lossy(&stdout)
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect();
+            Json(serde_json::json!({ "engine": info.engine, "databases": names })).into_response()
+        }
+        Ok((false, _, stderr)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": stderr.trim().to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn create_database(
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<DatabaseNameBody>,
+) -> impl IntoResponse {
+    let name = body.name.trim().to_string();
+    let info = match container_info(&id).await {
+        Ok(i) => i,
+        Err((code, e)) => return (code, Json(serde_json::json!({ "error": e }))).into_response(),
+    };
+    if !sql_engine(&info.engine) || !valid_db_name(&name) || is_reserved_db(&info.engine, &name) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid or reserved database name" })),
+        )
+            .into_response();
+    }
+    let user = pg_user(&info);
+    let owned: Vec<String>;
+    let args: Vec<&str> = if info.engine == "PostgreSQL" {
+        owned = vec![
+            "psql".into(),
+            "-U".into(),
+            user.clone(),
+            "-v".into(),
+            "ON_ERROR_STOP=1".into(),
+            "-c".into(),
+            format!("CREATE DATABASE \"{name}\";"),
+        ];
+        owned.iter().map(|s| s.as_str()).collect()
+    } else {
+        owned = vec![
+            "sh".into(),
+            "-c".into(),
+            format!("{MYSQL_PW_SNIPPET} -e \"CREATE DATABASE IF NOT EXISTS \\`{name}\\`;\""),
+        ];
+        owned.iter().map(|s| s.as_str()).collect()
+    };
+    match exec_in_container(&id, &args, None, 60).await {
+        Ok((true, _, _)) => {
+            crate::activity::record(
+                "database",
+                &format!("created database {name} on {}", info.engine),
+                "ok",
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "status": "created", "database": name })),
+            )
+                .into_response()
+        }
+        Ok((false, _, stderr)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": stderr.trim().to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn drop_database(AxumPath((id, name)): AxumPath<(String, String)>) -> impl IntoResponse {
+    let info = match container_info(&id).await {
+        Ok(i) => i,
+        Err((code, e)) => return (code, Json(serde_json::json!({ "error": e }))).into_response(),
+    };
+    if !sql_engine(&info.engine) || !valid_db_name(&name) || is_reserved_db(&info.engine, &name) {
+        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "invalid or reserved database name; refusing to drop" }))).into_response();
+    }
+    let user = pg_user(&info);
+    let owned: Vec<String>;
+    let args: Vec<&str> = if info.engine == "PostgreSQL" {
+        owned = vec![
+            "psql".into(),
+            "-U".into(),
+            user.clone(),
+            "-v".into(),
+            "ON_ERROR_STOP=1".into(),
+            "-c".into(),
+            format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE);"),
+        ];
+        owned.iter().map(|s| s.as_str()).collect()
+    } else {
+        owned = vec![
+            "sh".into(),
+            "-c".into(),
+            format!("{MYSQL_PW_SNIPPET} -e \"DROP DATABASE IF EXISTS \\`{name}\\`;\""),
+        ];
+        owned.iter().map(|s| s.as_str()).collect()
+    };
+    match exec_in_container(&id, &args, None, 60).await {
+        Ok((true, _, _)) => {
+            crate::activity::record(
+                "database",
+                &format!("dropped database {name} on {}", info.engine),
+                "ok",
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "status": "dropped", "database": name })),
+            )
+                .into_response()
+        }
+        Ok((false, _, stderr)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": stderr.trim().to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn dump_database(
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<DatabaseNameBody>,
+) -> impl IntoResponse {
+    let name = body.name.trim().to_string();
+    let info = match container_info(&id).await {
+        Ok(i) => i,
+        Err((code, e)) => return (code, Json(serde_json::json!({ "error": e }))).into_response(),
+    };
+    if !sql_engine(&info.engine) || !valid_db_name(&name) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid database name" })),
+        )
+            .into_response();
+    }
+    let user = pg_user(&info);
+    let owned: Vec<String>;
+    let args: Vec<&str> = if info.engine == "PostgreSQL" {
+        owned = vec![
+            "pg_dump".into(),
+            "-U".into(),
+            user.clone(),
+            "-d".into(),
+            name.clone(),
+        ];
+        owned.iter().map(|s| s.as_str()).collect()
+    } else {
+        owned = vec![
+            "sh".into(),
+            "-c".into(),
+            format!("{MYSQLDUMP_PW_SNIPPET} \"$1\""),
+            "sh".into(),
+            name.clone(),
+        ];
+        owned.iter().map(|s| s.as_str()).collect()
+    };
+    match exec_in_container(&id, &args, None, 300).await {
+        Ok((true, stdout, _)) => {
+            crate::activity::record(
+                "database",
+                &format!("dumped database {name} ({} bytes)", stdout.len()),
+                "ok",
+            );
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "application/sql".to_string()),
+                    (
+                        header::CONTENT_DISPOSITION,
+                        format!("attachment; filename=\"{name}.sql\""),
+                    ),
+                ],
+                Body::from(stdout),
+            )
+                .into_response()
+        }
+        Ok((false, _, stderr)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": stderr.trim().to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn collect_capped(body: Body, cap: usize) -> Result<Vec<u8>, String> {
+    let mut stream = body.into_data_stream();
+    let mut out = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| e.to_string())?;
+        if out.len() + chunk.len() > cap {
+            return Err(format!(
+                "restore payload exceeds {} MiB cap",
+                cap / (1024 * 1024)
+            ));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+pub async fn restore_database(
+    AxumPath(id): AxumPath<String>,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+    body: Body,
+) -> impl IntoResponse {
+    let Some(name) = q
+        .get("database")
+        .map(|s| s.trim().to_string())
+        .filter(|s| valid_db_name(s))
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "valid ?database= name required" })),
+        )
+            .into_response();
+    };
+    let info = match container_info(&id).await {
+        Ok(i) => i,
+        Err((code, e)) => return (code, Json(serde_json::json!({ "error": e }))).into_response(),
+    };
+    if !sql_engine(&info.engine) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "engine does not support SQL restore" })),
+        )
+            .into_response();
+    }
+    let sql = match collect_capped(body, 32 * 1024 * 1024).await {
+        Ok(s) => s,
+        Err(e) => {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(serde_json::json!({ "error": e })),
+            )
+                .into_response()
+        }
+    };
+    let user = pg_user(&info);
+    let owned: Vec<String>;
+    let args: Vec<&str> = if info.engine == "PostgreSQL" {
+        owned = vec![
+            "psql".into(),
+            "-U".into(),
+            user.clone(),
+            "-d".into(),
+            name.clone(),
+            "-v".into(),
+            "ON_ERROR_STOP=1".into(),
+        ];
+        owned.iter().map(|s| s.as_str()).collect()
+    } else {
+        owned = vec![
+            "sh".into(),
+            "-c".into(),
+            format!("{MYSQL_PW_SNIPPET} \"$1\""),
+            "sh".into(),
+            name.clone(),
+        ];
+        owned.iter().map(|s| s.as_str()).collect()
+    };
+    match exec_in_container(&id, &args, Some(&sql), 300).await {
+        Ok((true, _, _)) => {
+            crate::activity::record(
+                "database",
+                &format!("restored dump into {name} ({} bytes)", sql.len()),
+                "ok",
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "status": "restored", "database": name })),
+            )
+                .into_response()
+        }
+        Ok((false, _, stderr)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": stderr.trim().to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn db_name_validation() {
+        assert!(valid_db_name("app_db"));
+        assert!(valid_db_name("_private1"));
+        assert!(!valid_db_name(""));
+        assert!(!valid_db_name("1starts_digit"));
+        assert!(!valid_db_name("db; DROP TABLE x"));
+        assert!(!valid_db_name("db-name"));
+        assert!(!valid_db_name(&"a".repeat(64)));
+        assert!(is_reserved_db("PostgreSQL", "postgres"));
+        assert!(is_reserved_db("MariaDB", "mysql"));
+        assert!(!is_reserved_db("PostgreSQL", "app_db"));
+    }
 }

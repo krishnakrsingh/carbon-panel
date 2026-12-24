@@ -27,13 +27,21 @@ pub struct JournalEntry {
 }
 
 fn valid_unit(u: &str) -> bool {
-    !u.is_empty() && u.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@'))
+    !u.is_empty()
+        && u.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@'))
 }
 
 pub async fn list_units() -> Json<Vec<String>> {
     let out = tokio::task::spawn_blocking(|| {
         Command::new("systemctl")
-            .args(["list-units", "--type=service", "--all", "--no-legend", "--plain"])
+            .args([
+                "list-units",
+                "--type=service",
+                "--all",
+                "--no-legend",
+                "--plain",
+            ])
             .output()
     })
     .await;
@@ -59,10 +67,20 @@ pub async fn get_journal(Query(q): Query<JournalQuery>) -> impl IntoResponse {
     let prio = q.priority.unwrap_or_default().trim().to_string();
     let search = q.q.unwrap_or_default().to_ascii_lowercase();
 
-    let mut args = vec!["-n".to_string(), lines, "-o".to_string(), "json".to_string(), "--no-pager".to_string()];
+    let mut args = vec![
+        "-n".to_string(),
+        lines,
+        "-o".to_string(),
+        "json".to_string(),
+        "--no-pager".to_string(),
+    ];
     if !unit.is_empty() {
         if !valid_unit(&unit) {
-            return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "invalid unit name" }))).into_response();
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "invalid unit name" })),
+            )
+                .into_response();
         }
         args.push("-u".to_string());
         args.push(unit);
@@ -72,14 +90,21 @@ pub async fn get_journal(Query(q): Query<JournalQuery>) -> impl IntoResponse {
         args.push(prio);
     }
 
-    let out = tokio::task::spawn_blocking(move || Command::new("journalctl").args(&args).output()).await;
+    let out =
+        tokio::task::spawn_blocking(move || Command::new("journalctl").args(&args).output()).await;
     let Ok(Ok(o)) = out else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "journalctl failed" }))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "journalctl failed" })),
+        )
+            .into_response();
     };
 
     let mut entries = Vec::new();
     for line in String::from_utf8_lossy(&o.stdout).lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
         let msg = match v.get("MESSAGE") {
             Some(serde_json::Value::String(s)) => s.clone(),
             Some(other) => other.to_string(),
@@ -115,7 +140,11 @@ pub async fn get_journal(Query(q): Query<JournalQuery>) -> impl IntoResponse {
         });
     }
     entries.reverse();
-    (StatusCode::OK, Json(serde_json::json!({ "entries": entries }))).into_response()
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "entries": entries })),
+    )
+        .into_response()
 }
 
 pub async fn journal_ws(Query(q): Query<JournalQuery>, ws: WebSocketUpgrade) -> impl IntoResponse {
@@ -141,11 +170,17 @@ async fn stream_journal(unit: String, mut socket: WebSocket) {
     {
         Ok(c) => c,
         Err(e) => {
-            let _ = socket.send(Message::Text(format!("journalctl spawn failed: {e}").into())).await;
+            let _ = socket
+                .send(Message::Text(
+                    format!("journalctl spawn failed: {e}").into(),
+                ))
+                .await;
             return;
         }
     };
-    let Some(mut stdout) = child.stdout.take() else { return };
+    let Some(mut stdout) = child.stdout.take() else {
+        return;
+    };
     let mut buf = [0u8; 4096];
     loop {
         tokio::select! {
@@ -173,5 +208,7 @@ async fn stream_journal(unit: String, mut socket: WebSocket) {
 
 #[cfg(not(unix))]
 async fn stream_journal(_unit: String, mut socket: WebSocket) {
-    let _ = socket.send(Message::Text("journalctl streaming requires Linux".into())).await;
+    let _ = socket
+        .send(Message::Text("journalctl streaming requires Linux".into()))
+        .await;
 }

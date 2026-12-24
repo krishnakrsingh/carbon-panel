@@ -7,18 +7,46 @@ on:
   pull_request:
     branches: [ main ]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # The UI is embedded into the binary at compile time, so the frontend
+      # must be built (and type-checked) before any cargo step — a stale
+      # committed dist/ can never silently ship again.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: carbon-ui/package-lock.json
+      - name: Build frontend
+        working-directory: carbon-ui
+        run: |
+          npm ci
+          npm run build
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: carbon-server
-      - name: Run unit tests
+      - name: Format check
         working-directory: carbon-server
-        run: cargo test --locked || cargo test
+        run: cargo fmt --check
+      - name: Clippy (warnings denied)
+        working-directory: carbon-server
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: RustSec audit
+        uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Unit tests
+        working-directory: carbon-server
+        run: cargo test --locked
 
   build:
     needs: test
@@ -32,6 +60,16 @@ jobs:
             artifact: carbon-linux-arm64
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: carbon-ui/package-lock.json
+      - name: Build frontend (embedded into binary)
+        working-directory: carbon-ui
+        run: |
+          npm ci
+          npm run build
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -55,3 +93,20 @@ jobs:
           path: |
             ${{ matrix.artifact }}
             ${{ matrix.artifact }}.sha256
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+      - name: Publish GitHub release with checksummed binaries
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Carbon Panel ${{ github.ref_name }}
+          generate_release_notes: true
+          files: release-assets/**/*

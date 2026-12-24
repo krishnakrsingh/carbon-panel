@@ -60,11 +60,14 @@ fn sites_root() -> PathBuf {
         .ok()
         .map(|v| PathBuf::from(v.trim()))
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| PathBuf::from("/home/arduino/sites"))
+        .unwrap_or_else(crate::paths::sites_root_dir)
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 fn load_sites() -> Vec<Site> {
@@ -79,8 +82,11 @@ fn save_sites(sites: &[Site]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    fs::write(&path, serde_json::to_string_pretty(sites).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::paths::atomic_write(
+        &path,
+        serde_json::to_string_pretty(sites).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -95,7 +101,8 @@ pub fn is_valid_site_name(name: &str) -> bool {
     let n = name.trim();
     (1..=64).contains(&n.len())
         && !n.contains("..")
-        && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && n.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         && !n.starts_with('-')
         && !n.starts_with('.')
 }
@@ -123,11 +130,16 @@ pub fn is_valid_domain(domain: &str) -> bool {
 /// Reverse-proxy upstream like `http://127.0.0.1:3000` (http/https only).
 pub fn is_valid_proxy_target(target: &str) -> bool {
     let t = target.trim();
-    let Some((scheme, rest)) = t.split_once("://") else { return false };
+    let Some((scheme, rest)) = t.split_once("://") else {
+        return false;
+    };
     if scheme != "http" && scheme != "https" {
         return false;
     }
-    if rest.is_empty() || rest.contains(char::is_whitespace) || rest.contains('/') && !rest.ends_with('/') {
+    if rest.is_empty()
+        || rest.contains(char::is_whitespace)
+        || rest.contains('/') && !rest.ends_with('/')
+    {
         return false;
     }
     let authority = rest.trim_end_matches('/');
@@ -147,7 +159,9 @@ pub fn is_valid_proxy_target(target: &str) -> bool {
             return false;
         }
     }
-    host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.')) || host.starts_with('[')
+    host.chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
+        || host.starts_with('[')
 }
 
 pub fn slugify(name: &str) -> String {
@@ -163,7 +177,11 @@ pub fn slugify(name: &str) -> String {
         }
     }
     let trimmed = out.trim_end_matches('-').to_string();
-    if trimmed.is_empty() { "site".to_string() } else { trimmed }
+    if trimmed.is_empty() {
+        "site".to_string()
+    } else {
+        trimmed
+    }
 }
 
 pub fn config_file_name(name: &str) -> String {
@@ -171,8 +189,20 @@ pub fn config_file_name(name: &str) -> String {
 }
 
 const PROTECTED_ROOTS: &[&str] = &[
-    "/", "/etc", "/bin", "/sbin", "/usr", "/var", "/boot", "/lib", "/root",
-    "/home", "/home/arduino", "/proc", "/sys", "/dev",
+    "/",
+    "/etc",
+    "/bin",
+    "/sbin",
+    "/usr",
+    "/var",
+    "/boot",
+    "/lib",
+    "/root",
+    "/home",
+    "/home/arduino",
+    "/proc",
+    "/sys",
+    "/dev",
 ];
 
 /// Generic absolute-path policy for any path we read/write (cert files too).
@@ -190,7 +220,9 @@ fn is_valid_docroot(path: &str) -> bool {
         return false;
     }
     let norm = path.trim().trim_end_matches('/');
-    !PROTECTED_ROOTS.iter().any(|r| norm == r.trim_end_matches('/'))
+    !PROTECTED_ROOTS
+        .iter()
+        .any(|r| norm == r.trim_end_matches('/'))
 }
 
 // ---------- rendering (pure) ----------
@@ -248,7 +280,9 @@ pub fn render_nginx_config(site: &Site) -> String {
         let domains = site.domains.join(" ");
         out.push_str("server {\n    listen 80;\n    listen [::]:80;\n");
         let _ = writeln!(out, "    server_name {domains};");
-        out.push_str("    location / {\n        return 301 https://$host$request_uri;\n    }\n}\n\n");
+        out.push_str(
+            "    location / {\n        return 301 https://$host$request_uri;\n    }\n}\n\n",
+        );
         render_server_block(&mut out, site, true);
     } else {
         render_server_block(&mut out, site, false);
@@ -259,22 +293,37 @@ pub fn render_nginx_config(site: &Site) -> String {
 // ---------- nginx integration ----------
 
 fn nginx_installed() -> bool {
-    Command::new("nginx").arg("-v").output().map(|o| o.status.success()).unwrap_or(false)
+    Command::new("nginx")
+        .arg("-v")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
 
 fn test_and_reload() -> Result<String, String> {
     if !nginx_installed() {
         return Err("nginx not installed; config written only".to_string());
     }
-    let test = Command::new("nginx").arg("-t").output().map_err(|e| e.to_string())?;
+    let test = Command::new("nginx")
+        .arg("-t")
+        .output()
+        .map_err(|e| e.to_string())?;
     if !test.status.success() {
-        return Err(format!("nginx -t failed: {}", String::from_utf8_lossy(&test.stderr).trim()));
+        return Err(format!(
+            "nginx -t failed: {}",
+            String::from_utf8_lossy(&test.stderr).trim()
+        ));
     }
-    let reload = Command::new("systemctl").args(["reload", "nginx"]).output()
+    let reload = Command::new("systemctl")
+        .args(["reload", "nginx"])
+        .output()
         .or_else(|_| Command::new("nginx").args(["-s", "reload"]).output())
         .map_err(|e| e.to_string())?;
     if !reload.status.success() {
-        return Err(format!("nginx reload failed: {}", String::from_utf8_lossy(&reload.stderr).trim()));
+        return Err(format!(
+            "nginx reload failed: {}",
+            String::from_utf8_lossy(&reload.stderr).trim()
+        ));
     }
     Ok("nginx reloaded".to_string())
 }
@@ -283,7 +332,7 @@ fn write_site_config(site: &Site) -> Result<(), String> {
     let dir = nginx_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let path = dir.join(config_file_name(&site.name));
-    fs::write(&path, render_nginx_config(site)).map_err(|e| e.to_string())?;
+    crate::paths::atomic_write(&path, render_nginx_config(site)).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -318,42 +367,93 @@ pub struct CreateSiteBody {
 }
 
 pub async fn create_site(Json(body): Json<CreateSiteBody>) -> impl IntoResponse {
-    let domains: Vec<String> = body.domains.iter().map(|d| d.trim().to_ascii_lowercase()).filter(|d| !d.is_empty()).collect();
+    let domains: Vec<String> = body
+        .domains
+        .iter()
+        .map(|d| d.trim().to_ascii_lowercase())
+        .filter(|d| !d.is_empty())
+        .collect();
     if domains.is_empty() {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "at least one domain is required" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "at least one domain is required" })),
+        )
+            .into_response();
     }
     if let Some(bad) = domains.iter().find(|d| !is_valid_domain(d)) {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": format!("invalid domain: {bad}") }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": format!("invalid domain: {bad}") })),
+        )
+            .into_response();
     }
     if let Some(proxy) = body.proxy_to.as_deref().filter(|p| !p.trim().is_empty()) {
         if !is_valid_proxy_target(proxy) {
             return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "proxy target must look like http://127.0.0.1:3000" }))).into_response();
         }
     }
-    let name = body.name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| slugify(&domains[0]));
+    let name = body
+        .name
+        .map(|n| n.trim().to_string())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| slugify(&domains[0]));
     if !is_valid_site_name(&name) {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "invalid site name" }))).into_response();
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid site name" })),
+        )
+            .into_response();
     }
-    let docroot = body.docroot.map(|d| d.trim().to_string()).filter(|d| !d.is_empty())
+    let docroot = body
+        .docroot
+        .map(|d| d.trim().to_string())
+        .filter(|d| !d.is_empty())
         .unwrap_or_else(|| sites_root().join(&name).to_string_lossy().into_owned());
     if !is_valid_docroot(&docroot) {
         return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "docroot must be an absolute, safe path outside system roots" }))).into_response();
     }
-    let ssl = match (body.ssl_cert.as_deref().filter(|s| !s.trim().is_empty()), body.ssl_key.as_deref().filter(|s| !s.trim().is_empty())) {
-        (None, None) => None,
-        (Some(c), Some(k)) => {
-            if !is_valid_dir_path(c) || !is_valid_dir_path(k) || !Path::new(c).exists() || !Path::new(k).exists() {
-                return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "ssl cert/key must be existing safe paths" }))).into_response();
+    let ssl =
+        match (
+            body.ssl_cert.as_deref().filter(|s| !s.trim().is_empty()),
+            body.ssl_key.as_deref().filter(|s| !s.trim().is_empty()),
+        ) {
+            (None, None) => None,
+            (Some(c), Some(k)) => {
+                if !is_valid_dir_path(c)
+                    || !is_valid_dir_path(k)
+                    || !Path::new(c).exists()
+                    || !Path::new(k).exists()
+                {
+                    return (
+                    StatusCode::BAD_REQUEST,
+                    Json(
+                        serde_json::json!({ "error": "ssl cert/key must be existing safe paths" }),
+                    ),
+                )
+                    .into_response();
+                }
+                Some(SiteSsl {
+                    cert_path: c.to_string(),
+                    key_path: k.to_string(),
+                })
             }
-            Some(SiteSsl { cert_path: c.to_string(), key_path: k.to_string() })
-        }
-        _ => return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "provide both ssl_cert and ssl_key, or neither" }))).into_response(),
-    };
+            _ => return (
+                StatusCode::BAD_REQUEST,
+                Json(
+                    serde_json::json!({ "error": "provide both ssl_cert and ssl_key, or neither" }),
+                ),
+            )
+                .into_response(),
+        };
 
-    let _guard = SITES_LOCK.lock().unwrap();
+    let _guard = SITES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut sites = load_sites();
     if sites.iter().any(|s| s.name == name) {
-        return (StatusCode::CONFLICT, Json(serde_json::json!({ "error": format!("site '{name}' already exists") }))).into_response();
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": format!("site '{name}' already exists") })),
+        )
+            .into_response();
     }
     let now = now_secs();
     let id = format!("{}-{}", slugify(&name), now % 100_000);
@@ -362,7 +462,10 @@ pub async fn create_site(Json(body): Json<CreateSiteBody>) -> impl IntoResponse 
         name: name.clone(),
         domains,
         docroot: docroot.clone(),
-        proxy_to: body.proxy_to.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
+        proxy_to: body
+            .proxy_to
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty()),
         enabled: true,
         ssl,
         created_epoch: now,
@@ -370,14 +473,25 @@ pub async fn create_site(Json(body): Json<CreateSiteBody>) -> impl IntoResponse 
     // Bootstrap the docroot so the vhost has something to serve.
     if !Path::new(&docroot).exists() {
         if let Err(e) = fs::create_dir_all(&docroot) {
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": format!("cannot create docroot: {e}") }))).into_response();
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": format!("cannot create docroot: {e}") })),
+            )
+                .into_response();
         }
-        let _ = fs::write(Path::new(&docroot).join("index.html"), format!(
+        let _ = fs::write(
+            Path::new(&docroot).join("index.html"),
+            format!(
             "<!doctype html><title>{name}</title><h1>{name}</h1><p>Served by Carbon Panel.</p>\n"
-        ));
+        ),
+        );
     }
     if let Err(e) = write_site_config(&site) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response();
     }
     let note = match test_and_reload() {
         Ok(note) => note,
@@ -385,23 +499,111 @@ pub async fn create_site(Json(body): Json<CreateSiteBody>) -> impl IntoResponse 
         Err(e) => {
             // Roll back: never leave a vhost that breaks nginx.
             remove_site_config(&site.name);
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response();
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e })),
+            )
+                .into_response();
         }
     };
     sites.push(site.clone());
     if let Err(e) = save_sites(&sites) {
         remove_site_config(&site.name);
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response();
     }
-    crate::activity::record("sites", &format!("created site {} ({})", site.name, site.domains.join(",")), "ok");
-    (StatusCode::OK, Json(serde_json::json!({ "site": site, "note": note }))).into_response()
+    crate::activity::record(
+        "sites",
+        &format!("created site {} ({})", site.name, site.domains.join(",")),
+        "ok",
+    );
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "site": site, "note": note })),
+    )
+        .into_response()
+}
+
+/// Create a static site, or update docroot/domains of the existing one.
+/// Used by static git deploys (docroot = fresh checkout each deploy).
+pub async fn upsert_static_site(
+    name: &str,
+    domains: Vec<String>,
+    docroot: &str,
+) -> Result<Site, String> {
+    let existing = load_sites().into_iter().find(|s| s.name == name);
+    match existing {
+        None => {
+            let resp = create_site(Json(CreateSiteBody {
+                name: Some(name.to_string()),
+                domains,
+                docroot: Some(docroot.to_string()),
+                proxy_to: None,
+                ssl_cert: None,
+                ssl_key: None,
+            }))
+            .await
+            .into_response();
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+                .await
+                .map_err(|e| e.to_string())?;
+            let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            if status.is_success() {
+                v.get("site")
+                    .cloned()
+                    .and_then(|site| serde_json::from_value(site).ok())
+                    .ok_or_else(|| "site created but response unreadable".to_string())
+            } else {
+                Err(v
+                    .get("error")
+                    .and_then(|e| e.as_str())
+                    .unwrap_or("site creation failed")
+                    .to_string())
+            }
+        }
+        Some(prev) => {
+            let _guard = SITES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let mut sites = load_sites();
+            let Some(pos) = sites.iter().position(|x| x.id == prev.id) else {
+                return Err("site vanished during update".to_string());
+            };
+            sites[pos].docroot = docroot.to_string();
+            sites[pos].domains = domains;
+            sites[pos].enabled = true;
+            let updated = sites[pos].clone();
+            save_sites(&sites)?;
+            if let Err(e) = write_site_config(&updated) {
+                sites[pos] = prev.clone();
+                let _ = save_sites(&sites);
+                return Err(e);
+            }
+            match test_and_reload() {
+                Ok(_) => Ok(updated),
+                Err(e) if e.contains("not installed") => Ok(updated),
+                Err(e) => {
+                    sites[pos] = prev.clone();
+                    let _ = save_sites(&sites);
+                    let _ = write_site_config(&prev);
+                    Err(e)
+                }
+            }
+        }
+    }
 }
 
 pub async fn site_action(AxumPath((id, action)): AxumPath<(String, String)>) -> impl IntoResponse {
-    let _guard = SITES_LOCK.lock().unwrap();
+    let _guard = SITES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut sites = load_sites();
     let Some(pos) = sites.iter().position(|s| s.id == id) else {
-        return (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "site not found" }))).into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "site not found" })),
+        )
+            .into_response();
     };
     match action.as_str() {
         "enable" | "disable" => {
@@ -409,30 +611,63 @@ pub async fn site_action(AxumPath((id, action)): AxumPath<(String, String)>) -> 
             sites[pos].enabled = enable;
             if enable {
                 if let Err(e) = write_site_config(&sites[pos]) {
-                    return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response();
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error": e })),
+                    )
+                        .into_response();
                 }
             } else {
                 remove_site_config(&sites[pos].name);
             }
             let name = sites[pos].name.clone();
             if let Err(e) = save_sites(&sites) {
-                return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response();
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": e })),
+                )
+                    .into_response();
             }
             let note = test_and_reload().unwrap_or_else(|e| e);
             crate::activity::record("sites", &format!("{action} site {name}"), "ok");
-            (StatusCode::OK, Json(serde_json::json!({ "status": "ok", "enabled": enable, "note": note }))).into_response()
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "status": "ok", "enabled": enable, "note": note })),
+            )
+                .into_response()
         }
         "delete" => {
             let removed = sites.remove(pos);
             remove_site_config(&removed.name);
             if let Err(e) = save_sites(&sites) {
-                return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response();
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": e })),
+                )
+                    .into_response();
             }
             let note = test_and_reload().unwrap_or_else(|e| e);
-            crate::activity::record("sites", &format!("deleted site {} (docroot kept at {})", removed.name, removed.docroot), "ok");
-            (StatusCode::OK, Json(serde_json::json!({ "status": "deleted", "name": removed.name, "note": note }))).into_response()
+            crate::activity::record(
+                "sites",
+                &format!(
+                    "deleted site {} (docroot kept at {})",
+                    removed.name, removed.docroot
+                ),
+                "ok",
+            );
+            (
+                StatusCode::OK,
+                Json(
+                    serde_json::json!({ "status": "deleted", "name": removed.name, "note": note }),
+                ),
+            )
+                .into_response()
         }
-        _ => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "unknown action" }))).into_response(),
+        _ => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "unknown action" })),
+        )
+            .into_response(),
     }
 }
 
@@ -448,6 +683,53 @@ pub async fn site_config(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     }
 }
 
+/// Update a site's TLS material and (when the site is enabled) re-render the
+/// vhost, run `nginx -t` and reload. Rolls back both the vhost file and the
+/// registry entry if Nginx rejects the config. Used by ACME issuance/renewal.
+pub fn apply_site_ssl(site_id: &str, cert_path: &str, key_path: &str) -> Result<String, String> {
+    let _guard = SITES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sites = load_sites();
+    let Some(pos) = sites.iter().position(|s| s.id == site_id) else {
+        return Err("site not found".into());
+    };
+    let prev_ssl = sites[pos].ssl.clone();
+    sites[pos].ssl = Some(SiteSsl {
+        cert_path: cert_path.to_string(),
+        key_path: key_path.to_string(),
+    });
+    let site = sites[pos].clone();
+    let conf = nginx_dir().join(config_file_name(&site.name));
+    let prev_conf = fs::read_to_string(&conf).ok();
+    save_sites(&sites)?;
+    if !site.enabled {
+        return Ok("site disabled; certificate recorded, vhost unchanged".into());
+    }
+    if let Err(e) = write_site_config(&site) {
+        sites[pos].ssl = prev_ssl;
+        let _ = save_sites(&sites);
+        return Err(e);
+    }
+    match test_and_reload() {
+        Ok(note) => Ok(note),
+        Err(e) if e.contains("not installed") => Ok(e),
+        Err(e) => {
+            // Roll back: restore the previous vhost (or remove a new one) and
+            // the old cert paths so a rejected config never lingers.
+            match prev_conf {
+                Some(c) => {
+                    let _ = fs::write(&conf, c);
+                }
+                None => {
+                    let _ = fs::remove_file(&conf);
+                }
+            }
+            sites[pos].ssl = prev_ssl;
+            let _ = save_sites(&sites);
+            Err(e)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,7 +742,10 @@ mod tests {
             docroot: "/home/arduino/sites/blog".into(),
             proxy_to: proxy.map(str::to_string),
             enabled: true,
-            ssl: ssl.then(|| SiteSsl { cert_path: "/etc/carbon-panel/certs/a.crt".into(), key_path: "/etc/carbon-panel/certs/a.key".into() }),
+            ssl: ssl.then(|| SiteSsl {
+                cert_path: "/etc/carbon-panel/certs/a.crt".into(),
+                key_path: "/etc/carbon-panel/certs/a.key".into(),
+            }),
             created_epoch: 1,
         }
     }
@@ -567,47 +852,5 @@ mod tests {
         assert!(cfg.contains("ssl_certificate_key /etc/carbon-panel/certs/a.key;"));
         assert_eq!(cfg.matches("server {").count(), 2);
         assert_eq!(cfg.matches('{').count(), cfg.matches('}').count());
-    }
-}
-
-/// Update a site's TLS material and (when the site is enabled) re-render the
-/// vhost, run `nginx -t` and reload. Rolls back both the vhost file and the
-/// registry entry if Nginx rejects the config. Used by ACME issuance/renewal.
-pub fn apply_site_ssl(site_id: &str, cert_path: &str, key_path: &str) -> Result<String, String> {
-    let _guard = SITES_LOCK.lock().unwrap();
-    let mut sites = load_sites();
-    let Some(pos) = sites.iter().position(|s| s.id == site_id) else {
-        return Err("site not found".into());
-    };
-    let prev_ssl = sites[pos].ssl.clone();
-    sites[pos].ssl = Some(SiteSsl { cert_path: cert_path.to_string(), key_path: key_path.to_string() });
-    let site = sites[pos].clone();
-    let conf = nginx_dir().join(config_file_name(&site.name));
-    let prev_conf = fs::read_to_string(&conf).ok();
-    if let Err(e) = save_sites(&sites) {
-        return Err(e);
-    }
-    if !site.enabled {
-        return Ok("site disabled; certificate recorded, vhost unchanged".into());
-    }
-    if let Err(e) = write_site_config(&site) {
-        sites[pos].ssl = prev_ssl;
-        let _ = save_sites(&sites);
-        return Err(e);
-    }
-    match test_and_reload() {
-        Ok(note) => Ok(note),
-        Err(e) if e.contains("not installed") => Ok(e),
-        Err(e) => {
-            // Roll back: restore the previous vhost (or remove a new one) and
-            // the old cert paths so a rejected config never lingers.
-            match prev_conf {
-                Some(c) => { let _ = fs::write(&conf, c); }
-                None => { let _ = fs::remove_file(&conf); }
-            }
-            sites[pos].ssl = prev_ssl;
-            let _ = save_sites(&sites);
-            Err(e)
-        }
     }
 }

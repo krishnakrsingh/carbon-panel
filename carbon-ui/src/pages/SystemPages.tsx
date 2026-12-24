@@ -195,14 +195,41 @@ export function SystemLogsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err')
 }
 
 // ---- FIREWALL & PORTS ----
-export function FirewallPage() {
+export function FirewallPage({ toast }: { toast?: (m: string, k?: 'ok' | 'err') => void }) {
+  const say = toast || (() => {});
   const [ports, setPorts] = useState<any[]>([]);
   const [fw, setFw] = useState<any>(null);
+  const [proto, setProto] = useState('tcp');
+  const [port, setPort] = useState('8080');
+  const [source, setSource] = useState('');
+  const [direction, setDirection] = useState('in');
+  const [preview, setPreview] = useState('');
+  const [busy, setBusy] = useState(false);
   const load = () => {
     api('/api/network/ports').then((d) => setPorts(Array.isArray(d) ? d : [])).catch(() => {});
     api('/api/network/firewall').then(setFw).catch(() => {});
   };
   useEffect(() => { load(); }, []);
+
+  const submitRule = async (action: string, dryRun: boolean) => {
+    const body = { action, protocol: proto, port: Number(port), source: source.trim() || undefined, direction, dry_run: dryRun };
+    if (!dryRun && !window.confirm(`${action === 'add' ? 'Allow' : 'Remove allow for'} ${proto}/${port}${source ? ` from ${source}` : ''} (${direction})?`)) return;
+    setBusy(true);
+    try {
+      const res: any = await api('/api/network/firewall/rule', { method: 'POST', body: body as any });
+      if (dryRun) {
+        setPreview((res.command || []).join(' '));
+      } else {
+        say(`Firewall rule ${action} applied`);
+        setPreview('');
+        load();
+      }
+    } catch (e: any) {
+      say(e.message || 'Firewall rule failed', 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div>
@@ -240,6 +267,35 @@ export function FirewallPage() {
               </tbody>
             </table>
           </div>
+        </Panel>
+
+        <Panel title="Allow Rule Editor" subtitle="Single-rule ACCEPT via iptables. Dry-run previews the exact command; deleting the unrestricted inbound SSH rule is refused server-side.">
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="text-[11px] font-medium text-[#555]">Direction
+              <select value={direction} onChange={(e) => setDirection(e.target.value)} className="mt-1 block rounded-[6px] border border-[#ebebeb] px-2 py-1.5 text-[13px]">
+                <option value="in">Inbound</option>
+                <option value="out">Outbound</option>
+              </select>
+            </label>
+            <label className="text-[11px] font-medium text-[#555]">Protocol
+              <select value={proto} onChange={(e) => setProto(e.target.value)} className="mt-1 block rounded-[6px] border border-[#ebebeb] px-2 py-1.5 text-[13px]">
+                <option value="tcp">TCP</option>
+                <option value="udp">UDP</option>
+              </select>
+            </label>
+            <label className="text-[11px] font-medium text-[#555]">Port
+              <input type="number" min={1} max={65535} value={port} onChange={(e) => setPort(e.target.value)} className="mt-1 block w-24 rounded-[6px] border border-[#ebebeb] px-2 py-1.5 text-[13px]" />
+            </label>
+            <label className="flex-1 text-[11px] font-medium text-[#555]">Source (optional IP/CIDR)
+              <input value={source} onChange={(e) => setSource(e.target.value)} placeholder="203.0.113.0/24" className="mt-1 block w-full rounded-[6px] border border-[#ebebeb] px-2 py-1.5 font-mono text-[13px]" />
+            </label>
+            <Button size="sm" disabled={busy} onClick={() => submitRule('add', true)}>Dry run</Button>
+            <Button size="sm" variant="primary" disabled={busy} onClick={() => submitRule('add', false)}>Allow</Button>
+            <Button size="sm" disabled={busy} onClick={() => submitRule('delete', false)}>Remove allow</Button>
+          </div>
+          {preview && (
+            <pre className="mt-3 overflow-auto rounded-[8px] bg-[#171717] p-3 font-mono text-[11.5px] text-[#ededed]">{preview}</pre>
+          )}
         </Panel>
 
         <Panel title="Active iptables Rules">

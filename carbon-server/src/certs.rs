@@ -81,8 +81,11 @@ fn save_index(entries: &[CertEntry]) -> Result<(), String> {
         let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
     }
     let path = index_path();
-    fs::write(&path, serde_json::to_string_pretty(entries).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::paths::atomic_write(
+        &path,
+        serde_json::to_string_pretty(entries).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     set_private_permissions(&path);
     Ok(())
 }
@@ -116,14 +119,9 @@ pub fn sanitise_name(name: &str) -> Option<String> {
             }
             pending_dash = false;
             out.push(c);
-        } else if c == '-' {
-            if !out.is_empty() {
-                pending_dash = true;
-            }
-        } else {
-            if !out.is_empty() {
-                pending_dash = true;
-            }
+        } else if !out.is_empty() {
+            // '-' and every other separator collapse to one pending dash.
+            pending_dash = c == '-' || !c.is_ascii_alphanumeric();
         }
     }
     if out.is_empty() || out.len() > MAX_NAME_LEN {
@@ -143,7 +141,8 @@ pub fn is_valid_cert_id(id: &str) -> bool {
 }
 
 fn count_pem_blocks(pem: &str, label: &str) -> usize {
-    pem.match_indices(&format!("-----BEGIN {label}-----")).count()
+    pem.match_indices(&format!("-----BEGIN {label}-----"))
+        .count()
 }
 
 fn count_pem_end_blocks(pem: &str, label: &str) -> usize {
@@ -392,7 +391,7 @@ pub fn pem_fingerprint_sha256(pem: &str) -> Option<String> {
 pub async fn list_certs() -> Json<Vec<CertEntry>> {
     let _guard = LOCK.lock().ok();
     let mut entries = load_index();
-    entries.sort_by(|a, b| b.created_epoch.cmp(&a.created_epoch));
+    entries.sort_by_key(|e| std::cmp::Reverse(e.created_epoch));
     Json(entries)
 }
 
@@ -500,7 +499,11 @@ pub async fn upload_cert(Json(body): Json<UploadCertBody>) -> impl IntoResponse 
             .into_response();
     }
 
-    crate::activity::record("certs", &format!("uploaded certificate {name} ({id})"), "ok");
+    crate::activity::record(
+        "certs",
+        &format!("uploaded certificate {name} ({id})"),
+        "ok",
+    );
     (StatusCode::OK, Json(serde_json::json!(entry))).into_response()
 }
 
@@ -543,8 +546,16 @@ pub async fn delete_cert(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let _ = fs::remove_file(&entry.key_path);
     match save_index(&entries) {
         Ok(()) => {
-            crate::activity::record("certs", &format!("deleted certificate {} ({id})", entry.name), "ok");
-            (StatusCode::OK, Json(serde_json::json!({ "status": "deleted", "id": id }))).into_response()
+            crate::activity::record(
+                "certs",
+                &format!("deleted certificate {} ({id})", entry.name),
+                "ok",
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "status": "deleted", "id": id })),
+            )
+                .into_response()
         }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -604,7 +615,10 @@ mod tests {
 
     fn dummy_sig_alg() -> Vec<u8> {
         // SEQUENCE { OID 1.2.840.113549.1.1.11 (sha256WithRSAEncryption) }
-        seq(&[tlv(0x06, &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b])])
+        seq(&[tlv(
+            0x06,
+            &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b],
+        )])
     }
 
     fn synthetic_cert_der(with_version: bool) -> Vec<u8> {

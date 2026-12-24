@@ -20,6 +20,9 @@ pub struct CreateTokenRequest {
     /// Optional lifetime in days; omitted or `0` means no expiry.
     #[serde(default)]
     pub expires_days: Option<u64>,
+    /// Require operator approval before gated tools execute.
+    #[serde(default)]
+    pub require_approval: bool,
 }
 
 fn token_json(t: &super::ApiToken) -> serde_json::Value {
@@ -32,6 +35,7 @@ fn token_json(t: &super::ApiToken) -> serde_json::Value {
         "last_used_epoch": t.last_used_epoch,
         "expires_epoch": t.expires_epoch,
         "revoked": t.revoked,
+        "require_approval": t.require_approval,
         "active": t.is_active(),
     })
 }
@@ -62,7 +66,10 @@ pub async fn list_tokens() -> impl IntoResponse {
 /// token, which is shown to the operator once and never persisted.
 pub async fn create_token(Json(body): Json<CreateTokenRequest>) -> impl IntoResponse {
     let expires = super::TokenStore::expiry_from_days(body.expires_days);
-    match state().tokens.create(&body.name, body.scopes, expires) {
+    match state()
+        .tokens
+        .create(&body.name, body.scopes, expires, body.require_approval)
+    {
         Ok((record, token)) => {
             activity::record(
                 "mcp.token.create",
@@ -96,5 +103,44 @@ pub async fn revoke_token(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
             Json(json!({ "error": e })),
         )
             .into_response(),
+    }
+}
+
+/// `GET /api/mcp/approvals` — pending + recent approval requests.
+pub async fn list_approvals() -> impl IntoResponse {
+    Json(super::approvals::list_approvals())
+}
+
+/// `POST /api/mcp/approvals/{id}/{decision}` — decision is `approve` or `deny`.
+pub async fn decide_approval(
+    AxumPath((id, decision)): AxumPath<(String, String)>,
+) -> impl IntoResponse {
+    let approve = match decision.as_str() {
+        "approve" => true,
+        "deny" => false,
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "decision must be approve or deny" })),
+            )
+                .into_response()
+        }
+    };
+    if super::approvals::decide(&id, approve) {
+        activity::record(
+            "mcp.approval.decision",
+            &format!(
+                "{} approval {id}",
+                if approve { "approved" } else { "denied" }
+            ),
+            "ok",
+        );
+        Json(json!({ "status": "ok", "id": id, "approved": approve })).into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "approval not found or no longer pending" })),
+        )
+            .into_response()
     }
 }

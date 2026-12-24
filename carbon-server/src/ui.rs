@@ -17,7 +17,10 @@ pub async fn static_handler(uri: Uri) -> Response {
                 StatusCode::OK,
                 [
                     (header::CONTENT_TYPE, mime.as_ref().to_string()),
-                    (header::CACHE_CONTROL, "no-cache, must-revalidate".to_string()),
+                    (
+                        header::CACHE_CONTROL,
+                        "no-cache, must-revalidate".to_string(),
+                    ),
                 ],
                 content.data.into_owned(),
             )
@@ -29,7 +32,10 @@ pub async fn static_handler(uri: Uri) -> Response {
             StatusCode::OK,
             [
                 (header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()),
-                (header::CACHE_CONTROL, "no-store, must-revalidate".to_string()),
+                (
+                    header::CACHE_CONTROL,
+                    "no-store, must-revalidate".to_string(),
+                ),
             ],
             index.data.into_owned(),
         )

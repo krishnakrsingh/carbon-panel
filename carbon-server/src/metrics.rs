@@ -35,12 +35,19 @@ fn metrics_path() -> std::path::PathBuf {
 }
 
 fn parse_points(raw: &str) -> Vec<MetricPoint> {
-    raw.lines().filter_map(|l| serde_json::from_str::<MetricPoint>(l).ok()).collect()
+    raw.lines()
+        .filter_map(|l| serde_json::from_str::<MetricPoint>(l).ok())
+        .collect()
 }
 
 /// Drop points older than `max_age_secs` (relative to `now`), then drop the
 /// oldest beyond `max_points`. Pure — the retention policy in one place.
-pub fn prune_points(mut points: Vec<MetricPoint>, now: u64, max_age_secs: u64, max_points: usize) -> Vec<MetricPoint> {
+pub fn prune_points(
+    mut points: Vec<MetricPoint>,
+    now: u64,
+    max_age_secs: u64,
+    max_points: usize,
+) -> Vec<MetricPoint> {
     points.retain(|p| now.saturating_sub(p.ts) <= max_age_secs);
     if points.len() > max_points {
         points.drain(0..points.len() - max_points);
@@ -74,38 +81,64 @@ pub fn downsample(points: &[MetricPoint], max_points: usize) -> Vec<MetricPoint>
 }
 
 fn read_all() -> Vec<MetricPoint> {
-    fs::read_to_string(metrics_path()).map(|r| parse_points(&r)).unwrap_or_default()
+    fs::read_to_string(metrics_path())
+        .map(|r| parse_points(&r))
+        .unwrap_or_default()
 }
 
 pub fn append_point(point: MetricPoint) {
-    let Ok(_guard) = METRICS_LOCK.lock() else { return };
+    let Ok(_guard) = METRICS_LOCK.lock() else {
+        return;
+    };
     let path = metrics_path();
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-    let mut points = prune_points(read_all(), now, MAX_AGE_SECS, MAX_POINTS);
-    points.push(point);
-    let mut buf = String::new();
-    for p in &points {
-        if let Ok(line) = serde_json::to_string(p) {
-            buf.push_str(&line);
-            buf.push('\n');
+    // Fast path: append one line. The old implementation read + pruned +
+    // rewrote the entire (up to 60k-line) file every 15s.
+    let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    const PRUNE_BYTES: u64 = 9_000_000; // ~60k points
+    if size > PRUNE_BYTES {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let mut points = prune_points(read_all(), now, MAX_AGE_SECS, MAX_POINTS);
+        points.push(point);
+        let mut buf = String::new();
+        for p in &points {
+            if let Ok(line) = serde_json::to_string(p) {
+                buf.push_str(&line);
+                buf.push('\n');
+            }
+        }
+        let _ = crate::paths::atomic_write(&path, buf);
+        return;
+    }
+    if let Ok(line) = serde_json::to_string(&point) {
+        use std::io::Write;
+        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = writeln!(f, "{line}");
         }
     }
-    let _ = fs::write(&path, buf);
 }
 
 pub fn spawn_sampler() {
     let interval_secs: u64 = std::env::var("CARBON_METRICS_INTERVAL_SECS")
-        .ok().and_then(|v| v.parse().ok()).unwrap_or(15).max(1);
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(15)
+        .max(1);
     tokio::spawn(async move {
         let mut prev = (0u64, 0u64);
         loop {
             let (snap, next) = crate::telemetry::collect_snapshot(prev);
             prev = next;
             append_point(MetricPoint {
-                ts: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
+                ts: SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs(),
                 cpu: snap.cpu_percent,
                 mem_used_kb: snap.memory.used_kb,
                 mem_total_kb: snap.memory.total_kb,
@@ -127,7 +160,10 @@ pub struct HistoryQuery {
 pub async fn get_history(Query(q): Query<HistoryQuery>) -> Json<serde_json::Value> {
     let hours = q.hours.unwrap_or(24).clamp(1, 7 * 24);
     let max_points = q.max_points.unwrap_or(400).clamp(10, 2000);
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
     let cutoff = now.saturating_sub(hours * 3600);
     let points: Vec<MetricPoint> = read_all().into_iter().filter(|p| p.ts >= cutoff).collect();
     let sampled = downsample(&points, max_points);
@@ -143,7 +179,15 @@ mod tests {
     use super::*;
 
     fn pt(ts: u64) -> MetricPoint {
-        MetricPoint { ts, cpu: 10.0, mem_used_kb: 100, mem_total_kb: 1000, load1: 0.5, rx: ts * 10, tx: ts }
+        MetricPoint {
+            ts,
+            cpu: 10.0,
+            mem_used_kb: 100,
+            mem_total_kb: 1000,
+            load1: 0.5,
+            rx: ts * 10,
+            tx: ts,
+        }
     }
 
     #[test]
@@ -159,7 +203,17 @@ mod tests {
 
     #[test]
     fn downsample_averages_and_caps() {
-        let pts: Vec<MetricPoint> = (0..100).map(|i| MetricPoint { cpu: i as f64, load1: 1.0, ts: i, mem_used_kb: i, mem_total_kb: 1000, rx: i * 10, tx: 0 }).collect();
+        let pts: Vec<MetricPoint> = (0..100)
+            .map(|i| MetricPoint {
+                cpu: i as f64,
+                load1: 1.0,
+                ts: i,
+                mem_used_kb: i,
+                mem_total_kb: 1000,
+                rx: i * 10,
+                tx: 0,
+            })
+            .collect();
         let out = downsample(&pts, 10);
         assert_eq!(out.len(), 10);
         // first bucket = points 0..10 -> cpu avg 4.5, last mem/rx from point 9

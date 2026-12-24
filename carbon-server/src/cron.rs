@@ -1,9 +1,4 @@
-use axum::{
-    extract::Path as AxumPath,
-    http::StatusCode,
-    response::IntoResponse,
-    Json,
-};
+use axum::{extract::Path as AxumPath, http::StatusCode, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -59,7 +54,7 @@ fn save_jobs(jobs: &[CronJob]) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let json = serde_json::to_string_pretty(jobs).map_err(|e| e.to_string())?;
-    fs::write(&path, json).map_err(|e| e.to_string())
+    crate::paths::atomic_write(&path, json).map_err(|e| e.to_string())
 }
 
 fn exec_job(job: &mut CronJob) {
@@ -177,5 +172,9 @@ pub async fn delete_cron(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
             .into_response();
     }
     let _ = save_jobs(&jobs);
-    (StatusCode::OK, Json(serde_json::json!({ "status": "deleted" }))).into_response()
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "status": "deleted" })),
+    )
+        .into_response()
 }

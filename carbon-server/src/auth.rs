@@ -4,8 +4,8 @@ use argon2::{
 };
 use axum::{
     body::Body,
-    extract::State,
-    http::{header, Request, StatusCode},
+    extract::{ConnectInfo, State},
+    http::{header, HeaderMap, Method, Request, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     Json,
@@ -31,6 +31,30 @@ pub fn config_path() -> std::path::PathBuf {
 const COOKIE_NAME: &str = "carbon_session";
 const SESSION_TTL_SECS: u64 = 7 * 24 * 3600;
 
+/// Minimum password length for init / password changes (existing shorter
+/// passwords still authenticate — they are simply forced to upgrade).
+pub const MIN_PASSWORD_LEN: usize = 12;
+
+pub fn validate_password(password: &str) -> Result<(), String> {
+    if password.chars().count() < MIN_PASSWORD_LEN {
+        return Err(format!(
+            "password must be at least {MIN_PASSWORD_LEN} characters"
+        ));
+    }
+    Ok(())
+}
+
+fn fatal_config(msg: &str) -> ! {
+    eprintln!("fatal: {msg}");
+    eprintln!(
+        "refusing to start with insecure defaults. Run `carbon init --user <name> --password <12+ chars>` \
+         (and restore {} from backup if it was corrupted). For throwaway local dev only, \
+         CARBON_ALLOW_INSECURE_DEFAULT_ADMIN=1 permits admin/admin.",
+        config_path().display()
+    );
+    std::process::exit(2)
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PanelConfig {
     pub username: String,
@@ -51,6 +75,11 @@ pub struct PanelConfig {
     /// both arrive via 127.0.0.1).
     #[serde(default)]
     pub ip_allowlist: Vec<String>,
+    /// Bumped on logout: invalidates every outstanding session token at once
+    /// (single-operator panel — "sign out everywhere"). Mixed into the HMAC
+    /// payload, so old tokens fail verification immediately.
+    #[serde(default)]
+    pub session_version: u64,
 }
 
 #[derive(Clone)]
@@ -60,15 +89,36 @@ pub struct AuthState {
 }
 
 impl AuthState {
+    /// Load the persisted config. Fail-closed: a missing or corrupt config
+    /// aborts startup instead of silently granting `admin/admin` (the old
+    /// behaviour). The insecure fallback exists only for throwaway local dev
+    /// behind `CARBON_ALLOW_INSECURE_DEFAULT_ADMIN=1`.
     pub fn load_or_default() -> Self {
         let path = config_path();
+        let insecure_dev = std::env::var("CARBON_ALLOW_INSECURE_DEFAULT_ADMIN")
+            .map(|v| v.trim() == "1")
+            .unwrap_or(false);
         let cfg = if path.exists() {
-            fs::read_to_string(&path)
+            match fs::read_to_string(&path)
                 .ok()
                 .and_then(|s| serde_json::from_str::<PanelConfig>(&s).ok())
-                .unwrap_or_else(|| default_config("admin", "admin"))
-        } else {
+            {
+                Some(c) => c,
+                None if insecure_dev => default_config("admin", "admin"),
+                None => fatal_config(&format!(
+                    "panel config at {} is unreadable or corrupt",
+                    path.display()
+                )),
+            }
+        } else if insecure_dev {
+            eprintln!("warning: CARBON_ALLOW_INSECURE_DEFAULT_ADMIN=1 — using throwaway admin/admin, do not expose this panel");
             default_config("admin", "admin")
+        } else {
+            // Setup mode: no config yet. Nothing authenticates against this
+            // placeholder (random password nobody knows); the first-run web
+            // wizard (`POST /api/auth/setup`) creates the real config.
+            eprintln!("warning: no panel config found — starting in first-run setup mode; complete setup in the web UI promptly");
+            default_config("admin", &random_hex(32))
         };
         Self {
             config: Arc::new(Mutex::new(cfg)),
@@ -77,8 +127,9 @@ impl AuthState {
     }
 
     fn sign_token(&self, username: &str, exp: u64) -> String {
-        let secret = self.config.lock().unwrap().session_secret.clone();
-        let payload = format!("{username}:{exp}");
+        let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
+        let secret = cfg.session_secret.clone();
+        let payload = format!("{username}:{exp}:{}", cfg.session_version);
         let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).expect("hmac key");
         mac.update(payload.as_bytes());
         let sig = hex::encode(mac.finalize().into_bytes());
@@ -103,7 +154,7 @@ impl AuthState {
     }
 
     fn check_rate_limit(&self, key: &str) -> bool {
-        let mut map = self.attempts.lock().unwrap();
+        let mut map = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         let entry = map.entry(key.to_string()).or_default();
         entry.retain(|t| now.duration_since(*t).as_secs() < 60);
@@ -111,8 +162,13 @@ impl AuthState {
     }
 
     fn record_failure(&self, key: &str) {
-        let mut map = self.attempts.lock().unwrap();
+        let mut map = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
         map.entry(key.to_string()).or_default().push(Instant::now());
+    }
+
+    fn clear_failures(&self, key: &str) {
+        let mut map = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(key);
     }
 }
 
@@ -145,7 +201,11 @@ pub fn hash_password(password: &str) -> Result<String, String> {
 pub fn verify_password(hash: &str, password: &str) -> bool {
     PasswordHash::new(hash)
         .ok()
-        .map(|parsed| Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
+        .map(|parsed| {
+            Argon2::default()
+                .verify_password(password.as_bytes(), &parsed)
+                .is_ok()
+        })
         .unwrap_or(false)
 }
 
@@ -160,11 +220,12 @@ pub fn default_config(user: &str, password: &str) -> PanelConfig {
         username: user.to_string(),
         password_hash: hash_password(password).expect("argon2 hash"),
         session_secret: random_hex(32),
-        bind: "0.0.0.0:18080".to_string(),
+        bind: "127.0.0.1:18080".to_string(),
         totp_secret: None,
         totp_pending_secret: None,
         totp_recovery_hashes: Vec::new(),
         ip_allowlist: Vec::new(),
+        session_version: 0,
     }
 }
 
@@ -174,7 +235,7 @@ pub fn save_config(cfg: &PanelConfig) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    fs::write(&path, json).map_err(|e| e.to_string())?;
+    crate::paths::atomic_write(&path, json).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -194,18 +255,121 @@ fn extract_cookie(req: &Request<Body>) -> Option<String> {
     None
 }
 
+/// Authority (`host[:port]`) of an Origin header value, lowercased, with a
+/// default port stripped so `https://panel.example` matches `panel.example`.
+fn origin_authority(origin: &str) -> Option<String> {
+    let rest = origin.split("://").nth(1).unwrap_or(origin);
+    let authority = rest.split('/').next()?;
+    let authority = authority.rsplit('@').next()?;
+    Some(normalize_authority(authority))
+}
+
+fn normalize_authority(authority: &str) -> String {
+    let a = authority.trim().to_ascii_lowercase();
+    for suffix in [":443", ":80"] {
+        if let Some(stripped) = a.strip_suffix(suffix) {
+            return stripped.to_string();
+        }
+    }
+    a
+}
+
+/// CSRF / cross-site WebSocket guard. State-changing requests (and WS
+/// upgrades) carrying an `Origin` must be same-host; `Sec-Fetch-Site:
+/// cross-site` is always refused. Requests without Origin (curl, agents,
+/// same-origin navigations) pass — combined with `SameSite=Lax` cookies and
+/// JSON content-types on mutations, cross-origin form posts cannot ride the
+/// session. Pure — unit-tested.
+pub fn csrf_ok(headers: &HeaderMap, method: &Method) -> bool {
+    let is_ws_upgrade = headers
+        .get(header::UPGRADE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.to_ascii_lowercase().contains("websocket"))
+        .unwrap_or(false);
+    let guarded =
+        !matches!(method, &Method::GET | &Method::HEAD | &Method::OPTIONS) || is_ws_upgrade;
+    if !guarded {
+        return true;
+    }
+    if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+        if site.trim().eq_ignore_ascii_case("cross-site") {
+            return false;
+        }
+    }
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        let Some(origin_auth) = origin_authority(origin) else {
+            return false;
+        };
+        let host = headers
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(normalize_authority);
+        return match host {
+            Some(h) => origin_auth == h,
+            None => false,
+        };
+    }
+    true
+}
+
+/// Whether session cookies should carry `Secure`: explicit env override wins,
+/// otherwise trust the proxy's forwarded-proto (Cloudflare Tunnel / reverse
+/// proxy terminate TLS in front of the plain-HTTP panel).
+pub fn request_is_secure(headers: &HeaderMap) -> bool {
+    match std::env::var("CARBON_COOKIE_SECURE") {
+        Ok(v) if v.trim() == "1" => return true,
+        Ok(v) if v.trim() == "0" => return false,
+        _ => {}
+    }
+    for name in [
+        "x-forwarded-proto",
+        "x-forwarded-protocol",
+        "forwarded-proto",
+    ] {
+        if let Some(v) = headers.get(name).and_then(|v| v.to_str().ok()) {
+            return v
+                .split(',')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("https");
+        }
+    }
+    false
+}
+
+fn build_cookie(token: &str, max_age: u64, secure: bool) -> String {
+    let secure_attr = if secure { "; Secure" } else { "" };
+    format!("{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax{secure_attr}; Max-Age={max_age}")
+}
+
 pub async fn require_auth(
     State(auth): State<AuthState>,
     req: Request<Body>,
     next: Next,
 ) -> Response {
+    if !csrf_ok(req.headers(), req.method()) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "cross-origin request refused" })),
+        )
+            .into_response();
+    }
     // Panel exposure guardrail (SEC-04): when an allowlist is configured,
     // only matching peers (plus loopback, which the tunnel and local
     // tooling use) may reach protected routes at all.
     {
-        let allowlist = auth.config.lock().unwrap().ip_allowlist.clone();
+        let allowlist = auth
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ip_allowlist
+            .clone();
         if !allowlist.is_empty() {
-            if let Some(ci) = req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>() {
+            if let Some(ci) = req
+                .extensions()
+                .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            {
                 let peer = ci.0.ip();
                 if !peer.is_loopback() && !ip_allowed(peer, &allowlist) {
                     return (
@@ -247,21 +411,141 @@ pub struct ChangePasswordRequest {
     pub new_username: Option<String>,
 }
 
+/// True when a valid panel config exists on disk. The first-run wizard and
+/// `/api/auth/me` use this; in setup mode every protected route stays locked
+/// because no token can be minted against the placeholder config.
+pub fn is_initialized() -> bool {
+    let path = config_path();
+    path.exists()
+        && fs::read_to_string(&path)
+            .map(|s| serde_json::from_str::<PanelConfig>(&s).is_ok())
+            .unwrap_or(false)
+}
+
+#[derive(Deserialize)]
+pub struct SetupRequest {
+    pub username: String,
+    pub password: String,
+    #[serde(default)]
+    pub bind: Option<String>,
+}
+
+/// Pure setup-input validation. Returns `(username, bind)`.
+pub fn validate_setup_input(
+    username: &str,
+    password: &str,
+    bind: Option<&str>,
+) -> Result<(String, String), String> {
+    let user = username.trim().to_string();
+    if user.is_empty()
+        || user.len() > 64
+        || !user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err("username must be 1-64 chars of letters, digits, - _ .".to_string());
+    }
+    validate_password(password)?;
+    let bind = bind
+        .map(|b| b.trim())
+        .filter(|b| !b.is_empty())
+        .unwrap_or("127.0.0.1:18080");
+    if bind.parse::<std::net::SocketAddr>().is_err() {
+        return Err(format!("invalid bind address: {bind}"));
+    }
+    Ok((user, bind.to_string()))
+}
+
+/// `GET /api/auth/setup/status` — public, used by the UI to pick wizard vs login.
+pub async fn setup_status() -> impl IntoResponse {
+    Json(serde_json::json!({ "initialized": is_initialized() }))
+}
+
+/// `POST /api/auth/setup` — first-run admin creation. Only works while no
+/// config exists; once initialized it is permanently closed (409). The
+/// chosen bind applies on next service restart.
+pub async fn setup(
+    State(auth): State<AuthState>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
+    Json(body): Json<SetupRequest>,
+) -> impl IntoResponse {
+    if is_initialized() {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": "panel is already initialized" })),
+        )
+            .into_response();
+    }
+    let rate_key = format!("setup:{}", addr.ip());
+    if !auth.check_rate_limit(&rate_key) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({ "error": "too many setup attempts, wait 1 minute" })),
+        )
+            .into_response();
+    }
+    let (user, bind) =
+        match validate_setup_input(&body.username, &body.password, body.bind.as_deref()) {
+            Ok(v) => v,
+            Err(e) => {
+                auth.record_failure(&rate_key);
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": e })),
+                )
+                    .into_response();
+            }
+        };
+    let mut cfg = default_config(&user, &body.password);
+    cfg.bind = bind.clone();
+    match save_config(&cfg) {
+        Ok(()) => {}
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e })),
+            )
+                .into_response();
+        }
+    }
+    crate::activity::record("auth.setup", &user, "ok");
+    *auth.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
+    let exp = now_secs() + SESSION_TTL_SECS;
+    let token = auth.sign_token(&user, exp);
+    let cookie = build_cookie(&token, SESSION_TTL_SECS, request_is_secure(&headers));
+    (
+        StatusCode::OK,
+        [(header::SET_COOKIE, cookie)],
+        Json(serde_json::json!({ "status": "ok", "username": user, "bind": bind, "restart_required": true })),
+    )
+        .into_response()
+}
+
 pub async fn login(
     State(auth): State<AuthState>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
+    headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> impl IntoResponse {
-    if !auth.check_rate_limit("global") {
+    // Per-source-IP budget (12/min): a global bucket would let any attacker
+    // lock the legitimate operator out indefinitely.
+    let rate_key = addr.ip().to_string();
+    if !auth.check_rate_limit(&rate_key) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             Json(serde_json::json!({ "error": "too many login attempts, wait 1 minute" })),
         )
             .into_response();
     }
-    let cfg_snapshot = auth.config.lock().unwrap().clone();
+    let cfg_snapshot = auth
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let user = cfg_snapshot.username.clone();
     if body.username != user || !verify_password(&cfg_snapshot.password_hash, &body.password) {
-        auth.record_failure("global");
+        auth.record_failure(&rate_key);
         crate::activity::record("auth.login_failed", &body.username, "err");
         return (
             StatusCode::UNAUTHORIZED,
@@ -271,7 +555,12 @@ pub async fn login(
     }
     // Second factor (only when 2FA is enrolled).
     if cfg_snapshot.totp_secret.is_some() {
-        let Some(code) = body.totp_code.as_deref().map(str::trim).filter(|c| !c.is_empty()) else {
+        let Some(code) = body
+            .totp_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+        else {
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(serde_json::json!({ "error": "totp_required", "totp_required": true })),
@@ -281,16 +570,26 @@ pub async fn login(
         if !verify_second_factor(&cfg_snapshot, code, now_secs()) {
             // Recovery-code path consumes the code (single-use); TOTP codes are not consumed.
             let consumed = {
-                let mut cfg = auth.config.lock().unwrap();
+                let mut cfg = auth.config.lock().unwrap_or_else(|e| e.into_inner());
                 consume_recovery(&mut cfg, code)
             };
             if consumed {
-                if let Err(e) = save_config(&auth.config.lock().unwrap().clone()) {
+                if let Err(e) = save_config(
+                    &auth
+                        .config
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone(),
+                ) {
                     eprintln!("warning: failed to persist recovery-code consumption: {e}");
                 }
             } else {
-                auth.record_failure("global");
-                crate::activity::record("auth.login_failed", &format!("{user} (second factor)"), "err");
+                auth.record_failure(&rate_key);
+                crate::activity::record(
+                    "auth.login_failed",
+                    &format!("{user} (second factor)"),
+                    "err",
+                );
                 return (
                     StatusCode::UNAUTHORIZED,
                     Json(serde_json::json!({ "error": "invalid authentication code" })),
@@ -299,12 +598,11 @@ pub async fn login(
             }
         }
     }
+    auth.clear_failures(&rate_key);
     crate::activity::record("auth.login", &user, "ok");
     let exp = now_secs() + SESSION_TTL_SECS;
     let token = auth.sign_token(&user, exp);
-    let cookie = format!(
-        "{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL_SECS}"
-    );
+    let cookie = build_cookie(&token, SESSION_TTL_SECS, request_is_secure(&headers));
     (
         StatusCode::OK,
         [(header::SET_COOKIE, cookie)],
@@ -313,8 +611,21 @@ pub async fn login(
         .into_response()
 }
 
-pub async fn logout() -> impl IntoResponse {
-    let cookie = format!("{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+pub async fn logout(State(auth): State<AuthState>, headers: HeaderMap) -> impl IntoResponse {
+    // Revoke server-side: bump the session version so every outstanding
+    // token (including a stolen copy) stops verifying immediately.
+    let mut cfg = auth
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    cfg.session_version = cfg.session_version.wrapping_add(1);
+    if let Err(e) = save_config(&cfg) {
+        eprintln!("warning: failed to persist session revocation on logout: {e}");
+    } else {
+        *auth.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
+    }
+    let cookie = build_cookie("", 0, request_is_secure(&headers));
     (
         StatusCode::OK,
         [(header::SET_COOKIE, cookie)],
@@ -325,33 +636,43 @@ pub async fn logout() -> impl IntoResponse {
 pub async fn me(State(auth): State<AuthState>, req: Request<Body>) -> impl IntoResponse {
     if let Some(tok) = extract_cookie(&req) {
         if let Some(user) = auth.verify_token(&tok) {
-            let totp_enabled = auth.config.lock().unwrap().totp_secret.is_some();
+            let totp_enabled = auth
+                .config
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .totp_secret
+                .is_some();
             return (
                 StatusCode::OK,
-                Json(serde_json::json!({ "authenticated": true, "username": user, "totp_enabled": totp_enabled })),
+                Json(serde_json::json!({ "authenticated": true, "initialized": true, "username": user, "totp_enabled": totp_enabled })),
             )
                 .into_response();
         }
     }
     (
         StatusCode::OK,
-        Json(serde_json::json!({ "authenticated": false })),
+        Json(serde_json::json!({ "authenticated": false, "initialized": is_initialized() })),
     )
         .into_response()
 }
 
 pub async fn change_password(
     State(auth): State<AuthState>,
+    headers: HeaderMap,
     Json(body): Json<ChangePasswordRequest>,
 ) -> impl IntoResponse {
-    if body.new_password.len() < 6 {
+    if let Err(e) = validate_password(&body.new_password) {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "password must be at least 6 characters" })),
+            Json(serde_json::json!({ "error": e })),
         )
             .into_response();
     }
-    let mut cfg = auth.config.lock().unwrap().clone();
+    let mut cfg = auth
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     if !verify_password(&cfg.password_hash, &body.current_password) {
         return (
             StatusCode::UNAUTHORIZED,
@@ -382,12 +703,10 @@ pub async fn change_password(
         )
             .into_response();
     }
-    *auth.config.lock().unwrap() = cfg.clone();
+    *auth.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
     let exp = now_secs() + SESSION_TTL_SECS;
     let token = auth.sign_token(&cfg.username, exp);
-    let cookie = format!(
-        "{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL_SECS}"
-    );
+    let cookie = build_cookie(&token, SESSION_TTL_SECS, request_is_secure(&headers));
     (
         StatusCode::OK,
         [(header::SET_COOKIE, cookie)],
@@ -405,19 +724,32 @@ pub fn ip_allowed(peer: std::net::IpAddr, allowlist: &[String]) -> bool {
 
 fn ip_matches(peer: std::net::IpAddr, entry: &str) -> bool {
     match entry.split_once('/') {
-        None => entry.parse::<std::net::IpAddr>().map(|ip| ip == peer).unwrap_or(false),
+        None => entry
+            .parse::<std::net::IpAddr>()
+            .map(|ip| ip == peer)
+            .unwrap_or(false),
         Some((network, prefix)) => {
-            let Ok(prefix_len): Result<u32, _> = prefix.parse() else { return false };
+            let Ok(prefix_len): Result<u32, _> = prefix.parse() else {
+                return false;
+            };
             match (peer, network.parse::<std::net::IpAddr>()) {
                 (std::net::IpAddr::V4(peer4), Ok(std::net::IpAddr::V4(net4))) => {
-                    if prefix_len > 32 { return false; }
-                    if prefix_len == 0 { return true; }
+                    if prefix_len > 32 {
+                        return false;
+                    }
+                    if prefix_len == 0 {
+                        return true;
+                    }
                     let mask = u32::MAX << (32 - prefix_len);
                     u32::from(peer4) & mask == u32::from(net4) & mask
                 }
                 (std::net::IpAddr::V6(peer6), Ok(std::net::IpAddr::V6(net6))) => {
-                    if prefix_len > 128 { return false; }
-                    if prefix_len == 0 { return true; }
+                    if prefix_len > 128 {
+                        return false;
+                    }
+                    if prefix_len == 0 {
+                        return true;
+                    }
                     let mask = u128::MAX << (128 - prefix_len);
                     u128::from(peer6) & mask == u128::from(net6) & mask
                 }
@@ -435,8 +767,12 @@ fn valid_access_entry(entry: &str) -> bool {
     match e.split_once('/') {
         None => e.parse::<std::net::IpAddr>().is_ok(),
         Some((network, prefix)) => {
-            let Ok(ip) = network.parse::<std::net::IpAddr>() else { return false };
-            let Ok(len): Result<u32, _> = prefix.parse() else { return false };
+            let Ok(ip) = network.parse::<std::net::IpAddr>() else {
+                return false;
+            };
+            let Ok(len): Result<u32, _> = prefix.parse() else {
+                return false;
+            };
             match ip {
                 std::net::IpAddr::V4(_) => len <= 32,
                 std::net::IpAddr::V6(_) => len <= 128,
@@ -445,12 +781,14 @@ fn valid_access_entry(entry: &str) -> bool {
     }
 }
 
-pub async fn get_access(
-    State(auth): State<AuthState>,
-    req: Request<Body>,
-) -> impl IntoResponse {
-    let cfg = auth.config.lock().unwrap().clone();
-    let peer_ip = req.extensions()
+pub async fn get_access(State(auth): State<AuthState>, req: Request<Body>) -> impl IntoResponse {
+    let cfg = auth
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let peer_ip = req
+        .extensions()
         .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
         .map(|p| p.0.ip().to_string());
     Json(serde_json::json!({
@@ -471,7 +809,12 @@ pub async fn save_access(
     State(auth): State<AuthState>,
     Json(body): Json<AccessBody>,
 ) -> impl IntoResponse {
-    let entries: Vec<String> = body.ip_allowlist.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    let entries: Vec<String> = body
+        .ip_allowlist
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
     if let Some(bad) = entries.iter().find(|e| !valid_access_entry(e)) {
         return (
             StatusCode::BAD_REQUEST,
@@ -479,9 +822,18 @@ pub async fn save_access(
         )
             .into_response();
     }
-    let mut cfg = auth.config.lock().unwrap().clone();
+    let mut cfg = auth
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let mut restart_required = false;
-    if let Some(bind) = body.bind.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
+    if let Some(bind) = body
+        .bind
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+    {
         if bind.parse::<std::net::SocketAddr>().is_err() {
             return (
                 StatusCode::BAD_REQUEST,
@@ -497,7 +849,11 @@ pub async fn save_access(
     cfg.ip_allowlist = entries;
     match persist_and_store(&auth, &cfg) {
         Ok(()) => {
-            crate::activity::record("auth.access", &format!("allowlist updated ({} entries)", cfg.ip_allowlist.len()), "ok");
+            crate::activity::record(
+                "auth.access",
+                &format!("allowlist updated ({} entries)", cfg.ip_allowlist.len()),
+                "ok",
+            );
             (
                 StatusCode::OK,
                 Json(serde_json::json!({ "status": "ok", "restart_required": restart_required })),
@@ -530,7 +886,11 @@ fn verify_second_factor(cfg: &PanelConfig, code: &str, now: u64) -> bool {
 /// Caller must persist the config afterwards.
 fn consume_recovery(cfg: &mut PanelConfig, code: &str) -> bool {
     let hash = crate::totp::hash_recovery(code);
-    match cfg.totp_recovery_hashes.iter().position(|h| constant_time_eq(h.as_bytes(), hash.as_bytes())) {
+    match cfg
+        .totp_recovery_hashes
+        .iter()
+        .position(|h| constant_time_eq(h.as_bytes(), hash.as_bytes()))
+    {
         Some(pos) => {
             cfg.totp_recovery_hashes.remove(pos);
             true
@@ -541,18 +901,18 @@ fn consume_recovery(cfg: &mut PanelConfig, code: &str) -> bool {
 
 fn persist_and_store(auth: &AuthState, cfg: &PanelConfig) -> Result<(), String> {
     save_config(cfg)?;
-    *auth.config.lock().unwrap() = cfg.clone();
+    *auth.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
     Ok(())
 }
 
-fn session_cookie(auth: &AuthState, username: &str) -> String {
+fn session_cookie(auth: &AuthState, username: &str, secure: bool) -> String {
     let exp = now_secs() + SESSION_TTL_SECS;
     let token = auth.sign_token(username, exp);
-    format!("{COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={SESSION_TTL_SECS}")
+    build_cookie(&token, SESSION_TTL_SECS, secure)
 }
 
 pub async fn totp_status(State(auth): State<AuthState>) -> impl IntoResponse {
-    let cfg = auth.config.lock().unwrap();
+    let cfg = auth.config.lock().unwrap_or_else(|e| e.into_inner());
     Json(serde_json::json!({
         "enabled": cfg.totp_secret.is_some(),
         "pending": cfg.totp_pending_secret.is_some(),
@@ -561,7 +921,11 @@ pub async fn totp_status(State(auth): State<AuthState>) -> impl IntoResponse {
 }
 
 pub async fn totp_setup(State(auth): State<AuthState>) -> impl IntoResponse {
-    let mut cfg = auth.config.lock().unwrap().clone();
+    let mut cfg = auth
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     if cfg.totp_secret.is_some() {
         return (
             StatusCode::CONFLICT,
@@ -597,9 +961,14 @@ pub struct TotpEnableRequest {
 
 pub async fn totp_enable(
     State(auth): State<AuthState>,
+    headers: HeaderMap,
     Json(body): Json<TotpEnableRequest>,
 ) -> impl IntoResponse {
-    let mut cfg = auth.config.lock().unwrap().clone();
+    let mut cfg = auth
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     let Some(pending) = cfg.totp_pending_secret.clone() else {
         return (
             StatusCode::BAD_REQUEST,
@@ -614,8 +983,13 @@ pub async fn totp_enable(
         )
             .into_response();
     }
-    let codes: Vec<String> = (0..8).map(|_| crate::totp::generate_recovery_code()).collect();
-    cfg.totp_recovery_hashes = codes.iter().map(|c| crate::totp::hash_recovery(c)).collect();
+    let codes: Vec<String> = (0..8)
+        .map(|_| crate::totp::generate_recovery_code())
+        .collect();
+    cfg.totp_recovery_hashes = codes
+        .iter()
+        .map(|c| crate::totp::hash_recovery(c))
+        .collect();
     cfg.totp_secret = Some(pending);
     cfg.totp_pending_secret = None;
     // Rotating the session secret signs out every other existing session.
@@ -629,7 +1003,7 @@ pub async fn totp_enable(
             .into_response();
     }
     crate::activity::record("auth.totp_enabled", &username, "ok");
-    let cookie = session_cookie(&auth, &username);
+    let cookie = session_cookie(&auth, &username, request_is_secure(&headers));
     (
         StatusCode::OK,
         [(header::SET_COOKIE, cookie)],
@@ -647,9 +1021,14 @@ pub struct TotpDisableRequest {
 
 pub async fn totp_disable(
     State(auth): State<AuthState>,
+    headers: HeaderMap,
     Json(body): Json<TotpDisableRequest>,
 ) -> impl IntoResponse {
-    let mut cfg = auth.config.lock().unwrap().clone();
+    let mut cfg = auth
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     if !verify_password(&cfg.password_hash, &body.password) {
         return (
             StatusCode::UNAUTHORIZED,
@@ -682,7 +1061,7 @@ pub async fn totp_disable(
             .into_response();
     }
     crate::activity::record("auth.totp_disabled", &username, "ok");
-    let cookie = session_cookie(&auth, &username);
+    let cookie = session_cookie(&auth, &username, request_is_secure(&headers));
     (
         StatusCode::OK,
         [(header::SET_COOKIE, cookie)],
@@ -709,6 +1088,80 @@ mod tests {
         assert!(cfg.totp_secret.is_none());
         assert!(cfg.totp_pending_secret.is_none());
         assert!(cfg.totp_recovery_hashes.is_empty());
+        assert_eq!(cfg.session_version, 0);
+    }
+
+    #[test]
+    fn test_setup_input_validation() {
+        assert_eq!(
+            validate_setup_input("admin", "long-enough-password", None).unwrap(),
+            ("admin".to_string(), "127.0.0.1:18080".to_string())
+        );
+        assert!(validate_setup_input("bad user!", "long-enough-password", None).is_err());
+        assert!(validate_setup_input("admin", "short", None).is_err());
+        assert!(validate_setup_input("admin", "long-enough-password", Some("nonsense")).is_err());
+        assert_eq!(
+            validate_setup_input(" ops ", "long-enough-password", Some("0.0.0.0:18080"))
+                .unwrap()
+                .1,
+            "0.0.0.0:18080"
+        );
+    }
+
+    #[test]
+    fn test_password_policy() {
+        assert!(validate_password("short").is_err());
+        assert!(validate_password("12345678901").is_err());
+        assert!(validate_password("correct horse battery").is_ok());
+    }
+
+    #[test]
+    fn test_csrf_origin_rules() {
+        let mut h = HeaderMap::new();
+        // safe method passes regardless
+        assert!(csrf_ok(&h, &Method::GET));
+        // mutation without Origin (non-browser client) passes
+        assert!(csrf_ok(&h, &Method::POST));
+        // same-host origin passes, cross-host refused
+        h.insert(header::HOST, "panel.example.com:18080".parse().unwrap());
+        h.insert(
+            header::ORIGIN,
+            "http://panel.example.com:18080".parse().unwrap(),
+        );
+        assert!(csrf_ok(&h, &Method::POST));
+        h.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
+        assert!(!csrf_ok(&h, &Method::POST));
+        // cross-site fetch metadata refused even same-host-looking origin
+        h.insert(
+            header::ORIGIN,
+            "http://panel.example.com:18080".parse().unwrap(),
+        );
+        h.insert("sec-fetch-site", "cross-site".parse().unwrap());
+        assert!(!csrf_ok(&h, &Method::POST));
+        // default-port origin matches bare host
+        let mut h2 = HeaderMap::new();
+        h2.insert(header::HOST, "panel.example.com".parse().unwrap());
+        h2.insert(header::ORIGIN, "https://panel.example.com".parse().unwrap());
+        assert!(csrf_ok(&h2, &Method::DELETE));
+    }
+
+    #[test]
+    fn test_session_version_revokes_tokens() {
+        let state = AuthState {
+            config: Arc::new(Mutex::new(default_config("tester", "pw1234567890"))),
+            attempts: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let tok = state.sign_token("tester", now_secs() + 60);
+        assert!(state.verify_token(&tok).is_some());
+        state
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .session_version += 1;
+        assert!(
+            state.verify_token(&tok).is_none(),
+            "logout bump must revoke old tokens"
+        );
     }
 
     #[test]
@@ -737,7 +1190,10 @@ mod tests {
         assert!(!ip_allowed(v4("10.0.0.1"), &["2001:db8::/32".into()]));
         assert!(ip_allowed(v4("2001:db8::1"), &["2001:db8::/32".into()]));
         // garbage entries never match
-        assert!(!ip_allowed(v4("10.0.0.1"), &["nonsense".into(), "10.0.0.0/99".into()]));
+        assert!(!ip_allowed(
+            v4("10.0.0.1"),
+            &["nonsense".into(), "10.0.0.0/99".into()]
+        ));
     }
 
     #[test]

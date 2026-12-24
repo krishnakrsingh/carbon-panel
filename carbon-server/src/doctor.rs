@@ -41,35 +41,77 @@ pub struct DoctorReport {
     pub summary: DoctorSummary,
 }
 
-const BACKUP_DIR: &str = "/home/arduino/server-data/backups";
+fn backup_dir() -> std::path::PathBuf {
+    crate::paths::backup_dir()
+}
 const DAY_SECS: u64 = 24 * 3600;
 
-fn check(id: &'static str, label: &'static str, status: &'static str, detail: String, hint: Option<&str>) -> DoctorCheck {
-    DoctorCheck { id, label, status, detail, hint: hint.map(str::to_string) }
+fn check(
+    id: &'static str,
+    label: &'static str,
+    status: &'static str,
+    detail: String,
+    hint: Option<&str>,
+) -> DoctorCheck {
+    DoctorCheck {
+        id,
+        label,
+        status,
+        detail,
+        hint: hint.map(str::to_string),
+    }
 }
 
 // ---------- pure classifiers (unit-tested) ----------
 
 fn pct(part: u64, total: u64) -> f64 {
-    if total == 0 { 0.0 } else { part as f64 * 100.0 / total as f64 }
+    if total == 0 {
+        0.0
+    } else {
+        part as f64 * 100.0 / total as f64
+    }
 }
 
 pub fn status_for_memory(used_kb: u64, total_kb: u64) -> &'static str {
-    if total_kb == 0 { return "info"; }
+    if total_kb == 0 {
+        return "info";
+    }
     let p = pct(used_kb, total_kb);
-    if p > 95.0 { "err" } else if p > 85.0 { "warn" } else { "ok" }
+    if p > 95.0 {
+        "err"
+    } else if p > 85.0 {
+        "warn"
+    } else {
+        "ok"
+    }
 }
 
 pub fn status_for_disk(used_bytes: u64, total_bytes: u64) -> &'static str {
-    if total_bytes == 0 { return "info"; }
+    if total_bytes == 0 {
+        return "info";
+    }
     let p = pct(used_bytes, total_bytes);
-    if p > 90.0 { "err" } else if p > 80.0 { "warn" } else { "ok" }
+    if p > 90.0 {
+        "err"
+    } else if p > 80.0 {
+        "warn"
+    } else {
+        "ok"
+    }
 }
 
 pub fn status_for_load(load_one: f64, cores: usize) -> &'static str {
-    if cores == 0 { return "info"; }
+    if cores == 0 {
+        return "info";
+    }
     let ratio = load_one / cores as f64;
-    if ratio > 2.0 { "err" } else if ratio > 1.0 { "warn" } else { "ok" }
+    if ratio > 2.0 {
+        "err"
+    } else if ratio > 1.0 {
+        "warn"
+    } else {
+        "ok"
+    }
 }
 
 pub fn status_for_backup_age(age: Option<Duration>) -> &'static str {
@@ -130,7 +172,9 @@ fn run_capture(program: &str, args: &[&str]) -> Option<String> {
 
 fn newest_backup_age(dir: &Path) -> Option<Duration> {
     let now = SystemTime::now();
-    fs::read_dir(dir).ok()?.flatten()
+    fs::read_dir(dir)
+        .ok()?
+        .flatten()
         .filter_map(|e| e.metadata().ok())
         .filter(|m| m.is_file())
         .filter_map(|m| m.modified().ok())
@@ -142,11 +186,19 @@ fn newest_backup_age(dir: &Path) -> Option<Duration> {
 fn docker_socket_status() -> (&'static str, String, Option<&'static str>) {
     let path = Path::new("/var/run/docker.sock");
     if !path.exists() {
-        return ("err", "Docker socket /var/run/docker.sock not found".into(), Some("Start Docker: systemctl start docker"));
+        return (
+            "err",
+            "Docker socket /var/run/docker.sock not found".into(),
+            Some("Start Docker: systemctl start docker"),
+        );
     }
     match std::os::unix::net::UnixStream::connect(&path) {
         Ok(_) => ("ok", "Docker socket reachable".into(), None),
-        Err(e) => ("warn", format!("Docker socket exists but connect failed: {e}"), Some("Check socket permissions / docker daemon health")),
+        Err(e) => (
+            "warn",
+            format!("Docker socket exists but connect failed: {e}"),
+            Some("Check socket permissions / docker daemon health"),
+        ),
     }
 }
 
@@ -162,41 +214,105 @@ fn collect_checks(bind: String) -> Vec<DoctorCheck> {
     // Memory
     {
         let status = status_for_memory(snap.memory.used_kb, snap.memory.total_kb);
-        checks.push(check("memory", "Memory", status,
-            format!("{}% used ({} / {} MiB)",
+        checks.push(check(
+            "memory",
+            "Memory",
+            status,
+            format!(
+                "{}% used ({} / {} MiB)",
                 pct(snap.memory.used_kb, snap.memory.total_kb) as u64,
-                snap.memory.used_kb / 1024, snap.memory.total_kb / 1024),
-            if status == "ok" { None } else { Some("Look at top processes (SYS-01) or container limits (APP-08).") }));
+                snap.memory.used_kb / 1024,
+                snap.memory.total_kb / 1024
+            ),
+            if status == "ok" {
+                None
+            } else {
+                Some("Look at top processes (SYS-01) or container limits (APP-08).")
+            },
+        ));
     }
     // Disk (worst mount)
     {
-        match snap.disks.iter().max_by_key(|d| pct(d.used_bytes, d.total_bytes) as u64) {
+        match snap
+            .disks
+            .iter()
+            .max_by_key(|d| pct(d.used_bytes, d.total_bytes) as u64)
+        {
             Some(d) => {
                 let status = status_for_disk(d.used_bytes, d.total_bytes);
-                checks.push(check("disk", "Disk", status,
-                    format!("{}: {}% used ({:.1} GiB free)", d.mount, pct(d.used_bytes, d.total_bytes) as u64, d.free_bytes as f64 / 1_073_741_824.0),
-                    if status == "ok" { None } else { Some("Prune images/volumes or run the disk-usage analyser (FILE-06).") }));
+                checks.push(check(
+                    "disk",
+                    "Disk",
+                    status,
+                    format!(
+                        "{}: {}% used ({:.1} GiB free)",
+                        d.mount,
+                        pct(d.used_bytes, d.total_bytes) as u64,
+                        d.free_bytes as f64 / 1_073_741_824.0
+                    ),
+                    if status == "ok" {
+                        None
+                    } else {
+                        Some("Prune images/volumes or run the disk-usage analyser (FILE-06).")
+                    },
+                ));
             }
-            None => checks.push(check("disk", "Disk", "info", "No disk stats available".into(), None)),
+            None => checks.push(check(
+                "disk",
+                "Disk",
+                "info",
+                "No disk stats available".into(),
+                None,
+            )),
         }
     }
     // Load
     {
         let status = status_for_load(snap.load.one, snap.cpu_cores);
-        checks.push(check("load", "Load", status,
-            format!("load {:.2} on {} cores", snap.load.one, snap.cpu_cores), None));
+        checks.push(check(
+            "load",
+            "Load",
+            status,
+            format!("load {:.2} on {} cores", snap.load.one, snap.cpu_cores),
+            None,
+        ));
     }
     // Uptime
     {
-        let status = if snap.uptime_secs < 300.0 { "info" } else { "ok" };
-        checks.push(check("uptime", "Uptime", status, fmt_uptime(snap.uptime_secs), None));
+        let status = if snap.uptime_secs < 300.0 {
+            "info"
+        } else {
+            "ok"
+        };
+        checks.push(check(
+            "uptime",
+            "Uptime",
+            status,
+            fmt_uptime(snap.uptime_secs),
+            None,
+        ));
     }
     // Thermal (only when the platform exposes it)
     if let Some(mc) = snap.cpu_temp_mc {
         let c = mc / 1000;
-        let status = if c >= 95 { "err" } else if c >= 80 { "warn" } else { "ok" };
-        checks.push(check("thermal", "CPU temperature", status, format!("{c} °C"),
-            if status == "ok" { None } else { Some("Check airflow/heatsink; sustained heat throttles ARM boards.") }));
+        let status = if c >= 95 {
+            "err"
+        } else if c >= 80 {
+            "warn"
+        } else {
+            "ok"
+        };
+        checks.push(check(
+            "thermal",
+            "CPU temperature",
+            status,
+            format!("{c} °C"),
+            if status == "ok" {
+                None
+            } else {
+                Some("Check airflow/heatsink; sustained heat throttles ARM boards.")
+            },
+        ));
     }
     // Docker
     {
@@ -211,46 +327,104 @@ fn collect_checks(bind: String) -> Vec<DoctorCheck> {
                 let (status, detail) = if failed.is_empty() {
                     ("ok", "No failed systemd units".to_string())
                 } else {
-                    ("warn", format!("{} failed unit(s): {}", failed.len(), failed.join(", ")))
+                    (
+                        "warn",
+                        format!("{} failed unit(s): {}", failed.len(), failed.join(", ")),
+                    )
                 };
-                checks.push(check("failed_units", "Failed services", status, detail,
-                    if status == "ok" { None } else { Some("Inspect them in System Logs (SYS-04).") }));
+                checks.push(check(
+                    "failed_units",
+                    "Failed services",
+                    status,
+                    detail,
+                    if status == "ok" {
+                        None
+                    } else {
+                        Some("Inspect them in System Logs (SYS-04).")
+                    },
+                ));
             }
-            None => checks.push(check("failed_units", "Failed services", "info",
-                "systemctl unavailable or no failed units reported".into(), None)),
+            None => checks.push(check(
+                "failed_units",
+                "Failed services",
+                "info",
+                "systemctl unavailable or no failed units reported".into(),
+                None,
+            )),
         }
     }
     // Firewall readability
     {
         match Command::new("iptables").args(["-L", "-n"]).output() {
             Ok(out) if out.status.success() => {
-                let rules = String::from_utf8_lossy(&out.stdout).lines().filter(|l| !l.trim().is_empty()).count();
-                checks.push(check("firewall", "Firewall", "ok", format!("iptables readable ({rules} lines)"), None));
+                let rules = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .count();
+                checks.push(check(
+                    "firewall",
+                    "Firewall",
+                    "ok",
+                    format!("iptables readable ({rules} lines)"),
+                    None,
+                ));
             }
-            Ok(_) => checks.push(check("firewall", "Firewall", "warn",
+            Ok(_) => checks.push(check(
+                "firewall",
+                "Firewall",
+                "warn",
                 "iptables present but not readable".into(),
-                Some("Run the panel as root (default systemd unit) to read rules."))),
-            Err(_) => checks.push(check("firewall", "Firewall", "info",
-                "iptables not found on this host".into(), None)),
+                Some("Run the panel as root (default systemd unit) to read rules."),
+            )),
+            Err(_) => checks.push(check(
+                "firewall",
+                "Firewall",
+                "info",
+                "iptables not found on this host".into(),
+                None,
+            )),
         }
     }
     // Backups recency
     {
-        let age = newest_backup_age(Path::new(BACKUP_DIR));
+        let age = newest_backup_age(&backup_dir());
         let status = status_for_backup_age(age);
         let detail = match age {
             Some(d) => format!("Latest backup {}d ago", d.as_secs() / DAY_SECS),
             None => "No backups found".to_string(),
         };
-        checks.push(check("backups", "Backups", status, detail,
-            if status == "ok" { None } else { Some("Create a snapshot (Backups) or set a schedule (BACK-02).") }));
+        checks.push(check(
+            "backups",
+            "Backups",
+            status,
+            detail,
+            if status == "ok" {
+                None
+            } else {
+                Some("Create a snapshot (Backups) or set a schedule (BACK-02).")
+            },
+        ));
     }
     // Panel bind exposure
     {
-        let host = bind.rsplit(':').nth(1).unwrap_or("").trim_matches(|c| c == '[' || c == ']');
-        let host = if bind.starts_with('[') { bind.split(']').next().unwrap_or("").trim_start_matches('[') } else { host };
+        let host = bind
+            .rsplit(':')
+            .nth(1)
+            .unwrap_or("")
+            .trim_matches(|c| c == '[' || c == ']');
+        let host = if bind.starts_with('[') {
+            bind.split(']').next().unwrap_or("").trim_start_matches('[')
+        } else {
+            host
+        };
         let (status, hint) = bind_assessment(host);
-        checks.push(check("panel_bind", "Panel bind", status, format!("Listening on {bind}"), hint));
+        checks.push(check(
+            "panel_bind",
+            "Panel bind",
+            status,
+            format!("Listening on {bind}"),
+            hint,
+        ));
     }
     // Config file permissions (unix)
     #[cfg(unix)]
@@ -264,9 +438,21 @@ fn collect_checks(bind: String) -> Vec<DoctorCheck> {
                 } else {
                     ("warn", Some("Panel config holds secrets; chmod 600 it (the panel fixes this on password/2FA changes)."))
                 };
-                checks.push(check("config_perms", "Config permissions", status, format!("config.json mode {mode:o}"), hint));
+                checks.push(check(
+                    "config_perms",
+                    "Config permissions",
+                    status,
+                    format!("config.json mode {mode:o}"),
+                    hint,
+                ));
             }
-            Err(_) => checks.push(check("config_perms", "Config permissions", "info", "config.json not readable from here".into(), None)),
+            Err(_) => checks.push(check(
+                "config_perms",
+                "Config permissions",
+                "info",
+                "config.json not readable from here".into(),
+                None,
+            )),
         }
     }
 
@@ -274,13 +460,21 @@ fn collect_checks(bind: String) -> Vec<DoctorCheck> {
 }
 
 pub async fn get_doctor(State(auth): State<crate::auth::AuthState>) -> Json<DoctorReport> {
-    let bind = auth.config.lock().unwrap().bind.clone();
+    let bind = auth
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .bind
+        .clone();
     let checks = tokio::task::spawn_blocking(move || collect_checks(bind))
         .await
         .unwrap_or_default();
     let summary = summarise(&checks);
     Json(DoctorReport {
-        generated_at: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs(),
+        generated_at: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
         checks,
         summary,
     })
@@ -321,11 +515,26 @@ mod tests {
     #[test]
     fn backup_age_thresholds() {
         assert_eq!(status_for_backup_age(None), "warn");
-        assert_eq!(status_for_backup_age(Some(Duration::from_secs(DAY_SECS))), "ok");
-        assert_eq!(status_for_backup_age(Some(Duration::from_secs(7 * DAY_SECS))), "ok");
-        assert_eq!(status_for_backup_age(Some(Duration::from_secs(8 * DAY_SECS))), "warn");
-        assert_eq!(status_for_backup_age(Some(Duration::from_secs(30 * DAY_SECS))), "warn");
-        assert_eq!(status_for_backup_age(Some(Duration::from_secs(31 * DAY_SECS))), "err");
+        assert_eq!(
+            status_for_backup_age(Some(Duration::from_secs(DAY_SECS))),
+            "ok"
+        );
+        assert_eq!(
+            status_for_backup_age(Some(Duration::from_secs(7 * DAY_SECS))),
+            "ok"
+        );
+        assert_eq!(
+            status_for_backup_age(Some(Duration::from_secs(8 * DAY_SECS))),
+            "warn"
+        );
+        assert_eq!(
+            status_for_backup_age(Some(Duration::from_secs(30 * DAY_SECS))),
+            "warn"
+        );
+        assert_eq!(
+            status_for_backup_age(Some(Duration::from_secs(31 * DAY_SECS))),
+            "err"
+        );
     }
 
     #[test]

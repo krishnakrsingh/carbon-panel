@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Copy, Database, Rocket } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Copy, Database, Download, Rocket, Trash2, Upload } from 'lucide-react';
 import { api, type PageId } from '../lib/api';
 import { Badge, Button, PageHeader, Panel } from '../components/UI';
 
@@ -10,6 +10,8 @@ const DB_PRESETS = [
   { id: 'sqlite-web', name: 'SQLite Web', color: '#0284c7', port: '8089', desc: 'Browser GUI for local SQLite database files.' },
 ];
 
+const SQL_ENGINES = ['PostgreSQL', 'MariaDB', 'MySQL'];
+
 export function DatabasesPage({
   toast,
   onJump,
@@ -18,15 +20,109 @@ export function DatabasesPage({
   onJump: (p: PageId) => void;
 }) {
   const [dbs, setDbs] = useState<any[]>([]);
-  useEffect(() => {
+  const [selected, setSelected] = useState<string | null>(null);
+  const [names, setNames] = useState<string[]>([]);
+  const [newName, setNewName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const restoreRef = useRef<HTMLInputElement>(null);
+  const [restoreTarget, setRestoreTarget] = useState('');
+
+  const load = () => {
     api('/api/databases').then((d) => setDbs(Array.isArray(d) ? d : [])).catch(() => {});
-  }, []);
+  };
+  useEffect(() => { load(); }, []);
+
+  const loadNames = async (id: string) => {
+    setSelected(id);
+    setNames([]);
+    try {
+      const res: any = await api(`/api/databases/${id}/names`);
+      setNames(Array.isArray(res?.databases) ? res.databases : []);
+    } catch (e: any) {
+      toast(e.message || 'Failed to list databases', 'err');
+    }
+  };
+
+  const createDb = async () => {
+    if (!selected || !newName.trim()) return;
+    setBusy(true);
+    try {
+      await api(`/api/databases/${selected}/databases`, { method: 'POST', body: { name: newName.trim() } as any });
+      toast(`Database ${newName.trim()} created`);
+      setNewName('');
+      loadNames(selected);
+    } catch (e: any) {
+      toast(e.message || 'Create failed', 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const dropDb = async (name: string) => {
+    if (!selected) return;
+    if (!window.confirm(`Drop database "${name}"? This permanently deletes all its data.`)) return;
+    setBusy(true);
+    try {
+      await api(`/api/databases/${selected}/databases/${encodeURIComponent(name)}`, { method: 'DELETE' });
+      toast(`Database ${name} dropped`);
+      loadNames(selected);
+    } catch (e: any) {
+      toast(e.message || 'Drop failed', 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const dumpDb = async (name: string) => {
+    if (!selected) return;
+    setBusy(true);
+    try {
+      const sql = await api(`/api/databases/${selected}/dump`, { method: 'POST', body: { name } as any });
+      const blob = new Blob([String(sql)], { type: 'application/sql' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${name}.sql`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast(`Dumped ${name}`);
+    } catch (e: any) {
+      toast(e.message || 'Dump failed', 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const restoreFile = async (f: File) => {
+    if (!selected || !restoreTarget) return;
+    setBusy(true);
+    try {
+      const text = await f.text();
+      const res = await fetch(`/api/databases/${selected}/restore?database=${encodeURIComponent(restoreTarget)}`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'X-Carbon-Request': '1', 'Content-Type': 'application/sql' },
+        body: text,
+      });
+      if (!res.ok) {
+        const data: any = await res.json().catch(() => ({}));
+        throw new Error(data.error || `Restore failed (HTTP ${res.status})`);
+      }
+      toast(`Restored into ${restoreTarget}`);
+    } catch (e: any) {
+      toast(e.message || 'Restore failed', 'err');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const selectedDb = dbs.find((d) => d.id === selected);
 
   return (
     <div>
       <PageHeader
         title="Databases"
-        subtitle="Manage deployed database engines and inspect connection URIs."
+        subtitle="Manage deployed database engines, databases, dumps and restores."
         actions={<Button size="sm" variant="primary" onClick={() => onJump('apps')}><Rocket className="h-3.5 w-3.5" /> Open App Store</Button>}
       />
 
@@ -34,7 +130,7 @@ export function DatabasesPage({
         <Panel title="Active Database Instances" className="mb-5" bodyClass="p-0">
           <table className="w-full text-left text-[13px]">
             <thead className="border-b border-[#ebebeb] bg-[#fafafa] font-mono text-[10.5px] uppercase text-[#8f8f8f]">
-              <tr><th className="px-4 py-2">Name</th><th className="px-4 py-2">Engine</th><th className="px-4 py-2">Status</th><th className="px-4 py-2">Connection URI</th><th className="px-4 py-2 text-right">Copy</th></tr>
+              <tr><th className="px-4 py-2">Name</th><th className="px-4 py-2">Engine</th><th className="px-4 py-2">Status</th><th className="px-4 py-2">Connection URI</th><th className="px-4 py-2 text-right">Actions</th></tr>
             </thead>
             <tbody className="divide-y divide-[#ebebeb]">
               {dbs.map((db) => (
@@ -43,15 +139,64 @@ export function DatabasesPage({
                   <td className="px-4 py-2.5">{db.engine}</td>
                   <td className="px-4 py-2.5"><Badge tone={db.state === 'running' ? 'ok' : 'err'}>{db.state}</Badge></td>
                   <td className="px-4 py-2.5 font-mono text-[12px] text-[#666]">{db.conn_template}</td>
-                  <td className="px-4 py-2.5 text-right">
-                    <Button size="sm" onClick={() => { navigator.clipboard.writeText(db.conn_template); toast('Copied URI template'); }}>
-                      <Copy className="h-3 w-3" />
-                    </Button>
+                  <td className="px-4 py-2.5">
+                    <div className="flex items-center justify-end gap-1.5">
+                      {SQL_ENGINES.includes(db.engine) && db.state === 'running' && (
+                        <Button size="sm" onClick={() => (selected === db.id ? setSelected(null) : loadNames(db.id))}>
+                          {selected === db.id ? 'Close' : 'Manage'}
+                        </Button>
+                      )}
+                      <Button size="sm" onClick={() => { navigator.clipboard.writeText(db.conn_template); toast('Copied URI template'); }}>
+                        <Copy className="h-3 w-3" />
+                      </Button>
+                    </div>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
+        </Panel>
+      )}
+
+      {selected && selectedDb && (
+        <Panel title={`Databases on ${selectedDb.name} (${selectedDb.engine})`} className="mb-5" subtitle="Runs inside the container with its own CLI — panel never sees DB credentials.">
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <input
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="new_database_name"
+              className="w-56 rounded-[6px] border border-[#ebebeb] px-2.5 py-1.5 font-mono text-[13px] outline-none focus:border-[#171717]"
+              onKeyDown={(e) => e.key === 'Enter' && createDb()}
+            />
+            <Button size="sm" variant="primary" disabled={busy || !newName.trim()} onClick={createDb}>Create database</Button>
+            <Button size="sm" disabled={busy} onClick={() => loadNames(selected)}>Refresh</Button>
+          </div>
+          {names.length === 0 ? (
+            <p className="text-[13px] text-[#8f8f8f]">No databases listed (or still loading).</p>
+          ) : (
+            <div className="divide-y divide-[#ebebeb]">
+              {names.map((n) => (
+                <div key={n} className="flex items-center gap-2 py-2">
+                  <span className="flex-1 font-mono text-[13px] font-medium">{n}</span>
+                  <Button size="sm" disabled={busy} onClick={() => dumpDb(n)}><Download className="h-3 w-3" /> Dump SQL</Button>
+                  <Button size="sm" disabled={busy} onClick={() => { setRestoreTarget(n); restoreRef.current?.click(); }}><Upload className="h-3 w-3" /> Restore…</Button>
+                  <Button size="sm" disabled={busy} onClick={() => dropDb(n)}><Trash2 className="h-3 w-3" /> Drop</Button>
+                </div>
+              ))}
+            </div>
+          )}
+          <input
+            ref={restoreRef}
+            type="file"
+            accept=".sql"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) restoreFile(f);
+              e.target.value = '';
+            }}
+          />
+          <p className="mt-3 text-[11.5px] text-[#8f8f8f]">Restore replaces/appends SQL into the target database as-is — take a dump first. Reserved system databases cannot be dropped.</p>
         </Panel>
       )}
 

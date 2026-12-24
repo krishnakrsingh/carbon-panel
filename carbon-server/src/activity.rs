@@ -30,40 +30,64 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
+/// Append-only audit log (one JSON line per event) with single-generation
+/// rotation at ~1 MiB. Appending avoids rewriting the whole history on
+/// every mutating action and a torn write can only lose the last line.
+const ROTATE_BYTES: u64 = 1024 * 1024;
+
+fn rotated_path() -> std::path::PathBuf {
+    let mut p = activity_path();
+    p.set_extension("log.1");
+    p
+}
+
 pub fn record(action: &str, detail: &str, status: &str) {
-    let Ok(_guard) = ACTIVITY_LOCK.lock() else { return };
+    let Ok(_guard) = ACTIVITY_LOCK.lock() else {
+        return;
+    };
     let path = activity_path();
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let mut events = read_all_unlocked();
-    events.push(ActivityEvent {
+    let event = ActivityEvent {
         ts: now_secs(),
         action: action.to_string(),
         detail: detail.to_string(),
         status: status.to_string(),
-    });
-    if events.len() > MAX_ENTRIES {
-        let drop = events.len() - MAX_ENTRIES;
-        events.drain(0..drop);
+    };
+    let Ok(line) = serde_json::to_string(&event) else {
+        return;
+    };
+    use std::io::Write;
+    let append = |p: &std::path::Path| -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new().create(true).append(true).open(p)?;
+        writeln!(f, "{line}")
+    };
+    if append(&path).is_err() {
+        return;
     }
-    let mut buf = String::new();
-    for ev in &events {
-        if let Ok(line) = serde_json::to_string(ev) {
-            buf.push_str(&line);
-            buf.push('\n');
-        }
+    if fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > ROTATE_BYTES {
+        let _ = fs::rename(&path, rotated_path());
     }
-    let _ = fs::write(&path, buf);
 }
 
 fn read_all_unlocked() -> Vec<ActivityEvent> {
-    let Ok(raw) = fs::read_to_string(activity_path()) else {
-        return Vec::new();
-    };
-    raw.lines()
-        .filter_map(|l| serde_json::from_str::<ActivityEvent>(l).ok())
-        .collect()
+    let mut events = Vec::new();
+    // Oldest (rotated) generation first, then the live file; keep memory
+    // bounded by retaining only the newest MAX_ENTRIES*5 events.
+    for p in [rotated_path(), activity_path()] {
+        let Ok(raw) = fs::read_to_string(&p) else {
+            continue;
+        };
+        events.extend(
+            raw.lines()
+                .filter_map(|l| serde_json::from_str::<ActivityEvent>(l).ok()),
+        );
+        if events.len() > MAX_ENTRIES * 5 {
+            events.drain(0..events.len() - MAX_ENTRIES * 5);
+        }
+    }
+    events
 }
 
 pub async fn list_activity() -> Json<Vec<ActivityEvent>> {

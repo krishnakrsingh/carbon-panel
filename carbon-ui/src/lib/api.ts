@@ -61,6 +61,7 @@ export function setAuthExpiredHandler(fn: () => void) {
 
 export async function api<T = any>(url: string, opts: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = { ...(opts.headers as Record<string, string> || {}) };
+  headers['X-Carbon-Request'] = '1';
   let body = opts.body;
   if (body && typeof body === 'object' && !(body instanceof Blob) && !(body instanceof File) && !(body instanceof ArrayBuffer)) {
     headers['Content-Type'] = 'application/json';

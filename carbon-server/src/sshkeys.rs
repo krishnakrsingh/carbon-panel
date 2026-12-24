@@ -11,8 +11,13 @@ use sha2::{Digest, Sha256};
 use std::{fs, path::PathBuf};
 
 const ALLOWED_TYPES: &[&str] = &[
-    "ssh-rsa", "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384",
-    "ecdsa-sha2-nistp521", "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com",
+    "ssh-rsa",
+    "ssh-ed25519",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "sk-ssh-ed25519@openssh.com",
+    "sk-ecdsa-sha2-nistp256@openssh.com",
 ];
 
 #[derive(Clone, Serialize)]
@@ -27,7 +32,7 @@ pub struct SshKey {
 }
 
 pub fn ssh_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/home/arduino".to_string());
+    let home = crate::paths::default_home_string();
     PathBuf::from(home).join(".ssh")
 }
 
@@ -41,7 +46,10 @@ fn fingerprint(b64key: &str) -> String {
         Some(bytes) => {
             let mut hasher = Sha256::new();
             hasher.update(&bytes);
-            format!("SHA256:{}", base64_encode(&hasher.finalize()).trim_end_matches('='))
+            format!(
+                "SHA256:{}",
+                base64_encode(&hasher.finalize()).trim_end_matches('=')
+            )
         }
         None => "SHA256:invalid".to_string(),
     }
@@ -68,9 +76,15 @@ fn base64_decode(input: &str) -> Option<Vec<u8>> {
             acc |= (*v as u32) << (18 - 6 * i);
         }
         let n = chunk.len();
-        if n >= 2 { out.push(((acc >> 16) & 0xff) as u8); }
-        if n >= 3 { out.push(((acc >> 8) & 0xff) as u8); }
-        if n == 4 { out.push((acc & 0xff) as u8); }
+        if n >= 2 {
+            out.push(((acc >> 16) & 0xff) as u8);
+        }
+        if n >= 3 {
+            out.push(((acc >> 8) & 0xff) as u8);
+        }
+        if n == 4 {
+            out.push((acc & 0xff) as u8);
+        }
     }
     Some(out)
 }
@@ -85,8 +99,16 @@ fn base64_encode(data: &[u8]) -> String {
         }
         out.push(ALPHABET[((acc >> 18) & 63) as usize] as char);
         out.push(ALPHABET[((acc >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { ALPHABET[((acc >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { ALPHABET[(acc & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            ALPHABET[((acc >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[(acc & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -99,7 +121,11 @@ pub fn parse_key_line(line: &str) -> Option<(String, String, String)> {
         return None;
     }
     let key = parts.next()?.to_string();
-    if key.len() < 16 || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=') {
+    if key.len() < 16
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+    {
         return None;
     }
     let comment = parts.collect::<Vec<_>>().join(" ");
@@ -131,7 +157,10 @@ pub fn list_keys(content: &str) -> Vec<SshKey> {
 pub fn add_key(content: &str, line: &str) -> Result<String, String> {
     let trimmed = line.trim();
     let (_, key, _) = parse_key_line(trimmed).ok_or("invalid SSH public key line")?;
-    if list_keys(content).iter().any(|k| content.contains(&k.key_prefix) && content.lines().any(|l| l.contains(&key))) {
+    if list_keys(content)
+        .iter()
+        .any(|k| content.contains(&k.key_prefix) && content.lines().any(|l| l.contains(&key)))
+    {
         return Err("this key is already in authorized_keys".to_string());
     }
     let mut out = content.to_string();
@@ -146,11 +175,18 @@ pub fn add_key(content: &str, line: &str) -> Result<String, String> {
 /// Remove the line whose key blob equals `key_blob`.
 pub fn remove_key(content: &str, key_blob: &str) -> Result<String, String> {
     let mut removed = false;
-    let kept: Vec<&str> = content.lines().filter(|l| {
-        let is_match = parse_key_line(l.trim()).map(|(_, k, _)| k == key_blob).unwrap_or(false);
-        if is_match { removed = true; }
-        !is_match
-    }).collect();
+    let kept: Vec<&str> = content
+        .lines()
+        .filter(|l| {
+            let is_match = parse_key_line(l.trim())
+                .map(|(_, k, _)| k == key_blob)
+                .unwrap_or(false);
+            if is_match {
+                removed = true;
+            }
+            !is_match
+        })
+        .collect();
     if !removed {
         return Err("key not found".to_string());
     }
@@ -170,7 +206,7 @@ fn write_keys(content: &str) -> Result<(), String> {
         let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
     }
     let path = authorized_keys_path();
-    fs::write(&path, content).map_err(|e| e.to_string())?;
+    crate::paths::atomic_write(&path, content).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -192,9 +228,17 @@ pub async fn post_key(Json(body): Json<AddKeyBody>) -> impl IntoResponse {
     match add_key(&read_keys(), &body.key_line).and_then(|c| write_keys(&c).map(|_| c)) {
         Ok(_) => {
             crate::activity::record("ssh", "added authorized key", "ok");
-            (StatusCode::OK, Json(serde_json::json!({ "status": "ok", "keys": list_keys(&read_keys()) }))).into_response()
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "status": "ok", "keys": list_keys(&read_keys()) })),
+            )
+                .into_response()
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
     }
 }
 
@@ -207,9 +251,17 @@ pub async fn remove_key_handler(Json(body): Json<RemoveKeyBody>) -> impl IntoRes
     match remove_key(&read_keys(), &body.key_blob).and_then(|c| write_keys(&c).map(|_| c)) {
         Ok(_) => {
             crate::activity::record("ssh", "removed authorized key", "ok");
-            (StatusCode::OK, Json(serde_json::json!({ "status": "ok", "keys": list_keys(&read_keys()) }))).into_response()
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "status": "ok", "keys": list_keys(&read_keys()) })),
+            )
+                .into_response()
         }
-        Err(e) => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err(e) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
     }
 }
 
@@ -237,7 +289,10 @@ mod tests {
         assert!(parse_key_line("hello world").is_none());
         assert!(parse_key_line("ssh-ed25519 short").is_none());
         assert!(parse_key_line("").is_none());
-        assert!(parse_key_line("ssh-dss AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOaqKLsabgH5C9okWi0dh2l9GKJl").is_none());
+        assert!(parse_key_line(
+            "ssh-dss AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOaqKLsabgH5C9okWi0dh2l9GKJl"
+        )
+        .is_none());
     }
 
     #[test]

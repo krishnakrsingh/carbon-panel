@@ -22,7 +22,9 @@ use std::{
 static STORE_LOCK: Mutex<()> = Mutex::new(());
 const MAX_ITEMS: usize = 200;
 const DEDUPE_WINDOW_SECS: u64 = 24 * 3600;
-const BACKUP_DIR: &str = "/home/arduino/server-data/backups";
+fn backup_dir() -> std::path::PathBuf {
+    crate::paths::backup_dir()
+}
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct NotifySettings {
@@ -57,11 +59,17 @@ fn store_path() -> std::path::PathBuf {
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 fn load() -> Store {
-    fs::read_to_string(store_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    fs::read_to_string(store_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
 }
 
 fn save(store: &Store) -> Result<(), String> {
@@ -69,8 +77,11 @@ fn save(store: &Store) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    fs::write(&path, serde_json::to_string_pretty(store).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    crate::paths::atomic_write(
+        &path,
+        serde_json::to_string_pretty(store).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -95,14 +106,33 @@ pub struct AlertInputs {
 pub fn active_conditions(i: &AlertInputs) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
     if i.mem_pct > 95.0 {
-        out.push(("memory".into(), "Memory pressure".into(), format!("Memory at {:.0}% — top processes may need attention.", i.mem_pct)));
+        out.push((
+            "memory".into(),
+            "Memory pressure".into(),
+            format!(
+                "Memory at {:.0}% — top processes may need attention.",
+                i.mem_pct
+            ),
+        ));
     }
     if i.disk_pct > 90.0 {
-        out.push(("disk".into(), "Disk almost full".into(), format!("{} at {:.0}% used.", i.disk_mount, i.disk_pct)));
+        out.push((
+            "disk".into(),
+            "Disk almost full".into(),
+            format!("{} at {:.0}% used.", i.disk_mount, i.disk_pct),
+        ));
     }
     match i.backup_age_days {
-        None => out.push(("backups".into(), "No backups yet".into(), "No backup snapshots exist. Create one from Backups.".into())),
-        Some(31..) => out.push(("backups".into(), "Backups stale".into(), "Latest backup is over 30 days old.".into())),
+        None => out.push((
+            "backups".into(),
+            "No backups yet".into(),
+            "No backup snapshots exist. Create one from Backups.".into(),
+        )),
+        Some(31..) => out.push((
+            "backups".into(),
+            "Backups stale".into(),
+            "Latest backup is over 30 days old.".into(),
+        )),
         _ => {}
     }
     if i.panel_bind_all_interfaces && !i.totp_enabled {
@@ -113,7 +143,9 @@ pub fn active_conditions(i: &AlertInputs) -> Vec<(String, String, String)> {
 
 /// Suppress repeat alerts for the same key inside the dedupe window.
 pub fn should_alert(items: &[Notification], key: &str, now: u64) -> bool {
-    !items.iter().any(|n| n.key == key && now.saturating_sub(n.ts) < DEDUPE_WINDOW_SECS)
+    !items
+        .iter()
+        .any(|n| n.key == key && now.saturating_sub(n.ts) < DEDUPE_WINDOW_SECS)
 }
 
 // ---------- dispatch (curl, secrets via stdin config) ----------
@@ -131,7 +163,17 @@ fn curl_post_json(url: &str, payload: &str) -> bool {
 
 fn curl_with_config(config: &str) -> bool {
     let child = Command::new("curl")
-        .args(["-sS", "-m", "15", "--config", "-", "-o", "/dev/null", "-w", "%{http_code}"])
+        .args([
+            "-sS",
+            "-m",
+            "15",
+            "--config",
+            "-",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -160,14 +202,20 @@ fn dispatch(settings: &NotifySettings, n: &Notification) -> Vec<String> {
         let payload = serde_json::json!({
             "source": "carbon-panel", "key": n.key, "title": n.title,
             "detail": n.detail, "ts": n.ts,
-        }).to_string();
+        })
+        .to_string();
         if curl_post_json(settings.webhook_url.trim(), &payload) {
             sent.push("webhook".to_string());
         }
     }
-    if !settings.telegram_bot_token.trim().is_empty() && !settings.telegram_chat_id.trim().is_empty() {
+    if !settings.telegram_bot_token.trim().is_empty()
+        && !settings.telegram_chat_id.trim().is_empty()
+    {
         // Token travels inside the URL — keep it off argv via stdin config.
-        let url = format!("https://api.telegram.org/bot{}/sendMessage", settings.telegram_bot_token.trim());
+        let url = format!(
+            "https://api.telegram.org/bot{}/sendMessage",
+            settings.telegram_bot_token.trim()
+        );
         let config = format!(
             "url = \"{}\"\nrequest = \"POST\"\ndata-urlencode = \"chat_id={}\"\ndata-urlencode = \"text={}\"\n",
             escape_curl(&url),
@@ -185,7 +233,9 @@ fn dispatch(settings: &NotifySettings, n: &Notification) -> Vec<String> {
 
 fn newest_backup_age_days() -> Option<u64> {
     let now = SystemTime::now();
-    fs::read_dir(BACKUP_DIR).ok()?.flatten()
+    fs::read_dir(backup_dir())
+        .ok()?
+        .flatten()
         .filter_map(|e| e.metadata().ok())
         .filter(|m| m.is_file())
         .filter_map(|m| m.modified().ok())
@@ -198,14 +248,34 @@ fn collect_inputs() -> AlertInputs {
     let snap = crate::telemetry::collect_snapshot((0, 0)).0;
     let mem_pct = if snap.memory.total_kb > 0 {
         snap.memory.used_kb as f64 * 100.0 / snap.memory.total_kb as f64
-    } else { 0.0 };
-    let (disk_pct, disk_mount) = snap.disks.iter()
-        .map(|d| (if d.total_bytes > 0 { d.used_bytes as f64 * 100.0 / d.total_bytes as f64 } else { 0.0 }, d.mount.clone()))
+    } else {
+        0.0
+    };
+    let (disk_pct, disk_mount) = snap
+        .disks
+        .iter()
+        .map(|d| {
+            (
+                if d.total_bytes > 0 {
+                    d.used_bytes as f64 * 100.0 / d.total_bytes as f64
+                } else {
+                    0.0
+                },
+                d.mount.clone(),
+            )
+        })
         .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
         .unwrap_or((0.0, "/".to_string()));
     let (bind_all, totp_enabled) = {
-        let cfg = crate::auth::AuthState::load_or_default().config.lock().unwrap().clone();
-        (cfg.bind.starts_with("0.0.0.0") || cfg.bind.starts_with("::"), cfg.totp_secret.is_some())
+        let cfg = crate::auth::AuthState::load_or_default()
+            .config
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        (
+            cfg.bind.starts_with("0.0.0.0") || cfg.bind.starts_with("::"),
+            cfg.totp_secret.is_some(),
+        )
     };
     AlertInputs {
         mem_pct,
@@ -221,7 +291,9 @@ fn collect_inputs() -> AlertInputs {
 pub fn run_check() -> usize {
     let inputs = collect_inputs();
     let conditions = active_conditions(&inputs);
-    let Ok(_guard) = STORE_LOCK.lock() else { return 0 };
+    let Ok(_guard) = STORE_LOCK.lock() else {
+        return 0;
+    };
     let mut store = load();
     let now = now_secs();
     let mut created = Vec::new();
@@ -274,7 +346,11 @@ pub async fn list_notifications() -> impl IntoResponse {
 
 pub async fn mark_read(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let Ok(_guard) = STORE_LOCK.lock() else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "lock poisoned" }))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "lock poisoned" })),
+        )
+            .into_response();
     };
     let mut store = load();
     match store.items.iter_mut().find(|n| n.id == id) {
@@ -283,7 +359,11 @@ pub async fn mark_read(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
             let _ = save(&store);
             (StatusCode::OK, Json(serde_json::json!({ "status": "ok" }))).into_response()
         }
-        None => (StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "notification not found" }))).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "notification not found" })),
+        )
+            .into_response(),
     }
 }
 
@@ -310,21 +390,35 @@ pub struct NotifySettingsBody {
 
 pub async fn save_settings(Json(body): Json<NotifySettingsBody>) -> impl IntoResponse {
     let Ok(_guard) = STORE_LOCK.lock() else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "lock poisoned" }))).into_response();
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "lock poisoned" })),
+        )
+            .into_response();
     };
     let mut store = load();
-    if let Some(v) = body.webhook_url { store.settings.webhook_url = v.trim().to_string(); }
-    if let Some(v) = body.telegram_chat_id { store.settings.telegram_chat_id = v.trim().to_string(); }
+    if let Some(v) = body.webhook_url {
+        store.settings.webhook_url = v.trim().to_string();
+    }
+    if let Some(v) = body.telegram_chat_id {
+        store.settings.telegram_chat_id = v.trim().to_string();
+    }
     // Empty token string means "keep existing" (UI never receives the secret back).
     if let Some(v) = body.telegram_bot_token {
-        if !v.trim().is_empty() { store.settings.telegram_bot_token = v.trim().to_string(); }
+        if !v.trim().is_empty() {
+            store.settings.telegram_bot_token = v.trim().to_string();
+        }
     }
     match save(&store) {
         Ok(()) => {
             crate::activity::record("notifications", "channel settings updated", "ok");
             (StatusCode::OK, Json(serde_json::json!({ "status": "ok" }))).into_response()
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
     }
 }
 
@@ -338,7 +432,9 @@ pub async fn test_send() -> impl IntoResponse {
         detail: "Carbon Panel notification channels are wired correctly.".into(),
         read: true,
     };
-    let sent = tokio::task::spawn_blocking(move || dispatch(&settings, &n)).await.unwrap_or_default();
+    let sent = tokio::task::spawn_blocking(move || dispatch(&settings, &n))
+        .await
+        .unwrap_or_default();
     Json(serde_json::json!({ "status": "ok", "sent_via": sent }))
 }
 
@@ -347,35 +443,60 @@ mod tests {
     use super::*;
 
     fn inputs() -> AlertInputs {
-        AlertInputs { mem_pct: 10.0, disk_pct: 10.0, disk_mount: "/".into(), backup_age_days: Some(1), panel_bind_all_interfaces: false, totp_enabled: true }
+        AlertInputs {
+            mem_pct: 10.0,
+            disk_pct: 10.0,
+            disk_mount: "/".into(),
+            backup_age_days: Some(1),
+            panel_bind_all_interfaces: false,
+            totp_enabled: true,
+        }
     }
 
     #[test]
     fn conditions_fire_per_threshold() {
         assert!(active_conditions(&inputs()).is_empty());
-        let mut i = inputs(); i.mem_pct = 96.0;
+        let mut i = inputs();
+        i.mem_pct = 96.0;
         assert!(active_conditions(&i).iter().any(|(k, _, _)| k == "memory"));
-        let mut i = inputs(); i.disk_pct = 91.0;
+        let mut i = inputs();
+        i.disk_pct = 91.0;
         assert!(active_conditions(&i).iter().any(|(k, _, _)| k == "disk"));
-        let mut i = inputs(); i.backup_age_days = None;
+        let mut i = inputs();
+        i.backup_age_days = None;
         assert!(active_conditions(&i).iter().any(|(k, _, _)| k == "backups"));
-        let mut i = inputs(); i.backup_age_days = Some(45);
+        let mut i = inputs();
+        i.backup_age_days = Some(45);
         assert!(active_conditions(&i).iter().any(|(k, _, _)| k == "backups"));
-        let mut i = inputs(); i.backup_age_days = Some(30);
+        let mut i = inputs();
+        i.backup_age_days = Some(30);
         assert!(active_conditions(&i).iter().all(|(k, _, _)| k != "backups"));
     }
 
     #[test]
     fn exposure_only_without_totp() {
-        let mut i = inputs(); i.panel_bind_all_interfaces = true; i.totp_enabled = false;
-        assert!(active_conditions(&i).iter().any(|(k, _, _)| k == "exposure"));
+        let mut i = inputs();
+        i.panel_bind_all_interfaces = true;
+        i.totp_enabled = false;
+        assert!(active_conditions(&i)
+            .iter()
+            .any(|(k, _, _)| k == "exposure"));
         i.totp_enabled = true;
-        assert!(active_conditions(&i).iter().all(|(k, _, _)| k != "exposure"));
+        assert!(active_conditions(&i)
+            .iter()
+            .all(|(k, _, _)| k != "exposure"));
     }
 
     #[test]
     fn dedupe_window() {
-        let items = vec![Notification { id: "x".into(), ts: 1000, key: "disk".into(), title: String::new(), detail: String::new(), read: false }];
+        let items = vec![Notification {
+            id: "x".into(),
+            ts: 1000,
+            key: "disk".into(),
+            title: String::new(),
+            detail: String::new(),
+            read: false,
+        }];
         assert!(!should_alert(&items, "disk", 1000 + 3600));
         assert!(should_alert(&items, "disk", 1000 + DEDUPE_WINDOW_SECS + 1));
         assert!(should_alert(&items, "memory", 1000));

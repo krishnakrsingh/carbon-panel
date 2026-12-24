@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400" role="img" aria-label="Carbon Panel banner">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b0b0f"/>
+      <stop offset="0.55" stop-color="#101318"/>
+      <stop offset="1" stop-color="#0a1420"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#0070f3"/>
+      <stop offset="1" stop-color="#00c48c"/>
+    </linearGradient>
+    <pattern id="dots" width="34" height="34" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.6" fill="#ffffff" opacity="0.07"/>
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="400" rx="28" fill="url(#bg)"/>
+  <rect width="1200" height="400" rx="28" fill="url(#dots)"/>
+  <circle cx="1060" cy="-60" r="220" fill="#0070f3" opacity="0.16"/>
+  <circle cx="1160" cy="330" r="180" fill="#00c48c" opacity="0.10"/>
+  <rect x="57" y="57" width="1086" height="286" rx="20" fill="none" stroke="#ffffff" stroke-opacity="0.09"/>
+
+  <!-- logo mark -->
+  <rect x="100" y="128" width="128" height="128" rx="30" fill="#171717" stroke="#ffffff" stroke-opacity="0.14"/>
+  <rect x="132" y="160" width="64" height="16" rx="8" fill="url(#accent)"/>
+  <rect x="132" y="190" width="44" height="14" rx="7" fill="#ffffff" opacity="0.85"/>
+  <rect x="132" y="218" width="54" height="14" rx="7" fill="#ffffff" opacity="0.45"/>
+  <circle cx="214" cy="168" r="7" fill="#00c48c"/>
+
+  <!-- wordmark -->
+  <text x="268" y="176" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="72" font-weight="700" fill="#ffffff" letter-spacing="-1">Carbon Panel</text>
+  <text x="270" y="222" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="25" fill="#a8b3c2">One binary. Your whole server. Your agents at the wheel.</text>
+
+  <!-- pills -->
+  <g font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="18" font-weight="600">
+    <rect x="270" y="256" width="188" height="38" rx="19" fill="#ffffff" fill-opacity="0.08" stroke="#ffffff" stroke-opacity="0.14"/>
+    <text x="364" y="281" text-anchor="middle" fill="#e8edf4">Single Rust binary</text>
+    <rect x="474" y="256" width="150" height="38" rx="19" fill="#ffffff" fill-opacity="0.08" stroke="#ffffff" stroke-opacity="0.14"/>
+    <text x="549" y="281" text-anchor="middle" fill="#e8edf4">72 MCP tools</text>
+    <rect x="640" y="256" width="196" height="38" rx="19" fill="#ffffff" fill-opacity="0.08" stroke="#ffffff" stroke-opacity="0.14"/>
+    <text x="738" y="281" text-anchor="middle" fill="#e8edf4">Cloudflare Tunnel</text>
+    <rect x="852" y="256" width="128" height="38" rx="19" fill="url(#accent)"/>
+    <text x="916" y="281" text-anchor="middle" fill="#ffffff">MIT license</text>
+  </g>
+
+  <text x="270" y="330" font-family="Consolas, monospace" font-size="16" fill="#5f7089">$ carbon serve  →  yours in 2 minutes: install · setup wizard · tunnel · connect your agent</text>
+</svg>

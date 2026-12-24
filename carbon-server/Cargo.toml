@@ -7,9 +7,10 @@ license = "MIT"
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "process", "time", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs", "io-util", "process", "time", "sync", "signal"] }
 tokio-stream = "0.1"
 futures-util = "0.3"
+bytes = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 argon2 = "0.5"
@@ -17,12 +18,14 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"
-libc = "0.2"
 rust-embed = "8"
 mime_guess = "2"
 # Official Model Context Protocol SDK — Streamable HTTP server transport.
 # Default features bring in `server`, `macros`, `schemars` and `tower`.
 rmcp = { version = "3.16", features = ["transport-streamable-http-server"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [profile.release]
 opt-level = "z"

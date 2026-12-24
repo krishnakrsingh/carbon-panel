@@ -427,7 +427,15 @@ export function TerminalPage() {
 export function DeploysPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => void }) {
   const [list, setList] = useState<any[]>([]);
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ name: '', repo_url: '', branch: 'main', compose_file: 'docker-compose.yml' });
+  const [form, setForm] = useState({ name: '', repo_url: '', branch: 'main', compose_file: 'docker-compose.yml', target_type: 'compose', domain: '', app_port: '3000', build_command: '', env_vars: '', dockerfile: 'Dockerfile' });
+  const [branches, setBranches] = useState<string[]>([]);
+  const loadBranches = async () => {
+    try {
+      const res: any = await api(`/api/deploys/branches?url=${encodeURIComponent(form.repo_url)}`);
+      setBranches(Array.isArray(res?.branches) ? res.branches : []);
+      toast(`${res?.branches?.length || 0} branches loaded`);
+    } catch (e: any) { toast(e.message, 'err'); }
+  };
   const load = () => api('/api/deploys').then((d) => setList(Array.isArray(d) ? d : [])).catch(() => {});
   useEffect(() => { load(); }, []);
 
@@ -440,7 +448,7 @@ export function DeploysPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
             <tbody className="divide-y divide-[#ebebeb]">
               {list.map((p) => (
                 <tr key={p.id}>
-                  <td className="px-4 py-2.5 font-mono font-medium">{p.name}</td>
+                  <td className="px-4 py-2.5 font-mono font-medium">{p.name} <Badge>{p.target_type || 'compose'}</Badge></td>
                   <td className="px-4 py-2.5 font-mono text-[12px] text-[#666]">{p.repo_url}</td>
                   <td className="px-4 py-2.5"><Badge tone={p.last_status === 'ok' ? 'ok' : 'neutral'}>{p.last_status || 'idle'}</Badge></td>
                   <td className="px-4 py-2.5 text-right">
@@ -460,7 +468,10 @@ export function DeploysPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
         <>
           <Button onClick={() => setOpen(false)}>Cancel</Button>
           <Button variant="primary" onClick={async () => {
-            await api('/api/deploys', { method: 'POST', body: form as any }); toast('Created'); setOpen(false); load();
+            try {
+              await api('/api/deploys', { method: 'POST', body: { ...form, app_port: Number(form.app_port) || 80 } as any });
+              toast('Created'); setOpen(false); load();
+            } catch (e: any) { toast(e.message, 'err'); }
           }}>Create</Button>
         </>
       }>
@@ -468,9 +479,36 @@ export function DeploysPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
           <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Pipeline name" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13px]" />
           <input value={form.repo_url} onChange={(e) => setForm({ ...form, repo_url: e.target.value })} placeholder="https://github.com/user/repo.git" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13px]" />
           <div className="grid grid-cols-2 gap-3">
-            <input value={form.branch} onChange={(e) => setForm({ ...form, branch: e.target.value })} placeholder="main" className="rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13px]" />
-            <input value={form.compose_file} onChange={(e) => setForm({ ...form, compose_file: e.target.value })} placeholder="docker-compose.yml" className="rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13px]" />
+            <label className="text-[11px] font-medium text-[#555]">Target
+              <select value={form.target_type} onChange={(e) => setForm({ ...form, target_type: e.target.value })} className="mt-1 w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13px]">
+                <option value="compose">Docker Compose</option>
+                <option value="dockerfile">Dockerfile</option>
+                <option value="static">Static site</option>
+              </select>
+            </label>
+            <div>
+              <input value={form.branch} onChange={(e) => setForm({ ...form, branch: e.target.value })} placeholder="branch (main)" list="deploy-branches" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13px]" />
+              <datalist id="deploy-branches">{branches.map((b) => <option key={b} value={b} />)}</datalist>
+              <button type="button" onClick={loadBranches} className="mt-1 text-[11.5px] font-medium text-[#0070f3] hover:underline">Load branches from repo</button>
+            </div>
           </div>
+          {form.target_type === 'compose' && (
+            <input value={form.compose_file} onChange={(e) => setForm({ ...form, compose_file: e.target.value })} placeholder="docker-compose.yml" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13px]" />
+          )}
+          {form.target_type === 'dockerfile' && (
+            <div className="grid grid-cols-2 gap-3">
+              <input value={form.dockerfile} onChange={(e) => setForm({ ...form, dockerfile: e.target.value })} placeholder="Dockerfile" className="rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13px]" />
+              <input type="number" value={form.app_port} onChange={(e) => setForm({ ...form, app_port: e.target.value })} placeholder="app port (container)" className="rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13px]" />
+            </div>
+          )}
+          {form.target_type === 'static' && (
+            <input value={form.domain} onChange={(e) => setForm({ ...form, domain: e.target.value })} placeholder="public domain (app.example.com)" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13px]" />
+          )}
+          {form.target_type !== 'compose' && (
+            <input value={form.build_command} onChange={(e) => setForm({ ...form, build_command: e.target.value })} placeholder="build command (optional, e.g. npm ci && npm run build)" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13px]" />
+          )}
+          <textarea rows={3} value={form.env_vars} onChange={(e) => setForm({ ...form, env_vars: e.target.value })} placeholder={"Env vars (KEY=value per line, optional)"} className="w-full rounded-[6px] border border-[#ebebeb] bg-[#fafafa] p-3 font-mono text-[12px]" />
+          <p className="text-[11px] text-[#8f8f8f]">Env is stored 0600, written to the checkout as .env at deploy time, and only key names are shown in listings.</p>
         </div>
       </Modal>
     </div>

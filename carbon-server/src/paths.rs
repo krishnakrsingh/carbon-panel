@@ -5,26 +5,193 @@
 //! the production `/etc/carbon-panel`, but may be relocated with the
 //! `CARBON_CONFIG_DIR` environment variable so the panel can run as a non-root
 //! user or on a development machine.
-use std::{path::PathBuf, sync::OnceLock};
+//!
+//! Bulk data (compose stacks, backups, site docroots) lives under the *data*
+//! dir (`CARBON_DATA_DIR`). Legacy installs used `/home/arduino/server-data`;
+//! that path is still honoured when it exists so upgrades don't orphan state,
+//! otherwise the panel uses `$HOME/server-data` — no board-specific hardcoding.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 
 /// Production location of the panel state directory.
 pub const DEFAULT_CONFIG_DIR: &str = "/etc/carbon-panel";
 
 static CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
+static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+static HOME_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+fn env_dir(var: &str) -> Option<PathBuf> {
+    std::env::var(var)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
 
 /// The directory holding the panel's state files.
 pub fn config_dir() -> &'static PathBuf {
     CONFIG_DIR.get_or_init(|| {
-        std::env::var("CARBON_CONFIG_DIR")
-            .ok()
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_DIR))
+        env_dir("CARBON_CONFIG_DIR").unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_DIR))
     })
 }
 
 /// Absolute path to a state file inside [`config_dir`].
 pub fn config_file(name: &str) -> PathBuf {
     config_dir().join(name)
+}
+
+/// Operator home: `$HOME`, else the legacy board home if present, else `/`.
+pub fn home_dir() -> &'static PathBuf {
+    HOME_DIR.get_or_init(|| {
+        env_dir("HOME").unwrap_or_else(|| {
+            let legacy = PathBuf::from("/home/arduino");
+            if legacy.exists() {
+                legacy
+            } else {
+                PathBuf::from("/")
+            }
+        })
+    })
+}
+
+pub fn default_home_string() -> String {
+    home_dir().to_string_lossy().into_owned()
+}
+
+/// Bulk-data root: compose stacks, backups, deploys, site docroots.
+pub fn data_dir() -> &'static PathBuf {
+    DATA_DIR.get_or_init(|| {
+        if let Some(d) = env_dir("CARBON_DATA_DIR") {
+            return d;
+        }
+        let legacy = PathBuf::from("/home/arduino/server-data");
+        if legacy.exists() {
+            return legacy;
+        }
+        home_dir().join("server-data")
+    })
+}
+
+pub fn compose_dir() -> PathBuf {
+    data_dir().join("compose")
+}
+
+pub fn backup_dir() -> PathBuf {
+    data_dir().join("backups")
+}
+
+pub fn sites_root_dir() -> PathBuf {
+    // Legacy installs kept docroots at /home/arduino/sites; data_dir() already
+    // resolves to /home/arduino/server-data there, whose parent holds sites/.
+    // Prefer the legacy sibling when the legacy data dir is in use.
+    let legacy_sites = PathBuf::from("/home/arduino/sites");
+    if data_dir() == &PathBuf::from("/home/arduino/server-data") && legacy_sites.exists() {
+        return legacy_sites;
+    }
+    data_dir().join("sites")
+}
+
+pub fn deploy_base_dir() -> PathBuf {
+    compose_dir().join("deploys")
+}
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(any(unix, test))]
+fn is_private_path(path: &std::path::Path) -> bool {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    path.extension().map(|e| e == "json").unwrap_or(false)
+        || name.contains("key")
+        || name.contains("secret")
+        || name.contains("token")
+        || name == "authorized_keys"
+        || name == ".env"
+}
+
+/// Write `data` to `path` atomically: temp file in the same directory, fsync,
+/// rename over the target, fsync the directory. A crash or power loss can
+/// never leave a truncated state file behind — readers see the old complete
+/// file or the new complete file. Private state files (`.json`, keys, tokens)
+/// are written `0600`; everything else keeps the target's previous mode or
+/// `0644`.
+pub fn atomic_write(path: &std::path::Path, data: impl AsRef<[u8]>) -> Result<(), String> {
+    let data = data.as_ref();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(
+        ".{}.tmp{}-{}",
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        std::process::id(),
+        seq
+    );
+    let tmp = path.with_file_name(tmp_name);
+
+    let write_result = (|| -> Result<(), String> {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = if is_private_path(path) {
+                0o600
+            } else if let Ok(meta) = std::fs::metadata(path) {
+                meta.permissions().mode() & 0o777
+            } else {
+                0o644
+            };
+            let _ = f.set_permissions(std::fs::Permissions::from_mode(mode));
+        }
+        f.write_all(data).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+        Ok(())
+    })();
+
+    if let Err(e) = write_result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })?;
+    // fsync the directory so the rename itself survives a crash.
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_write_replaces_and_preserves() {
+        let dir = std::env::temp_dir().join(format!("carbon-paths-test-{}", std::process::id()));
+        let path = dir.join("state.json");
+        atomic_write(&path, b"{\"a\":1}").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"a\":1}");
+        atomic_write(&path, b"{\"a\":2-longer}").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"{\"a\":2-longer}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn private_detection() {
+        assert!(is_private_path(std::path::Path::new("config.json")));
+        assert!(is_private_path(std::path::Path::new("/x/server.key")));
+        assert!(!is_private_path(std::path::Path::new("/x/index.html")));
+    }
 }

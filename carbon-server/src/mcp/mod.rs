@@ -11,6 +11,7 @@
 //! - [`exec`]   — resource-limited shell runner backing the `run_command` tool.
 //! - [`tools`]  — the MCP tool surface (read/deploy/files/exec/admin).
 //! - [`rest`]   — cookie-authenticated REST endpoints for token management.
+pub mod approvals;
 pub mod exec;
 pub mod rest;
 pub mod tokens;
@@ -122,7 +123,7 @@ impl RateLimiter {
             return true;
         }
         let now = Instant::now();
-        let mut map = self.inner.lock().unwrap();
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let q = map.entry(key.to_string()).or_default();
         let cutoff = now - Duration::from_secs(60);
         q.retain(|t| *t > cutoff);
@@ -151,8 +152,13 @@ fn env_secs(key: &str, default: u64) -> u64 {
 }
 
 fn default_workspace() -> String {
-    for candidate in ["/root", "/home/arduino", "/srv", "/opt"] {
-        if Path::new(candidate).is_dir() {
+    for candidate in [
+        crate::paths::default_home_string(),
+        "/root".into(),
+        "/srv".into(),
+        "/opt".into(),
+    ] {
+        if Path::new(&candidate).is_dir() {
             return candidate.to_string();
         }
     }
@@ -165,6 +171,7 @@ pub struct McpAuth {
     pub token_id: String,
     pub token_name: String,
     pub scopes: Vec<String>,
+    pub require_approval: bool,
 }
 
 impl McpAuth {
@@ -218,20 +225,22 @@ pub async fn require_mcp_auth(
                         state.rate_limit.per_minute
                     ),
                 );
-                resp.headers_mut().insert(
-                    header::RETRY_AFTER,
-                    HeaderValue::from_static("60"),
-                );
+                resp.headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
                 return resp;
             }
             req.extensions_mut().insert(McpAuth {
                 token_id: token.id,
                 token_name: token.name,
                 scopes: token.scopes,
+                require_approval: token.require_approval,
             });
             next.run(req).await
         }
-        None => reject(StatusCode::UNAUTHORIZED, "invalid, expired or revoked token"),
+        None => reject(
+            StatusCode::UNAUTHORIZED,
+            "invalid, expired or revoked token",
+        ),
     }
 }
 
@@ -292,9 +301,17 @@ pub fn router(state: Arc<McpState>) -> axum::Router<crate::auth::AuthState> {
 /// REST routes for managing MCP tokens. Mounted inside the cookie-protected
 /// router so only a logged-in operator can mint or revoke agent credentials.
 pub fn rest_router() -> axum::Router<crate::auth::AuthState> {
-    use axum::routing::{delete, get};
+    use axum::routing::{delete, get, post};
     axum::Router::new()
         .route("/api/mcp/info", get(rest::info))
-        .route("/api/mcp/tokens", get(rest::list_tokens).post(rest::create_token))
+        .route(
+            "/api/mcp/tokens",
+            get(rest::list_tokens).post(rest::create_token),
+        )
         .route("/api/mcp/tokens/{id}", delete(rest::revoke_token))
+        .route("/api/mcp/approvals", get(rest::list_approvals))
+        .route(
+            "/api/mcp/approvals/{id}/{decision}",
+            post(rest::decide_approval),
+        )
 }

@@ -40,7 +40,7 @@ Backend + validation/allowlists · UI in existing components · REST endpoint in
 | ID | Decision |
 |---|---|
 | ADR-01 | **WebEngine:** native Nginx (apt-managed) as default site engine; container proxy apps (Caddy/NPM) stay available. |
-| ADR-02 | **State store:** SQLite + migrations for registries (sites, jobs, backups, metrics); JSON stays only for panel identity. |
+| ADR-02 | **State store:** SQLite + migrations for registries (sites, jobs, backups, metrics); JSON stays only for panel identity. *Interim shipped: all JSON writes atomic (temp+fsync+rename, dir fsync), append-only audit/metrics logs; SQLite migration still TODO.* |
 | ADR-03 | **Distro abstraction:** apt/dpkg today → dnf/yum detector layer; firewall backends: iptables → nftables/ufw/firewalld. |
 | ADR-04 | **Secrets vault:** one module for DB creds, ACME keys, tokens; `0600`, never logged, never in argv. |
 
@@ -67,7 +67,7 @@ Backend + validation/allowlists · UI in existing components · REST endpoint in
 | WEB-02 | Per-site config: rendered Nginx vhost (static or reverse-proxy, TLS redirect) with preview endpoint; in-UI rewrites/redirects editor still TODO | P0 | M | U+I+E | PARTIAL |
 | WEB-03 | Reverse proxy UI: domain → local port/container, path rules, upstream pools + health check | P0 | M | E | PARTIAL (via NPM/Caddy apps + Tunnels) |
 | WEB-04 | Site access/error log viewer + rotation policy | P1 | M | I | TODO |
-| WEB-05 | Git-deploy a static/PHP site into a docroot (branch pick, post-deploy hook) | P1 | M | I+E | TODO (compose deploys exist, see §13) |
+| WEB-05 | Git-deploy a static/PHP site into a docroot (branch pick, post-deploy hook) | P1 | M | I+E | DONE (core: static + dockerfile + compose targets, branch picker via ls-remote, build command, per-pipeline env; PHP runtime itself still TODO §16) |
 | WEB-06 | One-click WordPress for your own site: install, login-as-admin, plugin/theme updates, backup/clone | P1 | L | E | TODO |
 | WEB-07 | Plain static-site hosting from a folder/zip (drop zip → live) | P1 | S | E | TODO |
 
@@ -96,16 +96,16 @@ Backend + validation/allowlists · UI in existing components · REST endpoint in
 | APP-06 | Catalogue growth to 100+ everyday apps (media, dashboards, dev tools, databases, monitoring) | P1 | XL (ongoing) | E per app | TODO |
 | APP-07 | Update alerts for images/stacks (digest drift), one-click upgrade | P1 | M | I | TODO |
 | APP-08 | Resource limits per container (CPU/mem), restart policies, autostart ordering | P1 | M | I | TODO |
-| APP-09 | Env/secrets manager for stacks (vault-backed, ADR-04; never echoed into logs/UI after save) | P0 | M | U+SEC | TODO |
+| APP-09 | Env/secrets manager for stacks (vault-backed, ADR-04; never echoed into logs/UI after save) | P0 | M | U+SEC | PARTIAL (per-stack .env manager shipped: write-only 0600, --env-file injection, listings show keys only; inspect redaction + env-required DB templates shipped earlier; encryption vault still TODO) |
 
 ## 05 · Databases (for your apps)
 
 | ID | Feature | Pri | Size | Test | Status |
 |---|---|---|---|---|---|
-| DB-01 | Engine lifecycle: install/upgrade/config for PostgreSQL, MariaDB/MySQL, Redis, MongoDB, SQLite (container or native) | P0 | XL | E | TODO |
-| DB-02 | Database + user CRUD with grants; password rotation; remote-access toggle (default off) | P0 | L | I+SEC | TODO |
+| DB-01 | Engine lifecycle: install/upgrade/config for PostgreSQL, MariaDB/MySQL, Redis, MongoDB, SQLite (container or native) | P0 | XL | E | PARTIAL (one-click container engines via App Store) |
+| DB-02 | Database + user CRUD with grants; password rotation; remote-access toggle (default off) | P0 | L | I+SEC | PARTIAL (database list/create/drop via in-container CLIs; user CRUD still TODO) |
 | DB-03 | Bundled admin UIs as managed apps: Adminer/phpMyAdmin, pgAdmin, RedisInsight | P0 | M | E | TODO |
-| DB-04 | Import/export dumps (`.sql`/`.sql.gz`), one-click restore into a DB | P0 | M | I+E | TODO |
+| DB-04 | Import/export dumps (`.sql`/`.sql.gz`), one-click restore into a DB | P0 | M | I+E | DONE (core: SQL dump download + .sql restore upload; .gz restore still TODO) |
 | DB-05 | Process list + slow-query log viewer; table-size overview | P1 | M | I | TODO |
 | DB-06 | Auto-discovery of running DB containers with connection URIs | P1 | S | U | DONE (detect-only) |
 
@@ -150,7 +150,7 @@ Backend + validation/allowlists · UI in existing components · REST endpoint in
 | ID | Feature | Pri | Size | Test | Status |
 |---|---|---|---|---|---|
 | NET-01 | Listening sockets (`ss -tulpn`) with owning process + port-conflict hints | P0 | S | U | DONE (core) |
-| NET-02 | Firewall rule editor: allow/deny in/out, TCP/UDP, source CIDR, presets (ssh/http/https/panel); dry-run preview | P0 | L | I+E+SEC | TODO (read-only today) |
+| NET-02 | Firewall rule editor: allow/deny in/out, TCP/UDP, source CIDR, presets (ssh/http/https/panel); dry-run preview | P0 | L | I+E+SEC | DONE (core: single-rule ACCEPT add/remove + dry-run + SSH-lockout guard; deny rules/presets still TODO) |
 | NET-03 | Interfaces: `ip addr` detail, MTU/MAC, link up/down, Wake-on-LAN send | P1 | M | I | PARTIAL (list exists) |
 | NET-04 | Wi-Fi manager: scan/connect saved networks, AP/hotspot mode where supported | P1 | M | I+ARM | PARTIAL (scan exists) |
 | NET-05 | VPN helper: install/configure WireGuard (and Tailscale detect/link) for private access | P2 | L | E | TODO |
@@ -162,8 +162,8 @@ Backend + validation/allowlists · UI in existing components · REST endpoint in
 |---|---|---|---|---|---|
 | SEC-01 basics | Argon2id, HMAC session cookie, login rate-limit, `0600` configs, sandboxed file paths, webhook HMAC | P0 | — | SEC | DONE |
 | SEC-02 | TOTP 2FA + single-use recovery codes (RFC 4226/6238, `totp.rs`); WebAuthn/passkey still optional-later. Management is session-only, never via MCP | P0 | M | U+E+SEC | DONE (core) |
-| SEC-03 | Session manager (list/revoke), idle timeout, login history + alert on new-IP login. Login success/failure events now recorded in the activity log; session list/revoke still TODO | P0 | M | I+SEC | PARTIAL |
-| SEC-04 | Panel exposure guardrails: IP allowlist (exact+CIDR, loopback always allowed) + bind setting via `/api/auth/access`; secret entrance path + BasicAuth still TODO | P0 | M | U+I+SEC | PARTIAL |
+| SEC-03 | Session manager (list/revoke), idle timeout, login history + alert on new-IP login. Login success/failure events now recorded in the activity log; logout + password reset now revoke all sessions server-side (session_version); per-session list/revoke + idle timeout still TODO | P0 | M | I+SEC | PARTIAL |
+| SEC-04 | Panel exposure guardrails: IP allowlist (exact+CIDR, loopback always allowed) + bind setting via `/api/auth/access`; Secure cookies (forwarded-proto/env), CSRF Origin guard, CSP/security headers shipped; secret entrance path + BasicAuth still TODO | P0 | M | U+I+SEC | PARTIAL |
 | SEC-05 | Fail2ban manager (sshd/panel jails, ban/unban, log) | P1 | M | I+E | TODO |
 | SEC-06 | SSH hardening panel: key-only auth, root-login toggle, port, allowed users | P1 | M | I+SEC | TODO |
 | SEC-07 | One-click security scan + fix list (exposed ports, stale pkgs, weak perms, panel reachability) | P1 | L | I+SEC | TODO |
@@ -180,7 +180,7 @@ Backend + validation/allowlists · UI in existing components · REST endpoint in
 | BACK-04 | One-click restore with tar-entry safety validation (no absolute/`..` paths) into a chosen dir | P0 | L | U+E+ARM | DONE (core) |
 | BACK-05 | Encrypted backups (age/gpg) + key vault (ADR-04) | P1 | M | U+SEC | TODO |
 | BACK-06 | Whole-host migration export/import (move panel + apps to a new VPS/board) | P1 | L | E+ARM | TODO |
-| BACK-07 | Backup-age health in Doctor/alerts (DASH-06/07) | P1 | S | I | TODO |
+| BACK-07 | Backup-age health in Doctor/alerts (DASH-06/07) | P1 | S | I | DONE (core: Doctor + notification rule report backup age) |
 
 ## 12 · Automation (jobs, webhooks, deploys)
 
@@ -190,7 +190,7 @@ Backend + validation/allowlists · UI in existing components · REST endpoint in
 | AUTO-02 | Job types beyond shell: HTTP ping, backup run, log-rotate, cert-renew hook; cron-expression builder UI | P1 | L | I+E | TODO |
 | AUTO-03 | Job history, persistent output store, failure alerts | P1 | M | I | PARTIAL |
 | AUTO-04 | Git deploys: HMAC webhook, manual trigger, build logs (compose target today) | P0 | M | I+E | DONE (core) |
-| AUTO-05 | Deploys v2: branch selection, native/static targets (feeds WEB-05), rollback to previous release, deploy notifications | P1 | L | I+E | TODO |
+| AUTO-05 | Deploys v2: branch selection, native/static targets (feeds WEB-05), rollback to previous release, deploy notifications | P1 | L | I+E | PARTIAL (branch picker + static/dockerfile targets + build command + per-pipeline env shipped; rollback to previous release + preview deployments still TODO — see docs/COMPETITIVE.md) |
 | AUTO-06 | Webhooks: inbound triggers (signed) + outbound event notifications | P1 | M | I+SEC | TODO |
 | AUTO-07 | Notification channels: generic **webhook + Telegram** via curl (secrets off argv); email/Discord/Slack still TODO | P0 | M | U+I+E | PARTIAL |
 
@@ -198,11 +198,11 @@ Backend + validation/allowlists · UI in existing components · REST endpoint in
 
 | ID | Feature | Pri | Size | Test | Status |
 |---|---|---|---|---|---|
-| AI-01 | MCP server (`/mcp`, Streamable HTTP): 57 tools, 2 prompts, resources, scoped bearer tokens | P0 | XL | U+SEC | DONE |
+| AI-01 | MCP server (`/mcp`, Streamable HTTP): 72 tools, 2 prompts, resources, scoped bearer tokens | P0 | XL | U+SEC | DONE |
 | AI-02 | MCP parity rule (process): every feature above ships MCP tools/resources in its PR; coverage listed per section in `docs/API.md` | P0 | S | U+I | PARTIAL (process note) |
-| AI-03 | Approval gates: dangerous tools (`exec`, power, firewall write) can require panel-side confirmation; full transcript in audit log | P0 | M | U+SEC | TODO |
+| AI-03 | Approval gates: dangerous tools (`exec`, power, firewall write) can require panel-side confirmation; full transcript in audit log | P0 | M | U+SEC | DONE (core: per-token require_approval, pending inbox in Admin → AI Agents, one-time 10-min pass bound to the identical call digest, gated tools listed in approvals.rs) |
 | AI-04 | In-panel AI assistant (BYO-key, OpenAI-compatible): explain logs, draft cron/compose, "why is disk full?" analysis | P1 | L | I+SEC | TODO |
-| AI-05 | Token hygiene UX: expiry, last-used, scope presets (read-only observer, deployer, full), one-click revoke | P1 | S | U | PARTIAL (mint/revoke/list exist) |
+| AI-05 | Token hygiene UX: expiry, last-used, scope presets (read-only observer, deployer, full), one-click revoke | P1 | S | U | DONE (core: presets Observer/Deployer/Operator/Full, last-used column, expiry, require-approval flag) |
 | AI-06 | Guided prompts gallery: deploy-project, diagnose-host, verify-backups, cert-expiry sweep | P1 | M | U | PARTIAL (2 prompts today) |
 
 ## 14 · Hardware & edge (UNO Q / ARM boards — Carbon-unique)
@@ -245,16 +245,16 @@ Backend + validation/allowlists · UI in existing components · REST endpoint in
 
 | ID | Feature | Pri | Size | Test | Status |
 |---|---|---|---|---|---|
-| MOB-01 | Responsive UI (exists) + installable PWA with offline shell | P2 | M | E | PARTIAL |
+| MOB-01 | Responsive UI (exists) + installable PWA with offline shell | P2 | M | E | DONE (core: webmanifest + service-worker app-shell cache, API never cached) |
 | MOB-02 | Push notifications for DASH-06 alerts | P2 | M | I+SEC | TODO |
 
 ## 19 · Installer, updates & distros
 
 | ID | Feature | Pri | Size | Test | Status |
 |---|---|---|---|---|---|
-| DIST-01 | One-line installer + first-run wizard (admin, bind, 2FA offer); clean uninstaller | P0 | L | E+ARM | TODO |
+| DIST-01 | One-line installer + first-run wizard (admin, bind, 2FA offer); clean uninstaller | P0 | L | E+ARM | DONE (core: `packaging/install.sh` sha256-verified install + rollback backup + hardened unit, web setup wizard in-panel when uninitialized, loopback default; uninstaller still TODO) |
 | DIST-02 | Distro matrix: Debian/Ubuntu now → Rocky/Alma (dnf) → OpenEuler; x86_64 + ARM64 musl builds + CI | P0 | L | E | PARTIAL (2 arches today) |
-| DIST-03 | Self-update with signature check + rollback; version banner in UI | P1 | L | I+E+ARM | TODO |
+| DIST-03 | Self-update with signature check + rollback; version banner in UI | P1 | L | I+E+ARM | PARTIAL (tagged releases published with SHA-256 checksums; installer keeps rollback binary; in-panel self-update + signatures still TODO) |
 | DIST-04 | Official panel-in-Docker image (documented privileged mode) | P2 | M | E | TODO |
 
 ## Appendix A — Testing gates (starts immediately, applies to every section)
@@ -262,7 +262,7 @@ Backend + validation/allowlists · UI in existing components · REST endpoint in
 | ID | Item | Pri | Size | Test | Status |
 |---|---|---|---|---|---|
 | TEST-01 | Injectable command-runner seam (fake systemd/apt/nmcli/docker in tests) | P0 | M | U | TODO |
-| TEST-02 | Integration harness: temp-dir sandboxes, fake docker.sock, in-process router tests | P0 | L | I | TODO |
+| TEST-02 | Integration harness: temp-dir sandboxes, fake docker.sock, in-process router tests | P0 | L | I | PARTIAL (CI now builds UI, enforces fmt/clippy -D warnings + cargo audit and runs unit tests; in-process router/e2e harness still TODO) |
 | TEST-03 | E2E golden path on a sandbox Debian VM: login → site → TLS → DB → backup → restore | P0 | L | E | TODO |
 | TEST-04 | Security pack: path traversal, cmdline secret leaks, webhook HMAC, authz, rate-limit | P0 | M | SEC | PARTIAL (unit guards in `files.rs`/`tokens.rs`) |
 | TEST-05 | ARM device-lab smoke script (deploy to UNO Q, run checks) | P1 | M | ARM | TODO |

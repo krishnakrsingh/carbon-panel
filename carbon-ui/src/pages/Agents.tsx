@@ -12,7 +12,18 @@ interface TokenRecord {
   last_used_epoch: number;
   expires_epoch: number | null;
   revoked: boolean;
+  require_approval?: boolean;
   active: boolean;
+}
+
+interface ApprovalRecord {
+  id: string;
+  token_name: string;
+  tool: string;
+  detail: string;
+  status: string;
+  created_epoch: number;
+  expires_epoch: number;
 }
 
 interface McpInfo {
@@ -77,6 +88,8 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
   const [name, setName] = useState('');
   const [scopes, setScopes] = useState<string[]>(['read']);
   const [days, setDays] = useState('');
+  const [requireApproval, setRequireApproval] = useState(false);
+  const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const [busy, setBusy] = useState(false);
   const [revealed, setRevealed] = useState<{ token: string; record: TokenRecord } | null>(null);
   const [client, setClient] = useState('claude');
@@ -89,12 +102,14 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
   const load = async () => {
     setLoading(true);
     try {
-      const [i, t] = await Promise.all([
+      const [i, t, a] = await Promise.all([
         api<McpInfo>('/api/mcp/info'),
         api<TokenRecord[]>('/api/mcp/tokens'),
+        api<ApprovalRecord[]>('/api/mcp/approvals').catch(() => [] as ApprovalRecord[]),
       ]);
       setInfo(i);
       setTokens(t);
+      setApprovals(Array.isArray(a) ? a : []);
     } catch (e: any) {
       toast(e.message, 'err');
     } finally {
@@ -122,13 +137,14 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
     try {
       const res = await api<{ token: string; record: TokenRecord }>('/api/mcp/tokens', {
         method: 'POST',
-        body: { name: name.trim(), scopes, expires_days: days ? Number(days) : 0 } as any,
+        body: { name: name.trim(), scopes, expires_days: days ? Number(days) : 0, require_approval: requireApproval } as any,
       });
       setRevealed(res);
       setCreateOpen(false);
       setName('');
       setScopes(['read']);
       setDays('');
+      setRequireApproval(false);
       toast(`Token "${res.record.name}" created`);
       await load();
     } catch (e: any) {
@@ -143,6 +159,16 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
       await api(`/api/mcp/tokens/${t.id}`, { method: 'DELETE' });
       toast(`Revoked "${t.name}"`);
       if (revealed?.record.id === t.id) setRevealed(null);
+      await load();
+    } catch (e: any) {
+      toast(e.message, 'err');
+    }
+  };
+
+  const decideApproval = async (a: ApprovalRecord, decision: 'approve' | 'deny') => {
+    try {
+      await api(`/api/mcp/approvals/${a.id}/${decision}`, { method: 'POST' });
+      toast(`${decision === 'approve' ? 'Approved' : 'Denied'} ${a.tool} request`);
       await load();
     } catch (e: any) {
       toast(e.message, 'err');
@@ -340,6 +366,37 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
       </Panel>
 
       <Panel
+        title="Approval Requests"
+        subtitle="Tokens with “require approval” pause before gated tools (exec, deploys, power, firewall) run. Approve here, then the agent retries the identical call."
+        className="mt-4"
+        actions={<Button size="sm" onClick={load}><RefreshCw className="h-3.5 w-3.5" /> Refresh</Button>}
+      >
+        {approvals.filter((a) => a.status === 'pending').length === 0 ? (
+          <p className="text-[13px] text-[#8f8f8f]">No pending approvals. Recent decisions:</p>
+        ) : null}
+        {approvals.length === 0 ? (
+          <p className="mt-1 text-[13px] text-[#8f8f8f]">No approval requests yet.</p>
+        ) : (
+          <div className="space-y-2">
+            {approvals.slice(0, 10).map((a) => (
+              <div key={a.id} className="flex flex-wrap items-center gap-2 rounded-[8px] border border-[#ebebeb] px-3 py-2">
+                <Badge tone={a.status === 'pending' ? 'warn' : a.status === 'approved' || a.status === 'consumed' ? 'ok' : a.status === 'denied' ? 'err' : 'neutral'}>{a.status}</Badge>
+                <span className="font-mono text-[12px] font-medium">{a.tool}</span>
+                <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[#555]" title={a.detail}>{a.detail}</span>
+                <span className="text-[11.5px] text-[#8f8f8f]">{a.token_name} · {fmtTime(a.created_epoch)}</span>
+                {a.status === 'pending' && (
+                  <>
+                    <Button size="sm" variant="primary" onClick={() => decideApproval(a, 'approve')}><Check className="h-3 w-3" /> Approve</Button>
+                    <Button size="sm" variant="danger" onClick={() => decideApproval(a, 'deny')}>Deny</Button>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </Panel>
+
+      <Panel
         title="API Tokens"
         subtitle={`${tokens.filter((t) => t.active).length} active of ${tokens.length}`}
         className="mt-4"
@@ -385,6 +442,7 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
                           {t.scopes.map((s) => (
                             <Badge key={s}>{s}</Badge>
                           ))}
+                          {t.require_approval && <Badge tone="warn">approval</Badge>}
                         </div>
                       </td>
                       <td className="px-4 py-2.5">
@@ -439,6 +497,20 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
           </label>
 
           <div>
+            <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Scope preset</span>
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { label: 'Observer', scopes: ['read'] },
+                { label: 'Deployer', scopes: ['read', 'files', 'deploy'] },
+                { label: 'Operator', scopes: ['read', 'files', 'deploy', 'exec'] },
+                { label: 'Full access', scopes: ['admin'] },
+              ].map((preset) => (
+                <Button key={preset.label} size="sm" onClick={() => setScopes(preset.scopes)}>{preset.label}</Button>
+              ))}
+            </div>
+          </div>
+
+          <div>
             <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Scopes</span>
             <div className="space-y-1.5">
               {availableScopes.map((s) => {
@@ -468,6 +540,14 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
               })}
             </div>
           </div>
+
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-[6px] border border-[#ebebeb] px-3 py-2">
+            <input type="checkbox" checked={requireApproval} onChange={(e) => setRequireApproval(e.target.checked)} className="mt-0.5" />
+            <span>
+              <span className="block text-[12.5px] font-medium text-[#171717]">Require operator approval for gated tools</span>
+              <span className="block text-[11.5px] leading-snug text-[#8f8f8f]">Exec, deploys, power and firewall calls pause until you approve them below. Recommended for autonomous agents.</span>
+            </span>
+          </label>
 
           <label className="block">
             <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Expiry (days)</span>

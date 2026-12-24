@@ -26,24 +26,30 @@ import {
 } from 'lucide-react';
 import { api, setAuthExpiredHandler, type PageId, type TelemetrySnapshot, type ToastItem } from './lib/api';
 import { StatusDot, ToastStack } from './components/UI';
-import { OverviewPage, type HistoryPoint } from './pages/Overview';
-import { SitesPage } from './pages/Sites';
-import { AppStorePage } from './pages/AppStore';
-import { ContainersPage } from './pages/Containers';
-import { DatabasesPage } from './pages/Databases';
-import { AgentsPage } from './pages/Agents';
-import { FirewallPage, PackagesPage, ProcessesPage, ServicesPage, SystemLogsPage } from './pages/SystemPages';
-import {
-  ActivityPage,
-  BackupsPage,
-  CronPage,
-  DeploysPage,
-  FilesPage,
-  HardwarePage,
-  SettingsPage,
-  TerminalPage,
-  TunnelsPage,
-} from './pages/ToolsPages';
+import type { HistoryPoint } from './pages/Overview';
+
+// Route-level code splitting: each page is its own chunk so the initial
+// bundle stays small on slow links / low-power boards.
+const OverviewPage = React.lazy(() => import('./pages/Overview').then((m) => ({ default: m.OverviewPage })));
+const SitesPage = React.lazy(() => import('./pages/Sites').then((m) => ({ default: m.SitesPage })));
+const AppStorePage = React.lazy(() => import('./pages/AppStore').then((m) => ({ default: m.AppStorePage })));
+const ContainersPage = React.lazy(() => import('./pages/Containers').then((m) => ({ default: m.ContainersPage })));
+const DatabasesPage = React.lazy(() => import('./pages/Databases').then((m) => ({ default: m.DatabasesPage })));
+const AgentsPage = React.lazy(() => import('./pages/Agents').then((m) => ({ default: m.AgentsPage })));
+const FirewallPage = React.lazy(() => import('./pages/SystemPages').then((m) => ({ default: m.FirewallPage })));
+const PackagesPage = React.lazy(() => import('./pages/SystemPages').then((m) => ({ default: m.PackagesPage })));
+const ProcessesPage = React.lazy(() => import('./pages/SystemPages').then((m) => ({ default: m.ProcessesPage })));
+const ServicesPage = React.lazy(() => import('./pages/SystemPages').then((m) => ({ default: m.ServicesPage })));
+const SystemLogsPage = React.lazy(() => import('./pages/SystemPages').then((m) => ({ default: m.SystemLogsPage })));
+const ActivityPage = React.lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.ActivityPage })));
+const BackupsPage = React.lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.BackupsPage })));
+const CronPage = React.lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.CronPage })));
+const DeploysPage = React.lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.DeploysPage })));
+const FilesPage = React.lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.FilesPage })));
+const HardwarePage = React.lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.HardwarePage })));
+const SettingsPage = React.lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.SettingsPage })));
+const TerminalPage = React.lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.TerminalPage })));
+const TunnelsPage = React.lazy(() => import('./pages/ToolsPages').then((m) => ({ default: m.TunnelsPage })));
 
 const NAV_GROUPS: { label: string; items: { id: PageId; label: string; icon: React.ComponentType<any> }[] }[] = [
   {
@@ -104,6 +110,13 @@ export function App() {
   const [needTotp, setNeedTotp] = useState(false);
   const [loginErr, setLoginErr] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
+  const [initialized, setInitialized] = useState(true);
+  const [setupUser, setSetupUser] = useState('admin');
+  const [setupPass, setSetupPass] = useState('');
+  const [setupPass2, setSetupPass2] = useState('');
+  const [setupBind, setSetupBind] = useState('127.0.0.1:18080');
+  const [setupErr, setSetupErr] = useState('');
+  const [setupBusy, setSetupBusy] = useState(false);
 
   const [page, setPage] = useState<PageId>('overview');
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -123,8 +136,11 @@ export function App() {
 
   useEffect(() => {
     setAuthExpiredHandler(() => setUser(null));
-    api<{ username?: string }>('/api/auth/me')
-      .then((d) => setUser(d?.username || null))
+    api<{ username?: string; initialized?: boolean }>('/api/auth/me')
+      .then((d) => {
+        setInitialized(d?.initialized !== false);
+        setUser(d?.username || null);
+      })
       .catch(() => setUser(null))
       .finally(() => setAuthReady(true));
   }, []);
@@ -202,6 +218,69 @@ export function App() {
 
   if (!authReady) {
     return <div className="flex h-screen items-center justify-center bg-[#fafafa] text-[13px] text-[#8f8f8f]">Loading Carbon Panel…</div>;
+  }
+
+  const handleSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSetupErr('');
+    if (setupPass !== setupPass2) {
+      setSetupErr('Passwords do not match.');
+      return;
+    }
+    setSetupBusy(true);
+    try {
+      const res = await api<{ username?: string; restart_required?: boolean }>('/api/auth/setup', {
+        method: 'POST',
+        body: { username: setupUser.trim(), password: setupPass, bind: setupBind } as any,
+      });
+      setInitialized(true);
+      setUser(res.username || setupUser.trim());
+      window.alert('Admin account created. Restart the carbon service (sudo systemctl restart carbon) to apply the chosen bind address, then you are signed in.');
+    } catch (err: any) {
+      setSetupErr(err.message || 'Setup failed');
+    } finally {
+      setSetupBusy(false);
+    }
+  };
+
+  if (!initialized) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#fafafa] p-6">
+        <form onSubmit={handleSetup} className="w-full max-w-[380px] rounded-[16px] border border-[#ebebeb] bg-white p-8 shadow-[0_8px_28px_rgba(0,0,0,0.08)]">
+          <div className="mb-2 flex items-center gap-2.5">
+            <img src="/logo.jpg" alt="Carbon" className="h-9 w-9 rounded-[8px] border border-[#ebebeb]" />
+            <div className="font-mono text-[11px] font-medium uppercase tracking-[0.06em] text-[#666]">Carbon · First-run setup</div>
+          </div>
+          <h1 className="text-[22px] font-semibold tracking-[-0.6px]">Create your admin account</h1>
+          <p className="mb-5 mt-1 text-[13px] text-[#8f8f8f]">This panel has no config yet. Choose credentials — this form stops working once an account exists. Finish promptly: setup mode is only safe on a trusted network.</p>
+          {setupErr && (
+            <div className="mb-4 rounded-[6px] border border-[#fbd5d5] bg-[#fff5f5] px-3 py-2 text-[12.5px] text-[#c50000]">{setupErr}</div>
+          )}
+          <label className="mb-3.5 block">
+            <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Username</span>
+            <input value={setupUser} onChange={(e) => setSetupUser(e.target.value)} required autoComplete="username" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13.5px] outline-none focus:border-[#171717]" />
+          </label>
+          <label className="mb-3.5 block">
+            <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Password (12+ characters)</span>
+            <input type="password" value={setupPass} onChange={(e) => setSetupPass(e.target.value)} required minLength={12} autoComplete="new-password" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13.5px] outline-none focus:border-[#171717]" />
+          </label>
+          <label className="mb-3.5 block">
+            <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Confirm password</span>
+            <input type="password" value={setupPass2} onChange={(e) => setSetupPass2(e.target.value)} required minLength={12} autoComplete="new-password" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13.5px] outline-none focus:border-[#171717]" />
+          </label>
+          <label className="mb-5 block">
+            <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Listen address (applies after service restart)</span>
+            <select value={setupBind} onChange={(e) => setSetupBind(e.target.value)} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13.5px] outline-none focus:border-[#171717]">
+              <option value="127.0.0.1:18080">Loopback only — 127.0.0.1:18080 (recommended, use a tunnel)</option>
+              <option value="0.0.0.0:18080">All interfaces — 0.0.0.0:18080 (trusted LAN only)</option>
+            </select>
+          </label>
+          <button type="submit" disabled={setupBusy} className="h-10 w-full rounded-full bg-[#171717] text-[13.5px] font-medium text-white transition-colors hover:bg-[#2b2b2b] disabled:opacity-50">
+            {setupBusy ? 'Creating…' : 'Create admin account'}
+          </button>
+        </form>
+      </div>
+    );
   }
 
   if (!user) {
@@ -385,6 +464,7 @@ export function App() {
         </header>
 
         <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-5 pb-20 md:px-6 md:pb-8">
+          <React.Suspense fallback={<div className="py-10 text-center text-[13px] text-[#8f8f8f]">Loading…</div>}>
           {page === 'overview' && <OverviewPage telemetry={telemetry} history={history} onJump={jump} />}
           {page === 'apps' && <AppStorePage toast={toast} onJump={jump} />}
           {page === 'containers' && <ContainersPage toast={toast} onJump={jump} />}
@@ -393,7 +473,7 @@ export function App() {
           {page === 'tunnels' && <TunnelsPage toast={toast} />}
           {page === 'processes' && <ProcessesPage toast={toast} />}
           {page === 'logs' && <SystemLogsPage toast={toast} />}
-          {page === 'firewall' && <FirewallPage />}
+          {page === 'firewall' && <FirewallPage toast={toast} />}
           {page === 'services' && <ServicesPage toast={toast} />}
           {page === 'packages' && <PackagesPage toast={toast} />}
           {page === 'files' && <FilesPage toast={toast} />}
@@ -405,6 +485,7 @@ export function App() {
           {page === 'activity' && <ActivityPage />}
           {page === 'settings' && <SettingsPage toast={toast} />}
           {page === 'sites' && <SitesPage toast={toast} />}
+          </React.Suspense>
         </main>
       </div>
 

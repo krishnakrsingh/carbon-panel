@@ -25,7 +25,13 @@ async fn handle_terminal(socket: WebSocket) {
     };
 
     let rc = unsafe {
-        libc::openpty(&mut master_fd, &mut slave_fd, std::ptr::null_mut(), std::ptr::null_mut(), &mut ws_size)
+        libc::openpty(
+            &mut master_fd,
+            &mut slave_fd,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut ws_size,
+        )
     };
     if rc != 0 {
         return;
@@ -51,10 +57,9 @@ async fn handle_terminal(socket: WebSocket) {
                 libc::close(slave_fd);
             }
             std::env::set_var("TERM", "xterm-256color");
-            if std::path::Path::new("/home/arduino").exists() {
-                std::env::set_var("HOME", "/home/arduino");
-                let _ = std::env::set_current_dir("/home/arduino");
-            }
+            let home = crate::paths::home_dir().to_string_lossy().into_owned();
+            std::env::set_var("HOME", &home);
+            let _ = std::env::set_current_dir(&home);
             let shell = std::ffi::CString::new("/bin/bash").unwrap();
             let arg0 = std::ffi::CString::new("-bash").unwrap();
             let argv = [arg0.as_ptr(), std::ptr::null()];
@@ -65,7 +70,17 @@ async fn handle_terminal(socket: WebSocket) {
 
     unsafe { libc::close(slave_fd) };
     let mut master_read = unsafe { std::fs::File::from_raw_fd(master_fd) };
-    let mut master_write = master_read.try_clone().expect("clone pty master");
+    let mut master_write = match master_read.try_clone() {
+        Ok(f) => f,
+        Err(_) => {
+            unsafe {
+                libc::close(master_fd);
+                libc::kill(pid, libc::SIGHUP);
+                libc::waitpid(pid, std::ptr::null_mut(), 0);
+            }
+            return;
+        }
+    };
     let fd_for_resize = master_fd;
 
     let (tx, mut rx) = mpsc::channel::<Vec<u8>>(64);
@@ -135,5 +150,7 @@ async fn handle_terminal(socket: WebSocket) {
 
 #[cfg(not(unix))]
 async fn handle_terminal(mut socket: WebSocket) {
-    let _ = socket.send(Message::Text("PTY terminal requires Linux.".into())).await;
+    let _ = socket
+        .send(Message::Text("PTY terminal requires Linux.".into()))
+        .await;
 }

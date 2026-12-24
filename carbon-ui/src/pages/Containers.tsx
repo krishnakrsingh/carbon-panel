@@ -21,6 +21,10 @@ export function ContainersPage({
   const [pullImg, setPullImg] = useState('');
   const [cmpName, setCmpName] = useState('');
   const [cmpYaml, setCmpYaml] = useState('');
+  const [envStack, setEnvStack] = useState<string | null>(null);
+  const [envText, setEnvText] = useState('');
+  const [pubDomain, setPubDomain] = useState('');
+  const [pubPort, setPubPort] = useState('3000');
   const [createOpen, setCreateOpen] = useState(false);
   const [newCt, setNewCt] = useState({ name: '', image: '', ports: '', env: '', volumes: '', restart: 'unless-stopped' });
 
@@ -202,6 +206,7 @@ export function ContainersPage({
                       <td className="px-4 py-2.5 text-right">
                         <div className="inline-flex gap-1.5">
                           <Button size="sm" onClick={() => { setCmpName(s.name); setCmpYaml(s.yaml); }}>Edit</Button>
+                          <Button size="sm" onClick={() => { setEnvStack(envStack === s.name ? null : s.name); setEnvText(''); }}>Env / Publish</Button>
                           <Button size="sm" variant="danger" onClick={async () => {
                             if (!confirm(`Remove stack ${s.name}?`)) return;
                             await api(`/api/docker/stacks/${encodeURIComponent(s.name)}`, { method: 'DELETE' });
@@ -215,6 +220,48 @@ export function ContainersPage({
               </table>
             )}
           </Panel>
+          {envStack && (
+            <Panel title={`Env & Publish — ${envStack}`} subtitle="Env values are write-only (never shown back) and injected via --env-file on deploy. Publish puts the stack behind a domain via Nginx reverse proxy.">
+              <div className="space-y-3">
+                <div>
+                  <div className="mb-1 text-[12px] font-medium text-[#4d4d4d]">Current env keys</div>
+                  {(stacks.find((x) => x.name === envStack)?.env_keys || []).length === 0 ? (
+                    <span className="text-[12px] text-[#8f8f8f]">none set</span>
+                  ) : (
+                    <div className="flex flex-wrap gap-1">
+                      {(stacks.find((x) => x.name === envStack)?.env_keys || []).map((k: string) => (
+                        <Badge key={k}>{k}</Badge>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <textarea rows={5} value={envText} onChange={(e) => setEnvText(e.target.value)} placeholder={"KEY=value\nANOTHER_SECRET=..."} className="w-full rounded-[6px] border border-[#ebebeb] bg-[#fafafa] p-3 font-mono text-[12px]" />
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button size="sm" variant="primary" onClick={async () => {
+                    try {
+                      await api(`/api/docker/stacks/${encodeURIComponent(envStack)}/env`, { method: 'POST', body: { env: envText } as any });
+                      toast('Env saved — redeploy the stack to apply'); setEnvText(''); load();
+                    } catch (e: any) { toast(e.message, 'err'); }
+                  }}>Save env</Button>
+                  <span className="text-[11.5px] text-[#8f8f8f]">Replaces the whole .env for this stack.</span>
+                </div>
+                <div className="flex flex-wrap items-end gap-2 border-t border-[#ebebeb] pt-3">
+                  <label className="flex-1 text-[11px] font-medium text-[#555]">Public domain
+                    <input value={pubDomain} onChange={(e) => setPubDomain(e.target.value)} placeholder="app.example.com" className="mt-1 block w-full rounded-[6px] border border-[#ebebeb] px-2.5 py-1.5 font-mono text-[13px]" />
+                  </label>
+                  <label className="text-[11px] font-medium text-[#555]">Host port
+                    <input type="number" min={1} max={65535} value={pubPort} onChange={(e) => setPubPort(e.target.value)} className="mt-1 block w-24 rounded-[6px] border border-[#ebebeb] px-2.5 py-1.5 font-mono text-[13px]" />
+                  </label>
+                  <Button size="sm" onClick={async () => {
+                    try {
+                      await api(`/api/docker/stacks/${encodeURIComponent(envStack)}/publish`, { method: 'POST', body: { domain: pubDomain.trim(), port: Number(pubPort) } as any });
+                      toast(`Published ${envStack} on ${pubDomain} — issue TLS from Sites`);
+                    } catch (e: any) { toast(e.message, 'err'); }
+                  }}>Publish domain</Button>
+                </div>
+              </div>
+            </Panel>
+          )}
           <Panel title="Deploy / Update Stack">
             <div className="space-y-3">
               <input value={cmpName} onChange={(e) => setCmpName(e.target.value)} placeholder="stack-name" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13px]" />

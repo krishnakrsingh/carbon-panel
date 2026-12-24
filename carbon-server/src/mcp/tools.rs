@@ -79,13 +79,19 @@ impl CarbonMcp {
 /// it as an opaque `-32603`.
 fn authorize(ctx: &RequestContext<RoleServer>, scope: &str) -> Result<McpAuth, CallToolResult> {
     let Some(auth) = McpAuth::from_context(ctx) else {
-        return Err(tool_error("unauthenticated MCP request (no bearer principal)"));
+        return Err(tool_error(
+            "unauthenticated MCP request (no bearer principal)",
+        ));
     };
     if !scope.is_empty() && !auth.has_scope(scope) {
         return Err(tool_error(format!(
             "permission denied: token '{}' requires the '{scope}' scope (granted: {})",
             auth.token_name,
-            if auth.scopes.is_empty() { "none".to_string() } else { auth.scopes.join(", ") }
+            if auth.scopes.is_empty() {
+                "none".to_string()
+            } else {
+                auth.scopes.join(", ")
+            }
         )));
     }
     Ok(auth)
@@ -98,6 +104,20 @@ macro_rules! guard {
         match authorize(&$ctx, $scope) {
             Ok(auth) => auth,
             Err(result) => return Ok(result),
+        }
+    };
+}
+
+/// `approval_gate!(auth, "run_command", &input.command);` — when the calling
+/// token requires approval, records a pending request and returns an
+/// `approval_required` tool error; retrying the identical call after the
+/// operator approves consumes the one-time pass.
+macro_rules! approval_gate {
+    ($auth:expr, $tool:expr, $detail:expr) => {
+        if let Some(approval_id) = crate::mcp::approvals::needs_approval(&$auth, $tool, $detail) {
+            return Ok(tool_error(format!(
+                "approval_required: this call needs operator approval before it runs. Approval ID: {approval_id}. Ask the operator to approve it in Carbon Panel (Admin -> AI Agents), then retry the identical call within 10 minutes."
+            )));
         }
     };
 }
@@ -120,10 +140,7 @@ fn audit(auth: &McpAuth, tool: &str, detail: &str) {
 /// binary is absent or fails. Used by `host_capabilities` so an agent never has
 /// to shell out just to learn what the host can run.
 fn probe_version(cmd: &str, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new(cmd)
-        .args(args)
-        .output()
-        .ok()?;
+    let out = std::process::Command::new(cmd).args(args).output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -133,7 +150,11 @@ fn probe_version(cmd: &str, args: &[&str]) -> Option<String> {
     }
     // Some tools (e.g. `java -version`) print the version to stderr.
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    if !stderr.is_empty() { Some(stderr) } else { None }
+    if !stderr.is_empty() {
+        Some(stderr)
+    } else {
+        None
+    }
 }
 
 /// Build the aggregated host-overview value shared by the `host_overview` tool
@@ -257,8 +278,9 @@ where
         Ok(bytes) => bytes,
         Err(e) => return tool_error(format!("failed to read handler response: {e}")),
     };
-    let value: serde_json::Value = serde_json::from_slice(&bytes)
-        .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned())
+    });
     if status.is_success() {
         CallToolResult::structured(value)
     } else {
@@ -275,16 +297,37 @@ fn required_scope(tool: &str) -> Option<&'static str> {
         | "move_path" | "delete_path" | "bulk_delete" | "chmod_path" | "compress_paths"
         | "extract_archive" => "files",
         // Mutating infrastructure: containers, services, deploys, cron, backups, tunnels.
-        "compose_up" | "pull_image" | "create_container" | "container_action" | "service_action"
-        | "create_deploy_pipeline" | "trigger_deploy" | "delete_deploy_pipeline"
-        | "create_cron_job" | "run_cron_job" | "delete_cron_job" | "create_backup"
-        | "delete_backup" | "refresh_package_index" | "publish_tunnel_route"
-        | "delete_tunnel_route" | "delete_stack" | "prune_images" | "delete_image"
-        | "delete_volume" | "delete_network" | "save_tunnel_config" | "test_tunnel" => "deploy",
+        "compose_up"
+        | "pull_image"
+        | "create_container"
+        | "container_action"
+        | "service_action"
+        | "create_deploy_pipeline"
+        | "trigger_deploy"
+        | "delete_deploy_pipeline"
+        | "create_cron_job"
+        | "run_cron_job"
+        | "delete_cron_job"
+        | "create_backup"
+        | "delete_backup"
+        | "refresh_package_index"
+        | "publish_tunnel_route"
+        | "delete_tunnel_route"
+        | "delete_stack"
+        | "prune_images"
+        | "delete_image"
+        | "delete_volume"
+        | "delete_network"
+        | "save_tunnel_config"
+        | "test_tunnel"
+        | "create_database"
+        | "drop_database"
+        | "set_stack_env"
+        | "publish_stack_site" => "deploy",
         // Guarded shell.
         "run_command" => "exec",
         // Host-level hazards.
-        "system_power" | "signal_process" => "admin",
+        "system_power" | "signal_process" | "apply_firewall_rule" => "admin",
         // Identity probe: any authenticated token.
         "whoami" => return None,
         // Everything else is a read.
@@ -309,6 +352,43 @@ input!(
     /// Identifier of a container, image, volume, network, deploy pipeline or cron job.
     IdInput {
         pub id: String,
+    }
+);
+
+input!(
+    /// Database container id plus the database name to act on.
+    DatabaseNameInput {
+        pub id: String,
+        pub name: String,
+    }
+);
+
+input!(
+    /// Stack name plus dotenv content (KEY=value lines). Values are write-only.
+    StackEnvInput {
+        pub id: String,
+        pub env: String,
+    }
+);
+
+input!(
+    /// Stack name plus the public domain and host port to publish it on.
+    PublishStackInput {
+        pub id: String,
+        pub domain: String,
+        pub port: u16,
+    }
+);
+
+input!(
+    /// Single iptables ACCEPT rule: add/delete, tcp/udp, port, optional source CIDR, direction, dry-run preview.
+    FirewallRuleInput {
+        pub action: String,
+        pub protocol: String,
+        pub port: u16,
+        pub source: Option<String>,
+        pub direction: Option<String>,
+        pub dry_run: Option<bool>,
     }
 );
 
@@ -508,6 +588,21 @@ input!(
         pub branch: Option<String>,
         #[serde(default)]
         pub compose_file: Option<String>,
+        /// compose | dockerfile | static (default compose).
+        #[serde(default)]
+        pub target_type: Option<String>,
+        /// Dotenv content injected at deploy time (write-only in listings).
+        #[serde(default)]
+        pub env_vars: Option<String>,
+        #[serde(default)]
+        pub app_port: Option<u16>,
+        #[serde(default)]
+        pub build_command: Option<String>,
+        /// Required for static target.
+        #[serde(default)]
+        pub domain: Option<String>,
+        #[serde(default)]
+        pub dockerfile: Option<String>,
     }
 );
 
@@ -606,10 +701,7 @@ impl CarbonMcp {
     // ----- identity --------------------------------------------------------
 
     #[tool(description = "Return the scopes and identity of the bearer token making this call.")]
-    async fn whoami(
-        &self,
-        ctx: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
+    async fn whoami(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "");
         Ok(CallToolResult::structured(serde_json::json!({
             "token_id": auth.token_id,
@@ -624,126 +716,257 @@ impl CarbonMcp {
 
     // ----- read: situational awareness -----------------------------------
 
-    #[tool(description = "Aggregated host snapshot: live telemetry plus counts of containers, running containers, compose stacks, deploy pipelines, cron jobs, backups, published tunnel routes, listening ports and managed services. One call gives an agent full situational awareness of the VPS.", annotations(read_only_hint = true))]
-    async fn host_overview(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Aggregated host snapshot: live telemetry plus counts of containers, running containers, compose stacks, deploy pipelines, cron jobs, backups, published tunnel routes, listening ports and managed services. One call gives an agent full situational awareness of the VPS.",
+        annotations(read_only_hint = true)
+    )]
+    async fn host_overview(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(CallToolResult::structured(overview_json().await))
     }
 
-    #[tool(description = "What this host can run: OS/kernel/arch, Docker and Compose versions, installed language runtimes (python, node, go, rust, java), plus systemd, cloudflared, arduino-cli and apt availability, and memory/swap/disk headroom.", annotations(read_only_hint = true))]
-    async fn host_capabilities(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "What this host can run: OS/kernel/arch, Docker and Compose versions, installed language runtimes (python, node, go, rust, java), plus systemd, cloudflared, arduino-cli and apt availability, and memory/swap/disk headroom.",
+        annotations(read_only_hint = true)
+    )]
+    async fn host_capabilities(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(CallToolResult::structured(capabilities_json().await))
     }
 
     // ----- read: telemetry & system ---------------------------------------
 
-    #[tool(description = "Live host telemetry: CPU, memory, load, disks, network and temperature.", annotations(read_only_hint = true))]
-    async fn get_system_info(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Live host telemetry: CPU, memory, load, disks, network and temperature.",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_system_info(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(respond(crate::telemetry::get_telemetry()).await)
     }
 
-    #[tool(description = "List managed systemd services with active and enabled state.", annotations(read_only_hint = true))]
-    async fn list_services(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "List managed systemd services with active and enabled state.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_services(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(respond(crate::services::list_services()).await)
     }
 
-    #[tool(description = "List listening TCP/UDP ports with owning processes.", annotations(read_only_hint = true))]
-    async fn list_ports(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "List listening TCP/UDP ports with owning processes.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_ports(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(respond(crate::network::list_ports()).await)
     }
 
-    #[tool(description = "Firewall status: service state and current iptables rules.", annotations(read_only_hint = true))]
-    async fn get_firewall(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Firewall status: service state and current iptables rules.",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_firewall(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(respond(crate::network::get_firewall()).await)
     }
 
-    #[tool(description = "Network status: interfaces, Wi-Fi networks, arduino-cli version and USB devices.", annotations(read_only_hint = true))]
-    async fn get_network_status(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Add or remove a single inbound/outbound ACCEPT firewall rule (iptables). dry_run=true previews the exact command without applying it. Deleting the unrestricted inbound SSH rule is refused.",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
+    async fn apply_firewall_rule(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<FirewallRuleInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "admin");
+        approval_gate!(
+            auth,
+            "apply_firewall_rule",
+            &format!(
+                "{} {}/{} src={:?} dir={:?} dry={:?}",
+                input.action,
+                input.protocol,
+                input.port,
+                input.source,
+                input.direction,
+                input.dry_run
+            )
+        );
+        audit(
+            &auth,
+            "apply_firewall_rule",
+            &format!(
+                "{} {}/{} dry_run={}",
+                input.action,
+                input.protocol,
+                input.port,
+                input.dry_run.unwrap_or(false)
+            ),
+        );
+        Ok(respond(crate::network::apply_firewall_rule(AxumJson(
+            crate::network::FirewallRuleBody {
+                action: input.action,
+                protocol: input.protocol,
+                port: input.port,
+                source: input.source,
+                direction: input.direction,
+                dry_run: input.dry_run.unwrap_or(false),
+            },
+        )))
+        .await)
+    }
+
+    #[tool(
+        description = "Network status: interfaces, Wi-Fi networks, arduino-cli version and USB devices.",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_network_status(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(respond(crate::network::get_wifi()).await)
     }
 
-    #[tool(description = "Recent panel activity log entries (newest first, max 100).", annotations(read_only_hint = true))]
-    async fn list_activity(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Recent panel activity log entries (newest first, max 100).",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_activity(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(respond(crate::activity::list_activity()).await)
     }
 
     // ----- read: processes & logs -----------------------------------------
 
-    #[tool(description = "List running processes with optional filter, sort and limit.", annotations(read_only_hint = true))]
+    #[tool(
+        description = "List running processes with optional filter, sort and limit.",
+        annotations(read_only_hint = true)
+    )]
     async fn list_processes(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<ProcessQueryInput>,
     ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
-        Ok(respond(crate::processes::list_processes(AxumQuery(crate::processes::ProcessQuery {
-            q: input.q,
-            sort: input.sort,
-            limit: input.limit,
-        })))
+        Ok(respond(crate::processes::list_processes(AxumQuery(
+            crate::processes::ProcessQuery {
+                q: input.q,
+                sort: input.sort,
+                limit: input.limit,
+            },
+        )))
         .await)
     }
 
-    #[tool(description = "List systemd service units available for log inspection.", annotations(read_only_hint = true))]
-    async fn list_units(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "List systemd service units available for log inspection.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_units(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(respond(crate::journal::list_units()).await)
     }
 
-    #[tool(description = "Read systemd journal entries, optionally filtered by unit, priority or text.", annotations(read_only_hint = true))]
+    #[tool(
+        description = "Read systemd journal entries, optionally filtered by unit, priority or text.",
+        annotations(read_only_hint = true)
+    )]
     async fn get_journal(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<JournalQueryInput>,
     ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
-        Ok(respond(crate::journal::get_journal(AxumQuery(crate::journal::JournalQuery {
-            unit: input.unit,
-            priority: input.priority,
-            lines: input.lines,
-            q: input.q,
-        })))
+        Ok(respond(crate::journal::get_journal(AxumQuery(
+            crate::journal::JournalQuery {
+                unit: input.unit,
+                priority: input.priority,
+                lines: input.lines,
+                q: input.q,
+            },
+        )))
         .await)
     }
 
     // ----- read: packages --------------------------------------------------
 
-    #[tool(description = "List pending apt package upgrades.", annotations(read_only_hint = true))]
-    async fn list_package_updates(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "List pending apt package upgrades.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_package_updates(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(respond(crate::packages::list_updates()).await)
     }
 
-    #[tool(description = "List installed dpkg packages with optional name filter.", annotations(read_only_hint = true))]
+    #[tool(
+        description = "List installed dpkg packages with optional name filter.",
+        annotations(read_only_hint = true)
+    )]
     async fn list_installed_packages(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<PkgQueryInput>,
     ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
-        Ok(respond(crate::packages::list_installed(AxumQuery(crate::packages::PkgQuery {
-            q: input.q,
-            limit: input.limit,
-        })))
+        Ok(respond(crate::packages::list_installed(AxumQuery(
+            crate::packages::PkgQuery {
+                q: input.q,
+                limit: input.limit,
+            },
+        )))
         .await)
     }
 
     // ----- read: docker ----------------------------------------------------
 
-    #[tool(description = "List all Docker containers.", annotations(read_only_hint = true))]
-    async fn list_containers(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "List all Docker containers.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_containers(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(respond(crate::docker::list_containers()).await)
     }
 
-    #[tool(description = "Inspect a container: image, state, ports, mounts and env.", annotations(read_only_hint = true))]
+    #[tool(
+        description = "Inspect a container: image, state, ports, mounts and env.",
+        annotations(read_only_hint = true)
+    )]
     async fn inspect_container(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -753,7 +976,10 @@ impl CarbonMcp {
         Ok(respond(crate::docker::inspect_container(AxumPath(input.id))).await)
     }
 
-    #[tool(description = "One-shot CPU/memory/network stats for a container.", annotations(read_only_hint = true))]
+    #[tool(
+        description = "One-shot CPU/memory/network stats for a container.",
+        annotations(read_only_hint = true)
+    )]
     async fn container_stats(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -763,7 +989,10 @@ impl CarbonMcp {
         Ok(respond(crate::docker::container_stats(AxumPath(input.id))).await)
     }
 
-    #[tool(description = "Tail a container's stdout/stderr logs.", annotations(read_only_hint = true))]
+    #[tool(
+        description = "Tail a container's stdout/stderr logs.",
+        annotations(read_only_hint = true)
+    )]
     async fn container_logs(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -777,111 +1006,314 @@ impl CarbonMcp {
         .await)
     }
 
-    #[tool(description = "List local Docker images.", annotations(read_only_hint = true))]
-    async fn list_images(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "List local Docker images.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_images(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(respond(crate::docker::list_images()).await)
     }
 
-    #[tool(description = "List Docker volumes.", annotations(read_only_hint = true))]
-    async fn list_volumes(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "List Docker volumes.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_volumes(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(respond(crate::docker::list_volumes()).await)
     }
 
-    #[tool(description = "List Docker networks.", annotations(read_only_hint = true))]
-    async fn list_networks(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "List Docker networks.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_networks(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(respond(crate::docker::list_networks()).await)
     }
 
-    #[tool(description = "List deployed compose stacks and their YAML.", annotations(read_only_hint = true))]
-    async fn list_stacks(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "List deployed compose stacks and their YAML.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_stacks(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(respond(crate::docker::list_stacks()).await)
     }
 
-    #[tool(description = "List the built-in one-click compose templates (id, name, category, yaml).", annotations(read_only_hint = true))]
-    async fn list_stack_templates(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "List the built-in one-click compose templates (id, name, category, yaml).",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_stack_templates(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(respond(crate::docker::list_templates()).await)
     }
 
-    #[tool(description = "List database containers (Postgres, MariaDB, MySQL, Redis, Mongo …) with connection templates.", annotations(read_only_hint = true))]
-    async fn list_databases(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "List database containers (Postgres, MariaDB, MySQL, Redis, Mongo …) with connection templates.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_databases(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(respond(crate::databases::list_databases()).await)
     }
 
+    #[tool(
+        description = "List SQL databases inside a PostgreSQL/MariaDB/MySQL container (runs the container's own CLI).",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_database_names(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<IdInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        guard!(ctx, "read");
+        Ok(respond(crate::databases::list_database_names(AxumPath(input.id))).await)
+    }
+
+    #[tool(
+        description = "Create a SQL database inside a PostgreSQL/MariaDB/MySQL container.",
+        annotations(destructive_hint = true)
+    )]
+    async fn create_database(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<DatabaseNameInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "deploy");
+        approval_gate!(
+            auth,
+            "create_database",
+            &format!("{}:{}", input.id, input.name)
+        );
+        audit(
+            &auth,
+            "create_database",
+            &format!("{} {}", input.id, input.name),
+        );
+        Ok(respond(crate::databases::create_database(
+            AxumPath(input.id),
+            AxumJson(crate::databases::DatabaseNameBody { name: input.name }),
+        ))
+        .await)
+    }
+
+    #[tool(
+        description = "Drop a SQL database inside a PostgreSQL/MariaDB/MySQL container. Reserved system databases are refused.",
+        annotations(destructive_hint = true)
+    )]
+    async fn drop_database(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<DatabaseNameInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "deploy");
+        approval_gate!(
+            auth,
+            "drop_database",
+            &format!("{}:{}", input.id, input.name)
+        );
+        audit(
+            &auth,
+            "drop_database",
+            &format!("{} {}", input.id, input.name),
+        );
+        Ok(respond(crate::databases::drop_database(AxumPath((
+            input.id, input.name,
+        ))))
+        .await)
+    }
+
+    #[tool(
+        description = "Write a stack's .env file (KEY=value lines). Values are write-only and never returned. Injected via --env-file on the next compose up.",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
+    async fn set_stack_env(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<StackEnvInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "deploy");
+        approval_gate!(auth, "set_stack_env", &input.id);
+        audit(&auth, "set_stack_env", &input.id);
+        Ok(respond(crate::docker::set_stack_env(
+            AxumPath(input.id),
+            AxumJson(crate::docker::StackEnvBody { env: input.env }),
+        ))
+        .await)
+    }
+
+    #[tool(
+        description = "Publish a stack container on a public domain via a reverse-proxy site (127.0.0.1:port). TLS is issued afterwards from Sites or via Cloudflare Tunnel.",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
+    async fn publish_stack_site(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<PublishStackInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "deploy");
+        approval_gate!(
+            auth,
+            "publish_stack_site",
+            &format!("{} {}:{}", input.id, input.domain, input.port)
+        );
+        audit(
+            &auth,
+            "publish_stack_site",
+            &format!("{} {}", input.id, input.domain),
+        );
+        Ok(respond(crate::docker::publish_stack_site(
+            AxumPath(input.id),
+            AxumJson(crate::docker::PublishStackBody {
+                domain: input.domain,
+                port: input.port,
+            }),
+        ))
+        .await)
+    }
+
     // ----- read: deploys, cron, backups, tunnels ---------------------------
 
-    #[tool(description = "List git-backed deploy pipelines and their last status.", annotations(read_only_hint = true))]
-    async fn list_deploy_pipelines(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "List git-backed deploy pipelines and their last status.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_deploy_pipelines(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(respond(crate::deploys::list_deploys()).await)
     }
 
-    #[tool(description = "List scheduled cron jobs and their last result.", annotations(read_only_hint = true))]
-    async fn list_cron_jobs(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "List scheduled cron jobs and their last result.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_cron_jobs(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(respond(crate::cron::list_crons()).await)
     }
 
-    #[tool(description = "List host backup archives.", annotations(read_only_hint = true))]
-    async fn list_backups(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "List host backup archives.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_backups(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(respond(crate::backups::list_backups()).await)
     }
 
-    #[tool(description = "Cloudflare Tunnel configuration and health status.", annotations(read_only_hint = true))]
-    async fn tunnel_status(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Cloudflare Tunnel configuration and health status.",
+        annotations(read_only_hint = true)
+    )]
+    async fn tunnel_status(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(respond(crate::tunnel::get_config_status()).await)
     }
 
-    #[tool(description = "List published Cloudflare Tunnel routes.", annotations(read_only_hint = true))]
-    async fn list_tunnel_routes(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "List published Cloudflare Tunnel routes.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_tunnel_routes(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "read");
         Ok(respond(crate::tunnel::list_routes()).await)
     }
 
     // ----- files -----------------------------------------------------------
 
-    #[tool(description = "List a directory's entries.", annotations(read_only_hint = true))]
+    #[tool(
+        description = "List a directory's entries.",
+        annotations(read_only_hint = true)
+    )]
     async fn list_directory(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<PathQueryInput>,
     ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "files");
-        Ok(respond(crate::files::list_files(AxumQuery(crate::files::PathQuery { path: input.path }))).await)
+        Ok(respond(crate::files::list_files(AxumQuery(
+            crate::files::PathQuery { path: input.path },
+        )))
+        .await)
     }
 
-    #[tool(description = "Read a UTF-8 text file (max 2 MiB).", annotations(read_only_hint = true))]
+    #[tool(
+        description = "Read a UTF-8 text file (max 2 MiB).",
+        annotations(read_only_hint = true)
+    )]
     async fn read_file(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<ReadFileInput>,
     ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "files");
-        Ok(respond(crate::files::read_file(AxumQuery(crate::files::PathQuery { path: Some(input.path) }))).await)
+        Ok(respond(crate::files::read_file(AxumQuery(
+            crate::files::PathQuery {
+                path: Some(input.path),
+            },
+        )))
+        .await)
     }
 
-    #[tool(description = "Recursively search for files by name.", annotations(read_only_hint = true))]
+    #[tool(
+        description = "Recursively search for files by name.",
+        annotations(read_only_hint = true)
+    )]
     async fn search_files(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<SearchFilesInput>,
     ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "files");
-        Ok(respond(crate::files::search_files(AxumQuery(crate::files::SearchQuery {
-            path: input.path,
-            q: input.q,
-        })))
+        Ok(respond(crate::files::search_files(AxumQuery(
+            crate::files::SearchQuery {
+                path: input.path,
+                q: input.q,
+            },
+        )))
         .await)
     }
 
-    #[tool(description = "Create or overwrite a file with UTF-8 content (parent directories are created).", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Create or overwrite a file with UTF-8 content (parent directories are created).",
+        annotations(destructive_hint = true)
+    )]
     async fn write_file(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -889,14 +1321,19 @@ impl CarbonMcp {
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "files");
         audit(&auth, "write_file", &input.path);
-        Ok(respond(crate::files::write_file(AxumJson(crate::files::WriteFileBody {
-            path: input.path,
-            content: input.content,
-        })))
+        Ok(respond(crate::files::write_file(AxumJson(
+            crate::files::WriteFileBody {
+                path: input.path,
+                content: input.content,
+            },
+        )))
         .await)
     }
 
-    #[tool(description = "Create a directory and any missing parents.", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Create a directory and any missing parents.",
+        annotations(destructive_hint = true)
+    )]
     async fn make_directory(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -904,25 +1341,42 @@ impl CarbonMcp {
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "files");
         audit(&auth, "make_directory", &input.path);
-        Ok(respond(crate::files::mkdir(AxumJson(crate::files::MkdirBody { path: input.path }))).await)
+        Ok(
+            respond(crate::files::mkdir(AxumJson(crate::files::MkdirBody {
+                path: input.path,
+            })))
+            .await,
+        )
     }
 
-    #[tool(description = "Move or rename a path.", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Move or rename a path.",
+        annotations(destructive_hint = true)
+    )]
     async fn move_path(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<RenameInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "files");
-        audit(&auth, "move_path", &format!("{} -> {}", input.from, input.to));
-        Ok(respond(crate::files::rename_path(AxumJson(crate::files::RenameBody {
-            from: input.from,
-            to: input.to,
-        })))
+        audit(
+            &auth,
+            "move_path",
+            &format!("{} -> {}", input.from, input.to),
+        );
+        Ok(respond(crate::files::rename_path(AxumJson(
+            crate::files::RenameBody {
+                from: input.from,
+                to: input.to,
+            },
+        )))
         .await)
     }
 
-    #[tool(description = "Delete a file or directory (protected system paths are refused).", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Delete a file or directory (protected system paths are refused).",
+        annotations(destructive_hint = true)
+    )]
     async fn delete_path(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -930,42 +1384,63 @@ impl CarbonMcp {
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "files");
         audit(&auth, "delete_path", &input.path);
-        Ok(respond(crate::files::delete_path(AxumQuery(crate::files::PathQuery {
-            path: Some(input.path),
-        })))
+        Ok(respond(crate::files::delete_path(AxumQuery(
+            crate::files::PathQuery {
+                path: Some(input.path),
+            },
+        )))
         .await)
     }
 
-    #[tool(description = "Delete multiple files or directories in one call.", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Delete multiple files or directories in one call.",
+        annotations(destructive_hint = true)
+    )]
     async fn bulk_delete(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<BulkDeleteInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "files");
-        audit(&auth, "bulk_delete", &format!("{} path(s)", input.paths.len()));
-        Ok(respond(crate::files::bulk_delete(AxumJson(crate::files::BulkDeleteBody {
-            paths: input.paths,
-        })))
+        audit(
+            &auth,
+            "bulk_delete",
+            &format!("{} path(s)", input.paths.len()),
+        );
+        Ok(respond(crate::files::bulk_delete(AxumJson(
+            crate::files::BulkDeleteBody { paths: input.paths },
+        )))
         .await)
     }
 
-    #[tool(description = "Change POSIX permissions of a path.", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Change POSIX permissions of a path.",
+        annotations(destructive_hint = true)
+    )]
     async fn chmod_path(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<ChmodInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "files");
-        audit(&auth, "chmod_path", &format!("{} {}", input.mode, input.path));
-        Ok(respond(crate::files::chmod_path(AxumJson(crate::files::ChmodBody {
-            path: input.path,
-            mode: input.mode,
-        })))
+        audit(
+            &auth,
+            "chmod_path",
+            &format!("{} {}", input.mode, input.path),
+        );
+        Ok(respond(crate::files::chmod_path(AxumJson(
+            crate::files::ChmodBody {
+                path: input.path,
+                mode: input.mode,
+            },
+        )))
         .await)
     }
 
-    #[tool(description = "Create a .tar.gz or .zip archive from one or more paths.", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Create a .tar.gz or .zip archive from one or more paths.",
+        annotations(destructive_hint = true)
+    )]
     async fn compress_paths(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -973,14 +1448,19 @@ impl CarbonMcp {
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "files");
         audit(&auth, "compress_paths", &input.output);
-        Ok(respond(crate::files::compress_files(AxumJson(crate::files::CompressBody {
-            paths: input.paths,
-            output: input.output,
-        })))
+        Ok(respond(crate::files::compress_files(AxumJson(
+            crate::files::CompressBody {
+                paths: input.paths,
+                output: input.output,
+            },
+        )))
         .await)
     }
 
-    #[tool(description = "Extract a .tar.gz or .zip archive into a destination directory.", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Extract a .tar.gz or .zip archive into a destination directory.",
+        annotations(destructive_hint = true)
+    )]
     async fn extract_archive(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -988,114 +1468,190 @@ impl CarbonMcp {
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "files");
         audit(&auth, "extract_archive", &input.dest);
-        Ok(respond(crate::files::extract_archive(AxumJson(crate::files::ExtractBody {
-            path: input.path,
-            dest: input.dest,
-        })))
+        Ok(respond(crate::files::extract_archive(AxumJson(
+            crate::files::ExtractBody {
+                path: input.path,
+                dest: input.dest,
+            },
+        )))
         .await)
     }
 
     // ----- deploy ----------------------------------------------------------
 
-    #[tool(description = "Deploy a docker-compose stack from an inline YAML definition.", annotations(destructive_hint = true, open_world_hint = true))]
+    #[tool(
+        description = "Deploy a docker-compose stack from an inline YAML definition.",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
     async fn compose_up(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<ComposeDeployInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
+        approval_gate!(
+            auth,
+            "compose_up",
+            &format!("stack {} yaml_len={}", input.name, input.yaml.len())
+        );
         audit(&auth, "compose_up", &input.name);
-        Ok(respond(crate::docker::compose_deploy(AxumJson(crate::docker::ComposeDeployRequest {
-            name: input.name,
-            yaml: input.yaml,
-        })))
+        Ok(respond(crate::docker::compose_deploy(AxumJson(
+            crate::docker::ComposeDeployRequest {
+                name: input.name,
+                yaml: input.yaml,
+            },
+        )))
         .await)
     }
 
-    #[tool(description = "Pull a Docker image from a registry.", annotations(destructive_hint = true, open_world_hint = true))]
+    #[tool(
+        description = "Pull a Docker image from a registry.",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
     async fn pull_image(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<PullImageInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
+        approval_gate!(auth, "pull_image", &input.image);
         audit(&auth, "pull_image", &input.image);
-        Ok(respond(crate::docker::pull_image(AxumJson(crate::docker::PullImageRequest {
-            image: input.image,
-        })))
+        Ok(respond(crate::docker::pull_image(AxumJson(
+            crate::docker::PullImageRequest { image: input.image },
+        )))
         .await)
     }
 
-    #[tool(description = "Create and start a detached container.", annotations(destructive_hint = true, open_world_hint = true))]
+    #[tool(
+        description = "Create and start a detached container.",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
     async fn create_container(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<ContainerCreateInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
+        approval_gate!(
+            auth,
+            "create_container",
+            &format!("{} {}", input.name, input.image)
+        );
         audit(&auth, "create_container", &input.name);
-        Ok(respond(crate::docker::create_container(AxumJson(crate::docker::CreateContainerRequest {
-            name: input.name,
-            image: input.image,
-            ports: input.ports,
-            env: input.env,
-            volumes: input.volumes,
-            restart: input.restart,
-        })))
+        Ok(respond(crate::docker::create_container(AxumJson(
+            crate::docker::CreateContainerRequest {
+                name: input.name,
+                image: input.image,
+                ports: input.ports,
+                env: input.env,
+                volumes: input.volumes,
+                restart: input.restart,
+            },
+        )))
         .await)
     }
 
-    #[tool(description = "Start, stop, restart or remove a container.", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Start, stop, restart or remove a container.",
+        annotations(destructive_hint = true)
+    )]
     async fn container_action(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<ContainerActionInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
-        audit(&auth, "container_action", &format!("{} {}", input.action, input.id));
-        Ok(respond(crate::docker::container_action(AxumPath((input.id, input.action)))).await)
+        approval_gate!(
+            auth,
+            "container_action",
+            &format!("{} {}", input.id, input.action)
+        );
+        audit(
+            &auth,
+            "container_action",
+            &format!("{} {}", input.action, input.id),
+        );
+        Ok(respond(crate::docker::container_action(AxumPath((
+            input.id,
+            input.action,
+        ))))
+        .await)
     }
 
-    #[tool(description = "Start, stop or restart an allowlisted systemd service.", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Start, stop or restart an allowlisted systemd service.",
+        annotations(destructive_hint = true)
+    )]
     async fn service_action(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<ServiceActionInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
-        audit(&auth, "service_action", &format!("{} {}", input.action, input.name));
-        Ok(respond(crate::services::service_action(AxumPath((input.name, input.action)))).await)
+        audit(
+            &auth,
+            "service_action",
+            &format!("{} {}", input.action, input.name),
+        );
+        Ok(respond(crate::services::service_action(AxumPath((
+            input.name,
+            input.action,
+        ))))
+        .await)
     }
 
-    #[tool(description = "Register a git-backed deploy pipeline.", annotations(destructive_hint = true, open_world_hint = true))]
+    #[tool(
+        description = "Register a git-backed deploy pipeline.",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
     async fn create_deploy_pipeline(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<DeployCreateInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
+        approval_gate!(
+            auth,
+            "create_deploy_pipeline",
+            &format!("{} {}", input.name, input.repo_url)
+        );
         audit(&auth, "create_deploy_pipeline", &input.name);
-        Ok(respond(crate::deploys::create_deploy(AxumJson(crate::deploys::CreateDeployRequest {
-            name: input.name,
-            repo_url: input.repo_url,
-            branch: input.branch,
-            compose_file: input.compose_file,
-        })))
+        Ok(respond(crate::deploys::create_deploy(AxumJson(
+            crate::deploys::CreateDeployRequest {
+                name: input.name,
+                repo_url: input.repo_url,
+                branch: input.branch,
+                compose_file: input.compose_file,
+                target_type: input.target_type,
+                env_vars: input.env_vars,
+                app_port: input.app_port,
+                build_command: input.build_command,
+                domain: input.domain,
+                dockerfile: input.dockerfile,
+            },
+        )))
         .await)
     }
 
-    #[tool(description = "Run a deploy pipeline now (git pull + docker compose up -d --build).", annotations(destructive_hint = true, open_world_hint = true))]
+    #[tool(
+        description = "Run a deploy pipeline now (git pull + docker compose up -d --build).",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
     async fn trigger_deploy(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<IdInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
+        approval_gate!(auth, "trigger_deploy", &input.id);
         audit(&auth, "trigger_deploy", &input.id);
         Ok(respond(crate::deploys::trigger_deploy(AxumPath(input.id))).await)
     }
 
-    #[tool(description = "Delete a deploy pipeline.", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Delete a deploy pipeline.",
+        annotations(destructive_hint = true)
+    )]
     async fn delete_deploy_pipeline(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -1106,7 +1662,10 @@ impl CarbonMcp {
         Ok(respond(crate::deploys::delete_deploy(AxumPath(input.id))).await)
     }
 
-    #[tool(description = "Create a recurring cron job.", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Create a recurring cron job.",
+        annotations(destructive_hint = true)
+    )]
     async fn create_cron_job(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -1114,15 +1673,20 @@ impl CarbonMcp {
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
         audit(&auth, "create_cron_job", &input.name);
-        Ok(respond(crate::cron::create_cron(AxumJson(crate::cron::CreateCronRequest {
-            name: input.name,
-            command: input.command,
-            interval_mins: input.interval_mins,
-        })))
+        Ok(respond(crate::cron::create_cron(AxumJson(
+            crate::cron::CreateCronRequest {
+                name: input.name,
+                command: input.command,
+                interval_mins: input.interval_mins,
+            },
+        )))
         .await)
     }
 
-    #[tool(description = "Run a cron job immediately.", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Run a cron job immediately.",
+        annotations(destructive_hint = true)
+    )]
     async fn run_cron_job(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -1133,7 +1697,10 @@ impl CarbonMcp {
         Ok(respond(crate::cron::run_cron_now(AxumPath(input.id))).await)
     }
 
-    #[tool(description = "Delete a cron job.", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Delete a cron job.",
+        annotations(destructive_hint = true)
+    )]
     async fn delete_cron_job(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -1144,22 +1711,34 @@ impl CarbonMcp {
         Ok(respond(crate::cron::delete_cron(AxumPath(input.id))).await)
     }
 
-    #[tool(description = "Create a host backup archive.", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Create a host backup archive.",
+        annotations(destructive_hint = true)
+    )]
     async fn create_backup(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<BackupCreateInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
-        audit(&auth, "create_backup", input.target.as_deref().unwrap_or("config"));
-        Ok(respond(crate::backups::create_backup(AxumJson(crate::backups::CreateBackupBody {
-            target: input.target,
-            label: input.label,
-        })))
+        audit(
+            &auth,
+            "create_backup",
+            input.target.as_deref().unwrap_or("config"),
+        );
+        Ok(respond(crate::backups::create_backup(AxumJson(
+            crate::backups::CreateBackupBody {
+                target: input.target,
+                label: input.label,
+            },
+        )))
         .await)
     }
 
-    #[tool(description = "Delete a backup archive.", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Delete a backup archive.",
+        annotations(destructive_hint = true)
+    )]
     async fn delete_backup(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -1171,14 +1750,23 @@ impl CarbonMcp {
         Ok(respond(crate::backups::delete_backup(AxumPath(name))).await)
     }
 
-    #[tool(description = "Refresh the apt package index (apt-get update).", annotations(destructive_hint = true, open_world_hint = true))]
-    async fn refresh_package_index(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Refresh the apt package index (apt-get update).",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
+    async fn refresh_package_index(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
         audit(&auth, "refresh_package_index", "");
         Ok(respond(crate::packages::refresh_updates()).await)
     }
 
-    #[tool(description = "Publish a Cloudflare Tunnel route (DNS + ingress) for a local service.", annotations(destructive_hint = true, open_world_hint = true))]
+    #[tool(
+        description = "Publish a Cloudflare Tunnel route (DNS + ingress) for a local service.",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
     async fn publish_tunnel_route(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -1186,16 +1774,21 @@ impl CarbonMcp {
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
         audit(&auth, "publish_tunnel_route", &input.subdomain);
-        Ok(respond(crate::tunnel::publish_route(AxumJson(crate::tunnel::PublishRequest {
-            subdomain: input.subdomain,
-            service: input.service,
-            protect_access: input.protect_access,
-            allow_email: input.allow_email,
-        })))
+        Ok(respond(crate::tunnel::publish_route(AxumJson(
+            crate::tunnel::PublishRequest {
+                subdomain: input.subdomain,
+                service: input.service,
+                protect_access: input.protect_access,
+                allow_email: input.allow_email,
+            },
+        )))
         .await)
     }
 
-    #[tool(description = "Remove a published Cloudflare Tunnel route and its DNS record.", annotations(destructive_hint = true, open_world_hint = true))]
+    #[tool(
+        description = "Remove a published Cloudflare Tunnel route and its DNS record.",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
     async fn delete_tunnel_route(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -1203,31 +1796,46 @@ impl CarbonMcp {
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
         audit(&auth, "delete_tunnel_route", &input.hostname);
-        Ok(respond(crate::tunnel::delete_route(AxumQuery(crate::tunnel::DeleteRouteQuery {
-            hostname: input.hostname,
-        })))
+        Ok(respond(crate::tunnel::delete_route(AxumQuery(
+            crate::tunnel::DeleteRouteQuery {
+                hostname: input.hostname,
+            },
+        )))
         .await)
     }
 
-    #[tool(description = "Remove a docker-compose stack (stops and deletes its containers, network and volumes).", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Remove a docker-compose stack (stops and deletes its containers, network and volumes).",
+        annotations(destructive_hint = true)
+    )]
     async fn delete_stack(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<IdInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
+        approval_gate!(auth, "delete_stack", &input.id);
         audit(&auth, "delete_stack", &input.id);
         Ok(respond(crate::docker::delete_stack(AxumPath(input.id))).await)
     }
 
-    #[tool(description = "Remove all unused Docker images (prune, including dangling).", annotations(destructive_hint = true))]
-    async fn prune_images(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Remove all unused Docker images (prune, including dangling).",
+        annotations(destructive_hint = true)
+    )]
+    async fn prune_images(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
         audit(&auth, "prune_images", "");
         Ok(respond(crate::docker::prune_images()).await)
     }
 
-    #[tool(description = "Force-remove a Docker image by id.", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Force-remove a Docker image by id.",
+        annotations(destructive_hint = true)
+    )]
     async fn delete_image(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -1238,7 +1846,10 @@ impl CarbonMcp {
         Ok(respond(crate::docker::delete_image(AxumPath(input.id))).await)
     }
 
-    #[tool(description = "Remove a Docker volume by name.", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Remove a Docker volume by name.",
+        annotations(destructive_hint = true)
+    )]
     async fn delete_volume(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -1249,7 +1860,10 @@ impl CarbonMcp {
         Ok(respond(crate::docker::delete_volume(AxumPath(input.id))).await)
     }
 
-    #[tool(description = "Remove a Docker network by id.", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Remove a Docker network by id.",
+        annotations(destructive_hint = true)
+    )]
     async fn delete_network(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -1260,7 +1874,10 @@ impl CarbonMcp {
         Ok(respond(crate::docker::delete_network(AxumPath(input.id))).await)
     }
 
-    #[tool(description = "Save the Cloudflare Tunnel account/zone/tunnel credentials.", annotations(destructive_hint = true, open_world_hint = true))]
+    #[tool(
+        description = "Save the Cloudflare Tunnel account/zone/tunnel credentials.",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
     async fn save_tunnel_config(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -1268,31 +1885,43 @@ impl CarbonMcp {
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
         audit(&auth, "save_tunnel_config", &input.zone_name);
-        Ok(respond(crate::tunnel::save_config(AxumJson(crate::tunnel::CloudflareConfig {
-            account_id: input.account_id,
-            zone_id: input.zone_id,
-            zone_name: input.zone_name,
-            tunnel_id: input.tunnel_id,
-            api_token: input.api_token,
-        })))
+        Ok(respond(crate::tunnel::save_config(AxumJson(
+            crate::tunnel::CloudflareConfig {
+                account_id: input.account_id,
+                zone_id: input.zone_id,
+                zone_name: input.zone_name,
+                tunnel_id: input.tunnel_id,
+                api_token: input.api_token,
+            },
+        )))
         .await)
     }
 
-    #[tool(description = "Probe the configured Cloudflare Tunnel: name, status and active connection count.", annotations(read_only_hint = true))]
-    async fn test_tunnel(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
+    #[tool(
+        description = "Probe the configured Cloudflare Tunnel: name, status and active connection count.",
+        annotations(read_only_hint = true)
+    )]
+    async fn test_tunnel(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
         guard!(ctx, "deploy");
         Ok(respond(crate::tunnel::test_connection()).await)
     }
 
     // ----- exec ------------------------------------------------------------
 
-    #[tool(description = "Run a shell command on the managed host. Bounded by a timeout, output cap and a global concurrency limit; the working directory must be an absolute, traversal-free path.", annotations(destructive_hint = true, open_world_hint = true))]
+    #[tool(
+        description = "Run a shell command on the managed host. Bounded by a timeout, output cap and a global concurrency limit; the working directory must be an absolute, traversal-free path.",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
     async fn run_command(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<RunCommandInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "exec");
+        approval_gate!(auth, "run_command", &input.command);
 
         let cwd = input.cwd.unwrap_or_else(|| self.state.workspace.clone());
         let timeout = input.timeout_secs.map(Duration::from_secs);
@@ -1316,11 +1945,7 @@ impl CarbonMcp {
 
         match outcome {
             Ok(outcome) => {
-                audit(
-                    &auth,
-                    "run_command",
-                    &truncate(&input.command, 160),
-                );
+                audit(&auth, "run_command", &truncate(&input.command, 160));
                 let failed = outcome.timed_out || outcome.exit_code != Some(0);
                 let value = serde_json::to_value(&outcome).unwrap_or(serde_json::Value::Null);
                 let mut result = CallToolResult::structured(value);
@@ -1335,32 +1960,48 @@ impl CarbonMcp {
 
     // ----- admin -----------------------------------------------------------
 
-    #[tool(description = "Send a signal to a process (protected system processes are refused).", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Send a signal to a process (protected system processes are refused).",
+        annotations(destructive_hint = true)
+    )]
     async fn signal_process(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<PidSignalInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "admin");
+        approval_gate!(
+            auth,
+            "signal_process",
+            &format!("pid {} sig={:?}", input.pid, input.signal)
+        );
         audit(&auth, "signal_process", &format!("pid {}", input.pid));
         Ok(respond(crate::processes::signal_process(
             AxumPath(input.pid),
-            AxumJson(crate::processes::SignalBody { signal: input.signal }),
+            AxumJson(crate::processes::SignalBody {
+                signal: input.signal,
+            }),
         ))
         .await)
     }
 
-    #[tool(description = "Reboot or power off the host.", annotations(destructive_hint = true))]
+    #[tool(
+        description = "Reboot or power off the host.",
+        annotations(destructive_hint = true)
+    )]
     async fn system_power(
         &self,
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<PowerInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "admin");
+        approval_gate!(auth, "system_power", &input.action);
         audit(&auth, "system_power", &input.action);
-        Ok(respond(crate::packages::system_power(AxumJson(crate::packages::PowerBody {
-            action: input.action,
-        })))
+        Ok(respond(crate::packages::system_power(AxumJson(
+            crate::packages::PowerBody {
+                action: input.action,
+            },
+        )))
         .await)
     }
 }
@@ -1464,7 +2105,9 @@ impl CarbonMcp {
         &self,
         Parameters(args): Parameters<DiagnoseHostArgs>,
     ) -> Vec<PromptMessage> {
-        let target = args.target.unwrap_or_else(|| "the host overall".to_string());
+        let target = args
+            .target
+            .unwrap_or_else(|| "the host overall".to_string());
         let symptom = args
             .symptom
             .unwrap_or_else(|| "no specific symptom was provided".to_string());
@@ -1535,13 +2178,11 @@ fn resource_catalog() -> Vec<Resource> {
 
 /// RFC 6570 templates for parameterised resources.
 fn resource_templates() -> Vec<ResourceTemplate> {
-    vec![
-        ResourceTemplate::new(TEMPLATE_JOURNAL, "Systemd journal")
-            .with_description(
-                "Journal entries for a systemd unit, e.g. carbon://journal/docker (last 200 lines).",
-            )
-            .with_mime_type("application/json"),
-    ]
+    vec![ResourceTemplate::new(TEMPLATE_JOURNAL, "Systemd journal")
+        .with_description(
+            "Journal entries for a systemd unit, e.g. carbon://journal/docker (last 200 lines).",
+        )
+        .with_mime_type("application/json")]
 }
 
 /// Await a domain handler and return its JSON body (used by MCP resources).
@@ -1555,8 +2196,9 @@ where
     let bytes = to_bytes(response.into_body(), 24 * 1024 * 1024)
         .await
         .map_err(|e| format!("failed to read handler response: {e}"))?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes)
-        .unwrap_or_else(|_| serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned()));
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned())
+    });
     if status.is_success() {
         Ok(value)
     } else {
@@ -1594,7 +2236,10 @@ impl ServerHandler for CarbonMcp {
                 .enable_resources()
                 .build(),
         )
-        .with_server_info(Implementation::new("carbon-panel", env!("CARGO_PKG_VERSION")))
+        .with_server_info(Implementation::new(
+            "carbon-panel",
+            env!("CARGO_PKG_VERSION"),
+        ))
         .with_instructions(SERVER_INSTRUCTIONS.to_string())
     }
 
