@@ -3,7 +3,7 @@ import { Lock, Shield, ShieldAlert, ShieldCheck, Trash2, Unlock } from 'lucide-r
 import { api, fmtTime } from '../lib/api';
 import { Badge, Button, PageHeader, Panel } from '../components/UI';
 
-type SecTab = 'audit' | 'waf' | 'fail2ban' | 'tamper' | 'ssh';
+type SecTab = 'audit' | 'waf' | 'fail2ban' | 'tamper' | 'ssh' | 'vpn';
 
 export function SecurityPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => void }) {
   const [tab, setTab] = useState<SecTab>('audit');
@@ -15,6 +15,7 @@ export function SecurityPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
   const [watches, setWatches] = useState<any[]>([]);
   const [watchPath, setWatchPath] = useState('');
   const [ssh, setSsh] = useState<any>(null);
+  const [vpn, setVpn] = useState<any>(null);
   const [sshForm, setSshForm] = useState({ password_auth: true, permit_root_login: 'prohibit-password', port: 22, max_auth_tries: 4 });
 
   const loadAudit = () => api('/api/security/audit').then(setAudit).catch(() => {});
@@ -25,6 +26,7 @@ export function SecurityPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
   const loadF2b = () => api('/api/security/fail2ban').then(setF2b).catch(() => {});
   const loadTamper = () => api('/api/security/tamper').then((d: any) => setWatches(d.watches || [])).catch(() => {});
   const loadSsh = () => api('/api/security/ssh').then(setSsh).catch(() => {});
+  const loadVpn = () => api('/api/vpn/status').then(setVpn).catch(() => {});
 
   useEffect(() => { loadAudit(); }, []);
 
@@ -35,6 +37,7 @@ export function SecurityPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
     if (t === 'fail2ban') loadF2b();
     if (t === 'tamper') loadTamper();
     if (t === 'ssh') loadSsh();
+    if (t === 'vpn') loadVpn();
   };
 
   return (
@@ -51,6 +54,7 @@ export function SecurityPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
           ['fail2ban', 'Fail2ban & Auto-Bans'],
           ['tamper', 'Tamper Protection'],
           ['ssh', 'SSH Hardening'],
+          ['vpn', 'Private VPN'],
         ] as [SecTab, string][]).map(([id, label]) => (
           <button
             key={id}
@@ -72,7 +76,26 @@ export function SecurityPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
                   <div className="text-[12px] text-[#666]">{f.detail}</div>
                   <div className="text-[11.5px] text-[#8f8f8f]">{f.remediation}</div>
                 </div>
-                <Badge tone={f.severity === 'ok' ? 'ok' : f.severity === 'high' ? 'err' : 'warn'}>{f.severity}</Badge>
+                <div className="flex shrink-0 items-center gap-2">
+                  {f.fixable && f.severity !== 'ok' && (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      onClick={async () => {
+                        try {
+                          const r = await api<any>(`/api/security/audit/fix/${encodeURIComponent(f.id)}`, { method: 'POST' });
+                          toast(r?.message || 'Fixed');
+                          loadAudit();
+                        } catch (e: any) {
+                          toast(e.message, 'err');
+                        }
+                      }}
+                    >
+                      Fix
+                    </Button>
+                  )}
+                  <Badge tone={f.severity === 'ok' ? 'ok' : f.severity === 'high' ? 'err' : 'warn'}>{f.severity}</Badge>
+                </div>
               </div>
             ))}
           </div>
@@ -150,7 +173,7 @@ export function SecurityPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
       {tab === 'tamper' && (
         <Panel title="File Integrity & Tamper Protection" subtitle="SHA-256 baseline hashing with optional Linux chattr +i immutable lock.">
           <div className="mb-3 flex gap-2">
-            <input value={watchPath} onChange={(e) => setWatchPath(e.target.value)} placeholder="/home/arduino/sites/mysite" className="w-72 rounded-[6px] border border-[#ebebeb] px-2.5 py-1.5 font-mono text-[12.5px]" />
+            <input value={watchPath} onChange={(e) => setWatchPath(e.target.value)} placeholder="/var/www/mysite" className="w-72 rounded-[6px] border border-[#ebebeb] px-2.5 py-1.5 font-mono text-[12.5px]" />
             <Button size="sm" variant="primary" onClick={async () => {
               try { await api('/api/security/tamper', { method: 'POST', body: { path: watchPath.trim() } as any }); toast('Watch added'); setWatchPath(''); loadTamper(); } catch (e: any) { toast(e.message, 'err'); }
             }}>Add Watch</Button>
@@ -190,6 +213,85 @@ export function SecurityPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
             }}>Validate (sshd -t) & Apply</Button>
           </div>
         </Panel>
+      )}
+
+      {tab === 'vpn' && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <Panel
+            title="Tailscale Mesh VPN"
+            actions={
+              <div className="flex items-center gap-2">
+                <Button size="sm" onClick={loadVpn}>Refresh</Button>
+                {vpn?.tailscale?.installed && (
+                  vpn.tailscale.connected ? (
+                    <Button size="sm" variant="danger" onClick={async () => {
+                      try { await api('/api/vpn/tailscale/down', { method: 'POST' }); toast('Tailscale disconnected'); loadVpn(); } catch (e: any) { toast(e.message, 'err'); }
+                    }}>Disconnect</Button>
+                  ) : (
+                    <Button size="sm" variant="primary" onClick={async () => {
+                      try { const r: any = await api('/api/vpn/tailscale/up', { method: 'POST' }); toast(r.output || 'Tailscale connect requested'); loadVpn(); } catch (e: any) { toast(e.message, 'err'); }
+                    }}>Connect</Button>
+                  )
+                )}
+              </div>
+            }
+          >
+            {!vpn?.tailscale?.installed ? (
+              <div className="space-y-2 text-[12.5px] text-[#666]">
+                <p>Tailscale is not installed on this host. Install it to lock Carbon off the public internet in under a minute:</p>
+                <pre className="overflow-x-auto rounded-[6px] border border-[#ebebeb] bg-[#fafafa] p-2.5 font-mono text-[11.5px]">curl -fsSL https://tailscale.com/install.sh | sh</pre>
+              </div>
+            ) : (
+              <div className="space-y-3 text-[12.5px]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone={vpn.tailscale.connected ? 'ok' : 'warn'}>{vpn.tailscale.backend_state || 'Unknown'}</Badge>
+                  {vpn.tailscale.ip && <span className="font-mono text-[#171717]">{vpn.tailscale.ip}</span>}
+                  {vpn.tailscale.dns_name && <span className="font-mono text-[#8f8f8f]">{vpn.tailscale.dns_name}</span>}
+                </div>
+                {vpn.tailscale.auth_url && (
+                  <a href={vpn.tailscale.auth_url} target="_blank" rel="noreferrer" className="inline-block font-medium text-[#0070f3] underline">
+                    Authenticate this node in Tailscale
+                  </a>
+                )}
+                {(vpn.tailscale.peers || []).length > 0 && (
+                  <div className="divide-y divide-[#ebebeb] rounded-[6px] border border-[#ebebeb]">
+                    {vpn.tailscale.peers.map((p: any, i: number) => (
+                      <div key={i} className="flex items-center justify-between px-3 py-1.5">
+                        <span className="font-medium">{p.name}</span>
+                        <span className="flex items-center gap-2 font-mono text-[11.5px] text-[#666]">
+                          {p.ip}
+                          <Badge tone={p.online ? 'ok' : 'neutral'}>{p.online ? 'online' : 'offline'}</Badge>
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </Panel>
+
+          <Panel title="WireGuard" actions={<Button size="sm" onClick={loadVpn}>Refresh</Button>}>
+            {!vpn?.wireguard?.installed ? (
+              <div className="space-y-2 text-[12.5px] text-[#666]">
+                <p>WireGuard CLI (<code className="font-mono">wg</code>) is not installed on this host.</p>
+                <pre className="overflow-x-auto rounded-[6px] border border-[#ebebeb] bg-[#fafafa] p-2.5 font-mono text-[11.5px]">sudo apt install -y wireguard</pre>
+              </div>
+            ) : (vpn.wireguard.interfaces || []).length === 0 ? (
+              <p className="text-[12.5px] text-[#666]">WireGuard is installed, with no active interfaces yet.</p>
+            ) : (
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {vpn.wireguard.interfaces.map((iface: string) => (
+                    <Badge key={iface} tone="ok">{iface}</Badge>
+                  ))}
+                </div>
+                {vpn.wireguard.raw_summary && (
+                  <pre className="max-h-56 overflow-auto rounded-[6px] border border-[#ebebeb] bg-[#fafafa] p-2.5 font-mono text-[11px]">{vpn.wireguard.raw_summary}</pre>
+                )}
+              </div>
+            )}
+          </Panel>
+        </div>
       )}
     </div>
   );

@@ -421,12 +421,16 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
         subtitle={activeClient.where}
         className="mt-4"
         actions={
-          <div className="flex flex-wrap gap-1">
-            {snippets.map((s) => (
-              <Button key={s.id} size="sm" variant={s.id === client ? 'primary' : 'secondary'} onClick={() => setClient(s.id)}>
-                {s.label}
-              </Button>
-            ))}
+          <div className="flex flex-wrap gap-1.5">
+            {snippets.map((s) => {
+              const icon = s.id === 'claude' ? '/logos/claude.svg' : s.id === 'cursor' || s.id === 'other' ? '/logos/cursor.svg' : s.id === 'antigravity' ? '/logos/mcp.svg' : null;
+              return (
+                <Button key={s.id} size="sm" variant={s.id === client ? 'primary' : 'secondary'} onClick={() => setClient(s.id)}>
+                  {icon && <img src={icon} alt="" className={`h-3.5 w-3.5 object-contain ${s.id === client ? 'brightness-0 invert' : 'dark:invert'}`} />}
+                  {s.label}
+                </Button>
+              );
+            })}
           </div>
         }
       >

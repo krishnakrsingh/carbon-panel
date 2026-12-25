@@ -34,6 +34,8 @@ pub struct Monitor {
     pub checks_total: u64,
     #[serde(default)]
     pub checks_up: u64,
+    #[serde(default)]
+    pub recent_ok: Vec<bool>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -241,15 +243,88 @@ pub async fn list_monitors() -> impl IntoResponse {
                 "last_code": m.last_code,
                 "uptime_pct": up_pct,
                 "checks_total": m.checks_total,
+                "recent_ok": m.recent_ok,
             })
         })
         .collect();
     Json(serde_json::json!({ "monitors": items }))
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub struct StatusPageConfig {
+    #[serde(default = "default_status_title")]
+    pub title: String,
+    #[serde(default = "default_status_accent")]
+    pub accent_color: String,
+    #[serde(default)]
+    pub banner: String,
+}
+
+fn default_status_title() -> String {
+    "Service Status".to_string()
+}
+
+fn default_status_accent() -> String {
+    "#171717".to_string()
+}
+
+impl Default for StatusPageConfig {
+    fn default() -> Self {
+        Self {
+            title: default_status_title(),
+            accent_color: default_status_accent(),
+            banner: String::new(),
+        }
+    }
+}
+
+fn status_config_path() -> PathBuf {
+    crate::paths::config_file("status_page.json")
+}
+
+pub fn load_status_config() -> StatusPageConfig {
+    fs::read_to_string(status_config_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub async fn get_status_config() -> impl IntoResponse {
+    Json(load_status_config())
+}
+
+pub async fn update_status_config(Json(cfg): Json<StatusPageConfig>) -> impl IntoResponse {
+    let clean = StatusPageConfig {
+        title: if cfg.title.trim().is_empty() {
+            default_status_title()
+        } else {
+            cfg.title.trim().chars().take(80).collect()
+        },
+        accent_color: if cfg.accent_color.starts_with('#') && cfg.accent_color.len() <= 7 {
+            cfg.accent_color
+        } else {
+            default_status_accent()
+        },
+        banner: cfg.banner.trim().chars().take(280).collect(),
+    };
+    let path = status_config_path();
+    match crate::paths::atomic_write(
+        &path,
+        serde_json::to_string_pretty(&clean).unwrap_or_default(),
+    ) {
+        Ok(_) => (StatusCode::OK, Json(serde_json::json!(clean))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 /// Public read-only status endpoint (exposes ONLY monitors marked `public: true`,
 /// never URLs, IPs, or host metadata).
 pub async fn public_status() -> impl IntoResponse {
+    let cfg = load_status_config();
     let items: Vec<serde_json::Value> = load_monitors()
         .into_iter()
         .filter(|m| m.public && m.enabled)
@@ -260,10 +335,56 @@ pub async fn public_status() -> impl IntoResponse {
                 "uptime_pct": uptime_pct(m.checks_up, m.checks_total),
                 "latency_ms": m.last_latency_ms,
                 "last_checked_epoch": m.last_checked_epoch,
+                "recent_ok": m.recent_ok,
             })
         })
         .collect();
-    Json(serde_json::json!({ "services": items }))
+    Json(serde_json::json!({
+        "title": cfg.title,
+        "accent_color": cfg.accent_color,
+        "banner": cfg.banner,
+        "updated_epoch": now_secs(),
+        "services": items,
+    }))
+}
+
+/// Public RSS feed for monitors marked `public: true` (`MON-05`).
+pub async fn public_status_rss() -> impl IntoResponse {
+    let cfg = load_status_config();
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let items: String = load_monitors()
+        .into_iter()
+        .filter(|m| m.public && m.enabled)
+        .map(|m| {
+            format!(
+                "<item><title>{} — {}</title><description>Uptime {}%, latency {}ms</description><guid isPermaLink=\"false\">{}-{}</guid></item>",
+                esc(&m.name),
+                esc(&m.last_status),
+                uptime_pct(m.checks_up, m.checks_total),
+                m.last_latency_ms,
+                esc(&m.id),
+                m.last_checked_epoch
+            )
+        })
+        .collect();
+    let xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><rss version=\"2.0\"><channel><title>{}</title><description>{}</description>{}</channel></rss>",
+        esc(&cfg.title),
+        esc(&cfg.banner),
+        items
+    );
+    (
+        StatusCode::OK,
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/rss+xml; charset=utf-8",
+        )],
+        xml,
+    )
 }
 
 #[derive(Deserialize)]
@@ -314,6 +435,7 @@ pub async fn create_monitor(Json(body): Json<CreateMonitorBody>) -> impl IntoRes
         last_code: 0,
         checks_total: 0,
         checks_up: 0,
+        recent_ok: Vec::new(),
     };
     let mut list = load_monitors();
     list.push(m.clone());
@@ -325,6 +447,68 @@ pub async fn create_monitor(Json(body): Json<CreateMonitorBody>) -> impl IntoRes
             .into_response();
     }
     Json(serde_json::json!({ "status": "created", "monitor": m })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct UpdateMonitorBody {
+    pub name: Option<String>,
+    pub target: Option<String>,
+    pub kind: Option<String>,
+    pub interval_secs: Option<u64>,
+    pub public: Option<bool>,
+    pub enabled: Option<bool>,
+}
+
+pub async fn update_monitor(
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<UpdateMonitorBody>,
+) -> impl IntoResponse {
+    let mut list = load_monitors();
+    let Some(pos) = list.iter().position(|m| m.id == id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "monitor not found" })),
+        )
+            .into_response();
+    };
+    let next_kind = body
+        .kind
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| list[pos].kind.clone());
+    let next_target = body
+        .target
+        .as_deref()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| list[pos].target.clone());
+    if !valid_monitor_target(&next_kind, &next_target) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "valid http(s):// URL or host:port required" })),
+        )
+            .into_response();
+    }
+    if let Some(n) = body
+        .name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        list[pos].name = n;
+    }
+    list[pos].kind = next_kind;
+    list[pos].target = next_target;
+    if let Some(iv) = body.interval_secs {
+        list[pos].interval_secs = iv.clamp(30, 3600);
+    }
+    if let Some(p) = body.public {
+        list[pos].public = p;
+    }
+    if let Some(e) = body.enabled {
+        list[pos].enabled = e;
+    }
+    let updated = list[pos].clone();
+    let _ = save_monitors(&list);
+    (StatusCode::OK, Json(serde_json::json!(updated))).into_response()
 }
 
 pub async fn delete_monitor(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
@@ -359,6 +543,11 @@ pub async fn check_monitor_now(AxumPath(id): AxumPath<String>) -> impl IntoRespo
     list[pos].checks_total += 1;
     if up {
         list[pos].checks_up += 1;
+    }
+    list[pos].recent_ok.push(up);
+    if list[pos].recent_ok.len() > 24 {
+        let extra = list[pos].recent_ok.len() - 24;
+        list[pos].recent_ok.drain(0..extra);
     }
     let _ = save_monitors(&list);
     Json(serde_json::json!({

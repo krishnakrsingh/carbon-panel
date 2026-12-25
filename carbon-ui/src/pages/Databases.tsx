@@ -14,7 +14,8 @@ import {
   Users,
 } from 'lucide-react';
 import { api, fmtBytes, type PageId } from '../lib/api';
-import { Badge, Button, PageHeader, Panel } from '../components/UI';
+import { Badge, Button, ConfirmDialog, Modal, PageHeader, Panel } from '../components/UI';
+import { AppLogo } from '../components/AppLogo';
 
 const DB_GROUPS = [
   {
@@ -50,7 +51,7 @@ const DB_GROUPS = [
   },
 ];
 
-type DbTab = 'dbs' | 'users' | 'stats' | 'processes' | 'query' | 'tuning';
+type DbTab = 'dbs' | 'users' | 'stats' | 'processes' | 'slow' | 'query' | 'tuning';
 
 export function DatabasesPage({
   toast,
@@ -66,6 +67,10 @@ export function DatabasesPage({
   const [users, setUsers] = useState<any[]>([]);
   const [stats, setStats] = useState<any>(null);
   const [procs, setProcs] = useState<any[]>([]);
+  const [slowLog, setSlowLog] = useState<string[]>([]);
+  const [adminRec, setAdminRec] = useState<any>(null);
+  const [connDb, setConnDb] = useState<any>(null);
+  const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => Promise<void> } | null>(null);
   const [tuning, setTuning] = useState<any[]>([]);
   const [newName, setNewName] = useState('');
   const [newUser, setNewUser] = useState({ username: '', database: '', privilege: 'readwrite', host: '%' });
@@ -122,12 +127,28 @@ export function DatabasesPage({
     } catch (e: any) { toast(e.message, 'err'); }
   };
 
+  const loadSlowLog = async (id: string) => {
+    try {
+      const r: any = await api(`/api/databases/${id}/slow-log`);
+      const lines = Array.isArray(r?.lines) ? r.lines : (r?.log ? String(r.log).split('\n') : []);
+      setSlowLog(lines);
+    } catch (e: any) { toast(e.message, 'err'); }
+  };
+
+  const openAdminUi = async (id: string) => {
+    try {
+      const r: any = await api(`/api/databases/${id}/admin-ui`);
+      setAdminRec(r);
+    } catch (e: any) { toast(e.message, 'err'); }
+  };
+
   const switchTab = (next: DbTab) => {
     setTab(next);
     if (!selected) return;
     if (next === 'users') loadUsers(selected);
     if (next === 'stats') loadStats(selected);
     if (next === 'processes') loadProcs(selected);
+    if (next === 'slow') loadSlowLog(selected);
     if (next === 'tuning') loadTuning(selected);
   };
 
@@ -142,14 +163,20 @@ export function DatabasesPage({
     } catch (e: any) { toast(e.message, 'err'); } finally { setBusy(false); }
   };
 
-  const dropDb = async (name: string) => {
-    if (!selected || !confirm(`Drop database "${name}" permanently?`)) return;
-    setBusy(true);
-    try {
-      await api(`/api/databases/${selected}/databases/${encodeURIComponent(name)}`, { method: 'DELETE' });
-      toast(`Dropped ${name}`);
-      loadNames(selected);
-    } catch (e: any) { toast(e.message, 'err'); } finally { setBusy(false); }
+  const dropDb = (name: string) => {
+    if (!selected) return;
+    setConfirmState({
+      title: 'Drop database',
+      message: `Drop database "${name}" permanently? This cannot be undone.`,
+      onConfirm: async () => {
+        setBusy(true);
+        try {
+          await api(`/api/databases/${selected}/databases/${encodeURIComponent(name)}`, { method: 'DELETE' });
+          toast(`Dropped ${name}`);
+          loadNames(selected);
+        } catch (e: any) { toast(e.message, 'err'); } finally { setBusy(false); }
+      },
+    });
   };
 
   const dumpDb = async (name: string, gz: boolean) => {
@@ -218,14 +245,24 @@ export function DatabasesPage({
     } catch (e: any) { toast(e.message, 'err'); } finally { setBusy(false); }
   };
 
-  const dropUser = async (username: string, host?: string) => {
-    if (!selected || !confirm(`Drop DB user "${username}"?`)) return;
-    try {
-      await api(`/api/databases/${selected}/users/${encodeURIComponent(username)}?host=${encodeURIComponent(host || '%')}`, { method: 'DELETE' });
-      toast(`Dropped user ${username}`);
-      loadUsers(selected);
-    } catch (e: any) { toast(e.message, 'err'); }
+  const dropUser = (username: string, host?: string) => {
+    if (!selected) return;
+    setConfirmState({
+      title: 'Drop database user',
+      message: `Drop DB user "${username}" permanently?`,
+      onConfirm: async () => {
+        try {
+          await api(`/api/databases/${selected}/users/${encodeURIComponent(username)}?host=${encodeURIComponent(host || '%')}`, { method: 'DELETE' });
+          toast(`Dropped user ${username}`);
+          loadUsers(selected);
+        } catch (e: any) { toast(e.message, 'err'); }
+      },
+    });
   };
+
+  const [sqlHistory, setSqlHistory] = useState<string[]>(() => {
+    try { return JSON.parse(localStorage.getItem('carbon-sql-history') || '[]'); } catch { return []; }
+  });
 
   const runQuery = async () => {
     if (!selected || !sql.trim()) return;
@@ -236,6 +273,11 @@ export function DatabasesPage({
         body: { sql, allow_write: allowWrite } as any,
       });
       setQueryOut(r.output || '(no output)');
+      setSqlHistory((prev) => {
+        const next = [sql.trim(), ...prev.filter((q) => q !== sql.trim())].slice(0, 20);
+        try { localStorage.setItem('carbon-sql-history', JSON.stringify(next)); } catch {}
+        return next;
+      });
     } catch (e: any) { setQueryOut(`ERROR: ${e.message}`); } finally { setBusy(false); }
   };
 
@@ -271,13 +313,27 @@ export function DatabasesPage({
                   <td className="px-4 py-2.5 font-mono text-[12px] text-[#666]">{db.conn_template}</td>
                   <td className="px-4 py-2.5">
                     <div className="flex items-center justify-end gap-1.5">
+                      {db.state === 'running' && (
+                        <Button size="sm" onClick={() => openAdminUi(db.id)}>Admin UI</Button>
+                      )}
                       {db.state === 'running' && (db.supports_sql || db.supports_users || db.supports_stats) && (
                         <Button size="sm" onClick={() => (selected === db.id ? setSelected(null) : loadNames(db.id))}>
                           {selected === db.id ? 'Close' : 'Manage'}
                         </Button>
                       )}
-                      <Button size="sm" onClick={() => { navigator.clipboard.writeText(db.conn_template); toast('Copied URI'); }}>
+                      <Button size="sm" onClick={() => setConnDb(db)} title="Connection strings">
                         <Copy className="h-3 w-3" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        title="Remote access safety"
+                        onClick={() => setConfirmState({
+                          title: 'Remote database access warning',
+                          message: `${db.name} binds to 127.0.0.1 by default for security. Exposing it directly to the public internet risks brute-force attacks. Use SSH tunneling, Tailscale/WireGuard, or restrict access via Firewall CIDR rules instead.`,
+                          onConfirm: async () => { toast('Kept loopback-only (recommended)'); },
+                        })}
+                      >
+                        <ShieldAlert className="h-3 w-3" />
                       </Button>
                     </div>
                   </td>
@@ -296,6 +352,7 @@ export function DatabasesPage({
               ['users', 'Users & Grants', Users],
               ['stats', 'Stats & Tables', Activity],
               ['processes', 'Active Queries', ShieldAlert],
+              ['slow', 'Slow Log', Activity],
               ['query', 'SQL Console', Play],
               ['tuning', 'RAM Tuning', Sliders],
             ] as [DbTab, string, any][]).map(([id, label, Icon]) => (
@@ -338,7 +395,17 @@ export function DatabasesPage({
                   </div>
                 ))}
               </div>
-              <input ref={restoreRef} type="file" accept=".sql,.gz" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) restoreFile(f); e.target.value = ''; }} />
+              <input ref={restoreRef} type="file" accept=".sql,.sql.gz,.gz" className="hidden" onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f && restoreTarget) {
+                  setConfirmState({
+                    title: `Restore into "${restoreTarget}"`,
+                    message: `Upload "${f.name}" (${fmtBytes(f.size)}) and execute it against "${restoreTarget}"? Existing tables/rows may be overwritten.`,
+                    onConfirm: async () => { await restoreFile(f); },
+                  });
+                }
+                e.target.value = '';
+              }} />
             </div>
           )}
 
@@ -392,10 +459,13 @@ export function DatabasesPage({
                   {procs.map((p: any, i: number) => (
                     <div key={i} className="flex items-start gap-2 py-2 text-[12px]">
                       <div className="flex-1 font-mono"><strong>#{p.pid}</strong> {p.user} · {p.state}<div className="mt-0.5 text-[#666]">{p.query}</div></div>
-                      <Button size="sm" variant="danger" onClick={async () => {
-                        if (!confirm(`Kill query/connection #${p.pid}?`)) return;
-                        try { await api(`/api/databases/${selected}/processes/${p.pid}/kill`, { method: 'POST' }); toast(`Killed #${p.pid}`); loadProcs(selected); } catch (e: any) { toast(e.message, 'err'); }
-                      }}>Kill</Button>
+                      <Button size="sm" variant="danger" onClick={() => setConfirmState({
+                        title: 'Kill active query',
+                        message: `Kill query/connection #${p.pid}?`,
+                        onConfirm: async () => {
+                          try { await api(`/api/databases/${selected}/processes/${p.pid}/kill`, { method: 'POST' }); toast(`Killed #${p.pid}`); loadProcs(selected); } catch (e: any) { toast(e.message, 'err'); }
+                        },
+                      })}>Kill</Button>
                     </div>
                   ))}
                 </div>
@@ -404,17 +474,74 @@ export function DatabasesPage({
           )}
 
           {tab === 'query' && (
-            <div className="space-y-2">
+            <div className="space-y-2.5">
+              {stats.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-[#8f8f8f]">Tables:</span>
+                  {stats.slice(0, 12).map((t: any, i: number) => {
+                    const name = t.table || t.name || '';
+                    if (!name) return null;
+                    return (
+                      <button
+                        key={i}
+                        type="button"
+                        onClick={() => setSql(`SELECT * FROM ${name} LIMIT 50;`)}
+                        className="rounded border border-[#ebebeb] bg-[#fafafa] px-2 py-0.5 font-mono text-[11px] text-[#4d4d4d] hover:border-[#171717] hover:text-[#171717]"
+                      >
+                        {name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               <textarea value={sql} onChange={(e) => setSql(e.target.value)} rows={4} className="w-full rounded-[6px] border border-[#ebebeb] bg-[#fafafa] p-2.5 font-mono text-[12.5px]" />
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="flex items-center gap-2 text-[12px] text-[#555]">
                   <input type="checkbox" checked={allowWrite} onChange={(e) => setAllowWrite(e.target.checked)} />
                   Allow write statements (mutating SQL)
                 </label>
-                <Button size="sm" variant="primary" disabled={busy} onClick={runQuery}><Play className="h-3 w-3" /> Run Query</Button>
+                <div className="flex items-center gap-1.5">
+                  {queryOut && (
+                    <>
+                      <Button size="sm" onClick={() => { navigator.clipboard.writeText(queryOut); toast('Query output copied'); }}>Copy</Button>
+                      <Button size="sm" onClick={() => {
+                        const blob = new Blob([queryOut], { type: 'text/plain' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `query-result-${Date.now()}.txt`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      }}>Export</Button>
+                    </>
+                  )}
+                  <Button size="sm" variant="primary" disabled={busy} onClick={runQuery}><Play className="h-3 w-3" /> Run Query</Button>
+                </div>
               </div>
+              {sqlHistory.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-[#8f8f8f]">History:</span>
+                  {sqlHistory.slice(0, 6).map((q, i) => (
+                    <button
+                      key={i}
+                      type="button"
+                      title={q}
+                      onClick={() => setSql(q)}
+                      className="max-w-[180px] truncate rounded border border-[#ebebeb] bg-white px-2 py-0.5 font-mono text-[10.5px] text-[#666] hover:border-[#171717] hover:text-[#171717]"
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              )}
               {queryOut && <pre className="max-h-72 overflow-auto rounded-[6px] border border-[#ebebeb] bg-[#fafafa] p-3 font-mono text-[11.5px]">{queryOut}</pre>}
             </div>
+          )}
+
+          {tab === 'slow' && (
+            <pre className="max-h-72 overflow-auto rounded-[6px] border border-[#ebebeb] bg-[#fafafa] p-3 font-mono text-[11.5px] leading-relaxed">
+              {slowLog.length > 0 ? slowLog.join('\n') : 'No slow queries logged yet.'}
+            </pre>
           )}
 
           {tab === 'tuning' && (
@@ -435,10 +562,8 @@ export function DatabasesPage({
           <Panel key={g.title} title={g.title} subtitle="All engines deploy isolated and bound to 127.0.0.1 by default.">
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
               {g.items.map((p) => (
-                <button key={p.id} onClick={() => onJump('apps')} className="flex items-center gap-2.5 rounded-[9px] border border-[#ebebeb] bg-[#fafafa] p-3 text-left transition-colors hover:border-[#171717]">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[7px] text-white" style={{ backgroundColor: p.color }}>
-                    <Database className="h-4 w-4" />
-                  </div>
+                <button key={p.id} onClick={() => onJump('apps')} className="flex items-center gap-2.5 rounded-[9px] border border-[#ebebeb] bg-white p-3 text-left transition-colors hover:border-[#171717]">
+                  <AppLogo id={p.id} name={p.name} color={p.color} size="sm" />
                   <div className="min-w-0">
                     <div className="truncate text-[12.5px] font-semibold text-[#171717]">{p.name}</div>
                     <div className="font-mono text-[10.5px] text-[#8f8f8f]">:{p.port}</div>
@@ -449,6 +574,82 @@ export function DatabasesPage({
           </Panel>
         ))}
       </div>
+
+      <Modal
+        open={!!adminRec}
+        title={adminRec ? `Recommended Admin UI for ${adminRec.engine}` : 'Admin UI'}
+        onClose={() => setAdminRec(null)}
+        footer={
+          <>
+            <Button onClick={() => setAdminRec(null)}>Close</Button>
+            <Button variant="primary" onClick={() => { setAdminRec(null); onJump('apps'); }}>
+              Open App Store
+            </Button>
+          </>
+        }
+      >
+        {adminRec && (
+          <div className="flex items-start gap-3">
+            <AppLogo id={adminRec.recommended_template_id} name={adminRec.template?.name || adminRec.recommended_template_id} />
+            <div>
+              <div className="text-[14px] font-semibold text-[#171717]">{adminRec.template?.name || adminRec.recommended_template_id}</div>
+              <p className="mt-1 text-[12.5px] text-[#666]">{adminRec.template?.description || 'Deploy this lightweight web Admin UI from the App Store to browse and manage your database.'}</p>
+              {adminRec.template?.port && (
+                <div className="mt-2 font-mono text-[11.5px] text-[#8f8f8f]">Default port: :{adminRec.template.port} (loopback-bound)</div>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={!!connDb}
+        title={connDb ? `Connect to ${connDb.name} (${connDb.engine})` : 'Connection Strings'}
+        onClose={() => setConnDb(null)}
+        footer={<Button onClick={() => setConnDb(null)}>Close</Button>}
+      >
+        {connDb && (() => {
+          const uri = String(connDb.conn_template || '');
+          const dockerUri = uri.replace('127.0.0.1', connDb.name).replace('localhost', connDb.name);
+          const envLine = `DATABASE_URL="${uri}"`;
+          const eng = String(connDb.engine || '').toLowerCase();
+          const cli = eng.includes('postgres') ? `psql "${uri}"` : eng.includes('redis') || eng.includes('valkey') ? `redis-cli -u "${uri}"` : eng.includes('mongo') ? `mongosh "${uri}"` : `mysql -h 127.0.0.1 -P ${connDb.port || 3306} -u root -p`;
+          const items = [
+            ['Loopback URI', uri],
+            ['Docker Network URI', dockerUri],
+            ['.env Entry', envLine],
+            ['CLI Command', cli],
+          ];
+          return (
+            <div className="space-y-3">
+              {items.map(([label, val]) => (
+                <div key={label}>
+                  <div className="mb-1 flex items-center justify-between text-[12px] font-medium text-[#4d4d4d]">
+                    <span>{label}</span>
+                    <button
+                      type="button"
+                      onClick={() => { navigator.clipboard?.writeText(val); toast(`Copied ${label}`); }}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0070f3] hover:underline"
+                    >
+                      <Copy className="h-3 w-3" /> Copy
+                    </button>
+                  </div>
+                  <pre className="overflow-x-auto rounded-[6px] border border-[#ebebeb] bg-[#fafafa] px-3 py-2 font-mono text-[11.5px] text-[#171717]">{val}</pre>
+                </div>
+              ))}
+            </div>
+          );
+        })()}
+      </Modal>
+
+      <ConfirmDialog
+        open={!!confirmState}
+        title={confirmState?.title || ''}
+        message={confirmState?.message || ''}
+        confirmLabel="Confirm"
+        onConfirm={async () => { if (confirmState) await confirmState.onConfirm(); }}
+        onClose={() => setConfirmState(null)}
+      />
     </div>
   );
 }

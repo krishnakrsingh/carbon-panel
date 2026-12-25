@@ -9,7 +9,7 @@ export function HardwarePage() {
 
   return (
     <div>
-      <PageHeader title="Hardware & Wi-Fi" subtitle="Network interfaces, wireless signal scan, USB devices, and Arduino tooling." />
+      <PageHeader title="Hardware & Wi-Fi" subtitle="Network interfaces, wireless signal scan, and connected USB devices." />
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <Panel title="Network Interfaces" bodyClass="p-0">
           <table className="w-full text-left text-[12.5px]">
@@ -41,12 +41,14 @@ export function HardwarePage() {
           )}
         </Panel>
 
-        <Panel title="Arduino Tooling">
-          <div className="flex items-center gap-2 font-mono text-[12.5px]">
-            <HardDrive className="h-4 w-4 text-[#0070f3]" />
-            <span>{info?.arduino_cli || 'arduino-cli not detected'}</span>
-          </div>
-        </Panel>
+        {info?.arduino_cli && (
+          <Panel title="Edge / Board Tooling">
+            <div className="flex items-center gap-2 font-mono text-[12.5px]">
+              <HardDrive className="h-4 w-4 text-[#0070f3]" />
+              <span>{info.arduino_cli}</span>
+            </div>
+          </Panel>
+        )}
 
         <Panel title="USB Devices">
           <pre className="max-h-48 overflow-auto font-mono text-[11.5px] leading-relaxed text-[#4d4d4d]">

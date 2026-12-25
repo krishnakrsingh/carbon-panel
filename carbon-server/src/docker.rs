@@ -7,7 +7,7 @@ use axum::{
     response::IntoResponse,
     Json,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
 pub struct LogsQuery {
@@ -686,6 +686,506 @@ pub async fn delete_image(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     }
 }
 
+#[derive(Deserialize)]
+pub struct UpdateResourcesRequest {
+    pub cpus: Option<f64>,
+    pub memory_mb: Option<u64>,
+    pub restart: Option<String>,
+}
+
+/// Pure validator for restart policies (`DKR-06`).
+pub fn valid_restart_policy(policy: &str) -> bool {
+    matches!(
+        policy.trim(),
+        "no" | "always" | "unless-stopped" | "on-failure"
+    )
+}
+
+/// Live-updates CPU cap, memory limit, and restart policy without recreating (`DKR-06`).
+pub async fn update_container_resources(
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpdateResourcesRequest>,
+) -> impl IntoResponse {
+    if !valid_id(&id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid container id" })),
+        )
+            .into_response();
+    }
+    let mut args = vec!["update".to_string()];
+    if let Some(cpus) = req.cpus {
+        if cpus <= 0.0 || cpus > 256.0 {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "cpus must be between 0.01 and 256" })),
+            )
+                .into_response();
+        }
+        args.push("--cpus".to_string());
+        args.push(format!("{cpus:.2}"));
+    }
+    if let Some(mem_mb) = req.memory_mb {
+        if mem_mb < 16 {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "memory_mb must be at least 16 MB" })),
+            )
+                .into_response();
+        }
+        args.push("--memory".to_string());
+        args.push(format!("{mem_mb}m"));
+        args.push("--memory-swap".to_string());
+        args.push(format!("{}m", mem_mb * 2));
+    }
+    if let Some(ref restart) = req.restart {
+        let r = restart.trim();
+        if !r.is_empty() {
+            if !valid_restart_policy(r) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": "invalid restart policy" })),
+                )
+                    .into_response();
+            }
+            args.push("--restart".to_string());
+            args.push(r.to_string());
+        }
+    }
+    if args.len() == 1 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "provide at least one of cpus, memory_mb, or restart" })),
+        )
+            .into_response();
+    }
+    args.push(id.clone());
+    match run_bounded("docker", &args, 30).await {
+        Ok((true, _, _)) => {
+            crate::activity::record("container", &format!("updated limits on {id}"), "ok");
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "id": id })),
+            )
+                .into_response()
+        }
+        Ok((false, _, stderr)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": stderr.trim().to_string() })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+/// Checks each container's image against the remote registry digest (`DKR-03`).
+pub async fn check_container_updates() -> impl IntoResponse {
+    let raw = match docker_http("GET", "/containers/json?all=1").await {
+        Ok((200, body)) => body,
+        Ok((_, body)) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "error": body })),
+            )
+                .into_response()
+        }
+        Err(e) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({ "error": e, "updates": [] })),
+            )
+                .into_response()
+        }
+    };
+    let containers: Vec<serde_json::Value> = serde_json::from_str(&raw).unwrap_or_default();
+    let mut updates = Vec::new();
+    for ct in containers {
+        let id = ct
+            .get("Id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .chars()
+            .take(12)
+            .collect::<String>();
+        let name = ct
+            .get("Names")
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first())
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim_start_matches('/')
+            .to_string();
+        let image = ct
+            .get("Image")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if id.is_empty() || image.is_empty() || image.starts_with("sha256:") {
+            continue;
+        }
+        let local_digest = run_bounded(
+            "docker",
+            &[
+                "image".to_string(),
+                "inspect".to_string(),
+                image.clone(),
+                "--format".to_string(),
+                "{{range .RepoDigests}}{{.}}\n{{end}}".to_string(),
+            ],
+            15,
+        )
+        .await
+        .ok()
+        .filter(|(ok, _, _)| *ok)
+        .and_then(|(_, out, _)| {
+            out.lines()
+                .find_map(|l| l.split_once('@').map(|(_, d)| d.trim().to_string()))
+        });
+
+        let remote_digest = run_bounded(
+            "docker",
+            &[
+                "manifest".to_string(),
+                "inspect".to_string(),
+                "-v".to_string(),
+                image.clone(),
+            ],
+            20,
+        )
+        .await
+        .ok()
+        .filter(|(ok, _, _)| *ok)
+        .and_then(|(_, out, _)| {
+            out.lines()
+                .find_map(|l| l.split("\"digest\":").nth(1))
+                .and_then(|rest| {
+                    rest.trim()
+                        .trim_matches(|c| c == '"' || c == ',')
+                        .split('"')
+                        .next()
+                        .map(|s| s.to_string())
+                })
+        });
+
+        let update_available = match (&local_digest, &remote_digest) {
+            (Some(l), Some(r)) => !l.is_empty() && !r.is_empty() && l != r,
+            _ => false,
+        };
+        updates.push(serde_json::json!({
+            "id": id,
+            "name": name,
+            "image": image,
+            "local_digest": local_digest,
+            "remote_digest": remote_digest,
+            "update_available": update_available,
+        }));
+    }
+    Json(serde_json::json!({ "updates": updates })).into_response()
+}
+
+/// Pulls the latest image and recreates a Compose-managed container (`DKR-03`).
+pub async fn upgrade_container_image(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+    if !valid_id(&id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid container id" })),
+        )
+            .into_response();
+    }
+    let inspect_raw = match docker_http("GET", &format!("/containers/{id}/json")).await {
+        Ok((200, body)) => body,
+        Ok((code, body)) => {
+            return (
+                StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY),
+                Json(serde_json::json!({ "error": body })),
+            )
+                .into_response()
+        }
+        Err(e) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({ "error": e })),
+            )
+                .into_response()
+        }
+    };
+    let info: serde_json::Value = serde_json::from_str(&inspect_raw).unwrap_or_default();
+    let image = info
+        .pointer("/Config/Image")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let compose_file = info
+        .pointer("/Config/Labels/com.docker.compose.project.config_files")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if image.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "container has no image name" })),
+        )
+            .into_response();
+    }
+    let pull = run_bounded("docker", &["pull".to_string(), image.clone()], 300).await;
+    match pull {
+        Ok((true, _, _)) => {}
+        Ok((false, _, stderr)) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(serde_json::json!({ "error": stderr.trim().to_string() })),
+            )
+                .into_response()
+        }
+        Err(e) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({ "error": e })),
+            )
+                .into_response()
+        }
+    }
+    if !compose_file.is_empty() && std::path::Path::new(&compose_file).exists() {
+        let up = run_bounded(
+            "docker",
+            &[
+                "compose".to_string(),
+                "-f".to_string(),
+                compose_file.clone(),
+                "up".to_string(),
+                "-d".to_string(),
+                "--pull".to_string(),
+                "always".to_string(),
+            ],
+            300,
+        )
+        .await;
+        match up {
+            Ok((true, _, _)) => {
+                crate::activity::record(
+                    "container",
+                    &format!("upgraded & recreated {id} ({image})"),
+                    "ok",
+                );
+                return (
+                    StatusCode::OK,
+                    Json(serde_json::json!({ "ok": true, "recreated": true, "image": image })),
+                )
+                    .into_response();
+            }
+            Ok((false, _, stderr)) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": stderr.trim().to_string() })),
+                )
+                    .into_response()
+            }
+            Err(e) => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(serde_json::json!({ "error": e })),
+                )
+                    .into_response()
+            }
+        }
+    }
+    crate::activity::record(
+        "container",
+        &format!("pulled latest {image} for {id}"),
+        "ok",
+    );
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "ok": true,
+            "recreated": false,
+            "image": image,
+            "note": "Image pulled. Recreate standalone container to switch to the new image."
+        })),
+    )
+        .into_response()
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RegistryEntry {
+    pub id: String,
+    pub name: String,
+    pub server: String,
+    pub username: String,
+}
+
+#[derive(Deserialize)]
+pub struct AddRegistryRequest {
+    pub name: String,
+    pub server: String,
+    pub username: String,
+    pub password: String,
+}
+
+fn registries_path() -> std::path::PathBuf {
+    crate::paths::config_file("registries.json")
+}
+
+fn load_registries() -> Vec<RegistryEntry> {
+    std::fs::read_to_string(registries_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_registries(list: &[RegistryEntry]) -> Result<(), String> {
+    let p = registries_path();
+    crate::paths::atomic_write(
+        &p,
+        serde_json::to_string_pretty(list).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+pub fn valid_registry_server(s: &str) -> bool {
+    let t = s.trim();
+    !t.is_empty()
+        && !t.starts_with('-')
+        && !t.contains("://")
+        && !t.chars().any(char::is_whitespace)
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '-' | '_'))
+}
+
+pub async fn list_registries() -> Json<Vec<RegistryEntry>> {
+    Json(load_registries())
+}
+
+/// Logs into a private container registry using `--password-stdin` (zero secrets
+/// on argv) and persists metadata in `0600` `registries.json` (`DKR-08`).
+pub async fn add_registry(Json(req): Json<AddRegistryRequest>) -> impl IntoResponse {
+    let server = req.server.trim().to_string();
+    let username = req.username.trim().to_string();
+    let name = req.name.trim().to_string();
+    if name.is_empty()
+        || !valid_registry_server(&server)
+        || username.is_empty()
+        || req.password.is_empty()
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "name, valid registry host (no scheme), username, and password are required" })),
+        )
+            .into_response();
+    }
+    let srv_clone = server.clone();
+    let usr_clone = username.clone();
+    let pw = req.password;
+    let login_res = tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let mut child = std::process::Command::new("docker")
+            .args([
+                "login",
+                "--username",
+                &usr_clone,
+                "--password-stdin",
+                &srv_clone,
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(pw.as_bytes());
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    if let Err(e) = login_res {
+        return (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "error": format!("docker login failed: {e}") })),
+        )
+            .into_response();
+    }
+    let mut list = load_registries();
+    let id = format!(
+        "reg-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+    );
+    let entry = RegistryEntry {
+        id,
+        name,
+        server: server.clone(),
+        username,
+    };
+    list.retain(|r| r.server != server);
+    list.push(entry.clone());
+    if let Err(e) = save_registries(&list) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response();
+    }
+    crate::activity::record("docker.registry", &format!("logged into {server}"), "ok");
+    (StatusCode::CREATED, Json(serde_json::json!(entry))).into_response()
+}
+
+pub async fn delete_registry(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+    let mut list = load_registries();
+    let Some(pos) = list.iter().position(|r| r.id == id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "registry not found" })),
+        )
+            .into_response();
+    };
+    let removed = list.remove(pos);
+    let _ = run_bounded(
+        "docker",
+        &["logout".to_string(), removed.server.clone()],
+        15,
+    )
+    .await;
+    let _ = save_registries(&list);
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+}
+
+pub async fn system_df() -> impl IntoResponse {
+    match docker_http("GET", "/system/df").await {
+        Ok((code, body)) => {
+            let parsed: serde_json::Value =
+                serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({ "raw": body }));
+            (
+                StatusCode::from_u16(code).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                Json(parsed),
+            )
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn prune_images() -> impl IntoResponse {
     match docker_http(
         "POST",
@@ -1148,6 +1648,182 @@ pub async fn publish_stack_site(
             .into_response()
     } else {
         (status, Json(value)).into_response()
+    }
+}
+
+#[derive(Deserialize)]
+pub struct StackYamlBody {
+    pub yaml: String,
+    #[serde(default = "default_true")]
+    pub redeploy: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn stack_yaml_file(name: &str) -> Option<std::path::PathBuf> {
+    let dir = crate::paths::compose_dir().join(name);
+    let a = dir.join("compose.yml");
+    if a.exists() {
+        return Some(a);
+    }
+    let b = dir.join("docker-compose.yml");
+    if b.exists() {
+        return Some(b);
+    }
+    None
+}
+
+/// `PUT /api/docker/stacks/{name}/yaml` — update an existing Compose stack's
+/// YAML and optionally run `docker compose up -d`.
+pub async fn update_stack_yaml(
+    AxumPath(name): AxumPath<String>,
+    Json(body): Json<StackYamlBody>,
+) -> impl IntoResponse {
+    if !valid_stack_name(&name) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid stack name" })),
+        )
+            .into_response();
+    }
+    let Some(file) = stack_yaml_file(&name) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "stack not found" })),
+        )
+            .into_response();
+    };
+    if body.yaml.trim().is_empty() || body.yaml.len() > 256 * 1024 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "yaml must be non-empty and <= 256 KiB" })),
+        )
+            .into_response();
+    }
+    if let Err(e) = crate::paths::atomic_write(&file, &body.yaml) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    let mut output = String::new();
+    if body.redeploy {
+        let mut args = vec![
+            "compose".to_string(),
+            "-f".to_string(),
+            file.to_string_lossy().to_string(),
+        ];
+        let env_p = stack_env_path(&name);
+        if env_p.exists() {
+            args.push("--env-file".to_string());
+            args.push(env_p.to_string_lossy().to_string());
+        }
+        args.push("up".to_string());
+        args.push("-d".to_string());
+        match run_bounded("docker", &args, 300).await {
+            Ok((ok, stdout, stderr)) => {
+                output = if stderr.is_empty() {
+                    stdout
+                } else {
+                    format!("{stdout}\n{stderr}")
+                };
+                if !ok {
+                    return (
+                        StatusCode::BAD_GATEWAY,
+                        Json(serde_json::json!({ "error": "compose up failed", "output": output })),
+                    )
+                        .into_response();
+                }
+            }
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": e })),
+                )
+                    .into_response();
+            }
+        }
+    }
+    crate::activity::record("compose", &format!("updated yaml for stack {name}"), "ok");
+    Json(serde_json::json!({ "status": "ok", "name": name, "output": output })).into_response()
+}
+
+/// `POST /api/docker/stacks/{name}/{action}` — lifecycle actions for Compose
+/// stacks: `start`, `stop`, `restart`, `update` (pull + up -d).
+pub async fn stack_action(
+    AxumPath((name, action)): AxumPath<(String, String)>,
+) -> impl IntoResponse {
+    if !valid_stack_name(&name) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid stack name" })),
+        )
+            .into_response();
+    }
+    let Some(file) = stack_yaml_file(&name) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "stack not found" })),
+        )
+            .into_response();
+    };
+    let mut base = vec![
+        "compose".to_string(),
+        "-f".to_string(),
+        file.to_string_lossy().to_string(),
+    ];
+    let env_p = stack_env_path(&name);
+    if env_p.exists() {
+        base.push("--env-file".to_string());
+        base.push(env_p.to_string_lossy().to_string());
+    }
+    let run_result = match action.as_str() {
+        "start" | "stop" | "restart" => {
+            base.push(action.clone());
+            run_bounded("docker", &base, 180).await
+        }
+        "update" => {
+            let mut pull_args = base.clone();
+            pull_args.push("pull".to_string());
+            let _ = run_bounded("docker", &pull_args, 600).await;
+            base.push("up".to_string());
+            base.push("-d".to_string());
+            run_bounded("docker", &base, 300).await
+        }
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "unsupported stack action" })),
+            )
+                .into_response();
+        }
+    };
+    match run_result {
+        Ok((ok, stdout, stderr)) => {
+            let output = if stderr.is_empty() {
+                stdout
+            } else {
+                format!("{stdout}\n{stderr}")
+            };
+            if !ok {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(serde_json::json!({ "error": format!("stack {action} failed"), "output": output })),
+                )
+                    .into_response();
+            }
+            crate::activity::record("compose", &format!("{action} stack {name}"), "ok");
+            Json(serde_json::json!({ "status": "ok", "name": name, "action": action, "output": output }))
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
     }
 }
 

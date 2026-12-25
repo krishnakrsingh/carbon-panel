@@ -909,6 +909,8 @@ impl CarbonMcp {
                 port: input.port,
                 source: input.source,
                 direction: input.direction,
+                target: None,
+                allow_lockout: false,
                 dry_run: input.dry_run.unwrap_or(false),
             },
         )))
@@ -1759,6 +1761,8 @@ impl CarbonMcp {
                 name: input.name,
                 command: input.command,
                 interval_mins: input.interval_mins,
+                kind: None,
+                schedule_label: None,
             },
         )))
         .await)

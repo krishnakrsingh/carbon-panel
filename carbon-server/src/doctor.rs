@@ -480,9 +480,114 @@ pub async fn get_doctor(State(auth): State<crate::auth::AuthState>) -> Json<Doct
     })
 }
 
+pub fn redact_line(line: &str) -> String {
+    let lower = line.to_ascii_lowercase();
+    let sensitive = [
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "api_key",
+        "apikey",
+        "authorization",
+        "bearer ",
+        "private key",
+        "cookie",
+    ];
+    if sensitive.iter().any(|k| lower.contains(k)) {
+        "[redacted]".to_string()
+    } else {
+        line.to_string()
+    }
+}
+
+pub async fn get_diagnostics(
+    State(auth): State<crate::auth::AuthState>,
+) -> impl axum::response::IntoResponse {
+    let bind = auth
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .bind
+        .clone();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+
+    let bundle = tokio::task::spawn_blocking(move || {
+        let checks = collect_checks(bind);
+        let summary = summarise(&checks);
+        let snap = crate::telemetry::collect_snapshot((0, 0)).0;
+        let failed_units = run_capture("systemctl", &["--failed", "--no-legend", "--plain"]);
+        let uname = run_capture("uname", &["-a"]);
+        let docker_ver = run_capture("docker", &["--version"]);
+        let nginx_ver = run_capture("nginx", &["-v"]);
+
+        let recent_activity: Vec<String> = crate::activity::recent(50)
+            .into_iter()
+            .map(|e| {
+                redact_line(&format!(
+                    "{} [{}] {} {}",
+                    e.ts, e.status, e.action, e.detail
+                ))
+            })
+            .collect();
+
+        serde_json::json!({
+            "generated_at": now,
+            "panel_version": env!("CARGO_PKG_VERSION"),
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "doctor": { "checks": checks, "summary": summary },
+            "telemetry": {
+                "hostname": snap.hostname,
+                "os": snap.os_name,
+                "arch": snap.arch,
+                "cpu_cores": snap.cpu_cores,
+                "memory_used_kb": snap.memory.used_kb,
+                "memory_total_kb": snap.memory.total_kb,
+                "load": snap.load,
+                "uptime_secs": snap.uptime_secs,
+                "reboot_required": snap.reboot_required,
+                "disks": snap.disks,
+            },
+            "system": {
+                "uname": uname,
+                "docker_version": docker_ver,
+                "nginx_version": nginx_ver,
+                "failed_units": failed_units,
+            },
+            "recent_activity": recent_activity,
+        })
+    })
+    .await
+    .unwrap_or_else(|_| serde_json::json!({ "error": "diagnostics task failed" }));
+
+    let body = serde_json::to_string_pretty(&bundle).unwrap_or_else(|_| "{}".to_string());
+    let filename = format!("attachment; filename=\"carbon-diagnostics-{now}.json\"");
+    (
+        [
+            (
+                axum::http::header::CONTENT_TYPE,
+                "application/json; charset=utf-8".to_string(),
+            ),
+            (axum::http::header::CONTENT_DISPOSITION, filename),
+        ],
+        body,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redact_line_masks_secrets() {
+        assert_eq!(redact_line("API_KEY=abc123"), "[redacted]");
+        assert_eq!(redact_line("Authorization: Bearer xyz"), "[redacted]");
+        assert_eq!(redact_line("GET /api/healthz ok"), "GET /api/healthz ok");
+    }
 
     #[test]
     fn memory_thresholds() {

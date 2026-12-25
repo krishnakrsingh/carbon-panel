@@ -104,6 +104,20 @@ pub struct PanelConfig {
     /// Whether the operator has finished or dismissed the onboarding checklist.
     #[serde(default)]
     pub onboarding_done: bool,
+    /// Optional custom panel entrance prefix (`SEC-U05`, e.g. `/admin-secret`).
+    #[serde(default)]
+    pub secret_path: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct ActiveSession {
+    pub id: String,
+    pub username: String,
+    pub ip: String,
+    pub user_agent: String,
+    pub created_epoch: u64,
+    pub last_seen_epoch: u64,
+    pub exp: u64,
 }
 
 #[derive(Clone)]
@@ -115,6 +129,8 @@ pub struct AuthState {
     setup_token: Arc<Mutex<Option<String>>>,
     /// Server-side revoked individual session token digests (`sha256 -> exp`).
     revoked_sessions: Arc<Mutex<HashMap<String, u64>>>,
+    /// Active tracked browser sessions (`sha256(token) -> metadata`).
+    active_sessions: Arc<Mutex<HashMap<String, ActiveSession>>>,
 }
 
 impl AuthState {
@@ -161,6 +177,7 @@ impl AuthState {
             attempts: Arc::new(Mutex::new(HashMap::new())),
             setup_token: Arc::new(Mutex::new(generated_setup_token)),
             revoked_sessions: Arc::new(Mutex::new(HashMap::new())),
+            active_sessions: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -190,7 +207,30 @@ impl AuthState {
             attempts: Arc::new(Mutex::new(HashMap::new())),
             setup_token: Arc::new(Mutex::new(None)),
             revoked_sessions: Arc::new(Mutex::new(HashMap::new())),
+            active_sessions: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    fn record_session(&self, token: &str, username: &str, ip: &str, user_agent: &str, exp: u64) {
+        let key = crate::totp::hash_recovery(token);
+        let now = now_secs();
+        let mut map = self
+            .active_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.retain(|_, v| v.exp >= now);
+        map.insert(
+            key.clone(),
+            ActiveSession {
+                id: key[..16.min(key.len())].to_string(),
+                username: username.to_string(),
+                ip: ip.to_string(),
+                user_agent: user_agent.chars().take(180).collect(),
+                created_epoch: now,
+                last_seen_epoch: now,
+                exp,
+            },
+        );
     }
 
     fn revoke_single_token(&self, token: &str) {
@@ -206,7 +246,11 @@ impl AuthState {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         map.retain(|_, v| *v >= now);
-        map.insert(key, exp);
+        map.insert(key.clone(), exp);
+        self.active_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
     }
 
     fn is_token_revoked(&self, token: &str) -> bool {
@@ -327,6 +371,7 @@ pub fn default_config(user: &str, password: &str) -> PanelConfig {
         cloudflare_enabled: false,
         public_url: None,
         onboarding_done: false,
+        secret_path: None,
     }
 }
 
@@ -705,6 +750,11 @@ pub async fn setup(
     *auth.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
     let exp = now_secs() + SESSION_TTL_SECS;
     let token = auth.sign_token(&user, exp);
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("unknown");
+    auth.record_session(&token, &user, &addr.ip().to_string(), ua, exp);
     let cookie = build_cookie(
         &token,
         SESSION_TTL_SECS,
@@ -812,6 +862,11 @@ pub async fn login(
     crate::activity::record("auth.login", &user, "ok");
     let exp = now_secs() + SESSION_TTL_SECS;
     let token = auth.sign_token(&user, exp);
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("unknown");
+    auth.record_session(&token, &user, &addr.ip().to_string(), ua, exp);
     let cookie = build_cookie(
         &token,
         SESSION_TTL_SECS,
@@ -1054,6 +1109,7 @@ pub async fn get_access(State(auth): State<AuthState>, req: Request<Body>) -> im
         "bind": cfg.bind,
         "ip_allowlist": cfg.ip_allowlist,
         "peer_ip": peer_ip,
+        "secret_path": cfg.secret_path,
     }))
 }
 
@@ -1062,6 +1118,8 @@ pub struct AccessBody {
     pub ip_allowlist: Vec<String>,
     #[serde(default)]
     pub bind: Option<String>,
+    #[serde(default)]
+    pub secret_path: Option<String>,
 }
 
 pub async fn save_access(
@@ -1103,6 +1161,23 @@ pub async fn save_access(
         if bind != cfg.bind {
             cfg.bind = bind.to_string();
             restart_required = true;
+        }
+    }
+    if let Some(sp) = body.secret_path {
+        let trimmed = sp.trim().trim_matches('/');
+        if trimmed.is_empty() {
+            cfg.secret_path = None;
+        } else if trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        {
+            cfg.secret_path = Some(format!("/{trimmed}"));
+        } else {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "secret_path may only contain letters, digits, - and _" })),
+            )
+                .into_response();
         }
     }
     cfg.ip_allowlist = entries;
@@ -1168,6 +1243,45 @@ fn session_cookie(auth: &AuthState, username: &str, secure: bool) -> String {
     let exp = now_secs() + SESSION_TTL_SECS;
     let token = auth.sign_token(username, exp);
     build_cookie(&token, SESSION_TTL_SECS, secure)
+}
+
+pub async fn list_sessions(State(auth): State<AuthState>) -> impl IntoResponse {
+    let now = now_secs();
+    let mut map = auth
+        .active_sessions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.retain(|_, v| v.exp >= now);
+    let mut list: Vec<ActiveSession> = map.values().cloned().collect();
+    list.sort_by_key(|a| std::cmp::Reverse(a.last_seen_epoch));
+    Json(serde_json::json!({ "sessions": list }))
+}
+
+pub async fn revoke_session_by_id(
+    State(auth): State<AuthState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    let removed = {
+        let mut map = auth
+            .active_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let key = map.iter().find(|(_, v)| v.id == id).map(|(k, _)| k.clone());
+        key.and_then(|k| map.remove(&k).map(|v| (k, v.exp)))
+    };
+    let Some((full_key, exp)) = removed else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "session not found" })),
+        )
+            .into_response();
+    };
+    auth.revoked_sessions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(full_key, exp);
+    crate::activity::record("auth.session", &format!("revoked session {id}"), "ok");
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
 
 pub async fn totp_status(State(auth): State<AuthState>) -> impl IntoResponse {
@@ -1411,6 +1525,7 @@ mod tests {
             attempts: Arc::new(Mutex::new(HashMap::new())),
             setup_token: Arc::new(Mutex::new(None)),
             revoked_sessions: Arc::new(Mutex::new(HashMap::new())),
+            active_sessions: Arc::new(Mutex::new(HashMap::new())),
         };
         let tok = state.sign_token("tester", now_secs() + 60);
         assert!(state.verify_token(&tok).is_some());
@@ -1432,6 +1547,7 @@ mod tests {
             attempts: Arc::new(Mutex::new(HashMap::new())),
             setup_token: Arc::new(Mutex::new(None)),
             revoked_sessions: Arc::new(Mutex::new(HashMap::new())),
+            active_sessions: Arc::new(Mutex::new(HashMap::new())),
         };
         let tok1 = state.sign_token("tester", now_secs() + 60);
         let tok2 = state.sign_token("tester", now_secs() + 120);
@@ -1447,6 +1563,7 @@ mod tests {
             attempts: Arc::new(Mutex::new(HashMap::new())),
             setup_token: Arc::new(Mutex::new(Some("secret-setup-token".into()))),
             revoked_sessions: Arc::new(Mutex::new(HashMap::new())),
+            active_sessions: Arc::new(Mutex::new(HashMap::new())),
         };
         assert!(state.has_setup_token());
         assert!(!state.verify_setup_token("wrong"));
@@ -1528,6 +1645,7 @@ mod tests {
             attempts: Arc::new(Mutex::new(HashMap::new())),
             setup_token: Arc::new(Mutex::new(None)),
             revoked_sessions: Arc::new(Mutex::new(HashMap::new())),
+            active_sessions: Arc::new(Mutex::new(HashMap::new())),
         };
         let tok = state.sign_token("tester", now_secs() + 60);
         assert_eq!(state.verify_token(&tok).as_deref(), Some("tester"));

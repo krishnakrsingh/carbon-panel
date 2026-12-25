@@ -2,7 +2,7 @@
 //! exports Carbon configuration files (sites, deploys, crons, backup policies,
 //! WAF, monitors, tamper watches) into a checksummed tar.gz archive.
 
-use axum::{http::StatusCode, response::IntoResponse, Json};
+use axum::{body::Bytes, http::StatusCode, response::IntoResponse, Json};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -113,5 +113,146 @@ pub async fn export_migration_bundle() -> impl IntoResponse {
             Json(serde_json::json!({ "error": "failed to build migration archive" })),
         )
             .into_response(),
+    }
+}
+
+/// Pure validator for migration archive member names (`BKP-04`): allows only
+/// exact basenames from `MIGRATION_FILES` (plus optional manifest).
+pub fn is_allowed_migration_member(name: &str) -> bool {
+    let trimmed = name.trim().trim_start_matches("./");
+    if trimmed.is_empty()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+    {
+        return false;
+    }
+    trimmed == "migration-manifest.json" || MIGRATION_FILES.contains(&trimmed)
+}
+
+/// Import a whole-host migration bundle (`POST /api/backups/migration/import`).
+/// Validates every archive entry against `MIGRATION_FILES` before extracting.
+pub async fn import_migration_bundle(body: Bytes) -> impl IntoResponse {
+    if body.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "empty migration bundle" })),
+        )
+            .into_response();
+    }
+    if body.len() > 32 * 1024 * 1024 {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(serde_json::json!({ "error": "migration bundle exceeds 32 MB limit" })),
+        )
+            .into_response();
+    }
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let cfg_dir = crate::paths::config_dir();
+    let backup_dir = crate::paths::backup_dir();
+    let _ = fs::create_dir_all(&backup_dir);
+    let _ = fs::create_dir_all(cfg_dir);
+    let tmp_path = backup_dir.join(format!(".import-migration-{ts}.tar.gz"));
+    if let Err(e) = fs::write(&tmp_path, &body) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    let tmp_str = tmp_path.to_string_lossy().to_string();
+    let list_out =
+        tokio::task::spawn_blocking(move || Command::new("tar").args(["-tzf", &tmp_str]).output())
+            .await;
+    let members: Vec<String> = match list_out {
+        Ok(Ok(o)) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .map(|l| l.trim().trim_start_matches("./").to_string())
+            .filter(|l| !l.is_empty())
+            .collect(),
+        _ => {
+            let _ = fs::remove_file(&tmp_path);
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "invalid tar.gz archive" })),
+            )
+                .into_response();
+        }
+    };
+    if members.is_empty() {
+        let _ = fs::remove_file(&tmp_path);
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "archive is empty" })),
+        )
+            .into_response();
+    }
+    for m in &members {
+        if !is_allowed_migration_member(m) {
+            let _ = fs::remove_file(&tmp_path);
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("disallowed entry in migration bundle: {m}") })),
+            )
+                .into_response();
+        }
+    }
+    let tmp_str = tmp_path.to_string_lossy().to_string();
+    let dir_str = cfg_dir.to_string_lossy().to_string();
+    let extract_out = tokio::task::spawn_blocking(move || {
+        Command::new("tar")
+            .args(["-xzf", &tmp_str, "-C", &dir_str])
+            .output()
+    })
+    .await;
+    let _ = fs::remove_file(&tmp_path);
+    match extract_out {
+        Ok(Ok(o)) if o.status.success() => {
+            let imported: Vec<String> = members
+                .into_iter()
+                .filter(|m| m != "migration-manifest.json")
+                .collect();
+            crate::activity::record(
+                "backup.migration",
+                &format!(
+                    "imported {} config file(s) from migration bundle",
+                    imported.len()
+                ),
+                "ok",
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "imported": imported })),
+            )
+                .into_response()
+        }
+        Ok(Ok(o)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim() })),
+        )
+            .into_response(),
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "failed to extract migration bundle" })),
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migration_member_allowlist_blocks_traversal() {
+        assert!(is_allowed_migration_member("sites.json"));
+        assert!(is_allowed_migration_member("./deploys.json"));
+        assert!(is_allowed_migration_member("migration-manifest.json"));
+        assert!(!is_allowed_migration_member("../config.json"));
+        assert!(!is_allowed_migration_member("sub/sites.json"));
+        assert!(!is_allowed_migration_member("config.json"));
     }
 }

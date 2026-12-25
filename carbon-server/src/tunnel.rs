@@ -1005,6 +1005,159 @@ pub async fn stop_quick_tunnel(
         .into_response()
 }
 
+// ---------- Cloudflare DNS Zone Record Editor (WEB-U09) ----------
+
+fn valid_dns_type(t: &str) -> bool {
+    matches!(t, "A" | "AAAA" | "CNAME" | "TXT" | "MX")
+}
+
+#[derive(Deserialize)]
+pub struct DnsRecordBody {
+    pub rtype: String,
+    pub name: String,
+    pub content: String,
+    #[serde(default = "default_ttl")]
+    pub ttl: u32,
+    #[serde(default)]
+    pub proxied: bool,
+    #[serde(default)]
+    pub priority: Option<u16>,
+}
+
+fn default_ttl() -> u32 {
+    1 // automatic
+}
+
+pub async fn list_dns_records() -> impl IntoResponse {
+    let Some(cfg) = load_cf_config() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Cloudflare API is not configured" })),
+        )
+            .into_response();
+    };
+    let res = tokio::task::spawn_blocking(move || {
+        cf_request(
+            &cfg,
+            "GET",
+            &format!("/zones/{}/dns_records?per_page=100", cfg.zone_id),
+            None,
+        )
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    match res {
+        Ok(v) => {
+            let records = v
+                .get("result")
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!([]));
+            Json(serde_json::json!({ "records": records })).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "error": cf_permission_hint(&e) })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn create_dns_record(Json(body): Json<DnsRecordBody>) -> impl IntoResponse {
+    let rtype = body.rtype.trim().to_ascii_uppercase();
+    if !valid_dns_type(&rtype) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "type must be A, AAAA, CNAME, TXT, or MX" })),
+        )
+            .into_response();
+    }
+    if body.name.trim().is_empty() || body.content.trim().is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "name and content are required" })),
+        )
+            .into_response();
+    }
+    let Some(cfg) = load_cf_config() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Cloudflare API is not configured" })),
+        )
+            .into_response();
+    };
+    let mut payload = serde_json::json!({
+        "type": rtype,
+        "name": body.name.trim(),
+        "content": body.content.trim(),
+        "ttl": body.ttl,
+    });
+    if matches!(rtype.as_str(), "A" | "AAAA" | "CNAME") {
+        payload["proxied"] = serde_json::json!(body.proxied);
+    }
+    if rtype == "MX" {
+        payload["priority"] = serde_json::json!(body.priority.unwrap_or(10));
+    }
+    let res = tokio::task::spawn_blocking(move || {
+        cf_request(
+            &cfg,
+            "POST",
+            &format!("/zones/{}/dns_records", cfg.zone_id),
+            Some(payload),
+        )
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    match res {
+        Ok(v) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({ "ok": true, "record": v.get("result") })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "error": cf_permission_hint(&e) })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn delete_dns_record(
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid DNS record id" })),
+        )
+            .into_response();
+    }
+    let Some(cfg) = load_cf_config() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Cloudflare API is not configured" })),
+        )
+            .into_response();
+    };
+    let res = tokio::task::spawn_blocking(move || {
+        cf_request(
+            &cfg,
+            "DELETE",
+            &format!("/zones/{}/dns_records/{id}", cfg.zone_id),
+            None,
+        )
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    match res {
+        Ok(_) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "error": cf_permission_hint(&e) })),
+        )
+            .into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

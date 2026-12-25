@@ -34,6 +34,37 @@ pub struct NotifySettings {
     pub telegram_bot_token: String,
     #[serde(default)]
     pub telegram_chat_id: String,
+    #[serde(default)]
+    pub discord_webhook_url: String,
+    #[serde(default)]
+    pub slack_webhook_url: String,
+    #[serde(default)]
+    pub gotify_url: String,
+    #[serde(default)]
+    pub gotify_token: String,
+    #[serde(default)]
+    pub ntfy_url: String,
+    #[serde(default)]
+    pub ntfy_token: String,
+    /// Optional event key filter (e.g. `["memory", "disk", "backups", "exposure"]`).
+    /// Empty means send all events.
+    #[serde(default)]
+    pub events: Vec<String>,
+}
+
+pub fn valid_channel_url(url: &str) -> bool {
+    let t = url.trim();
+    if t.is_empty() {
+        return true;
+    }
+    (t.starts_with("https://") || t.starts_with("http://"))
+        && !t
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '\r' | '\n' | '"'))
+}
+
+pub fn event_allowed(settings: &NotifySettings, key: &str) -> bool {
+    settings.events.is_empty() || settings.events.iter().any(|e| e == key || e == "*")
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -196,6 +227,9 @@ fn escape_curl(s: &str) -> String {
 }
 
 fn dispatch(settings: &NotifySettings, n: &Notification) -> Vec<String> {
+    if !event_allowed(settings, &n.key) {
+        return Vec::new();
+    }
     let mut sent = Vec::new();
     let text = alert_text(n);
     if !settings.webhook_url.trim().is_empty() {
@@ -206,6 +240,56 @@ fn dispatch(settings: &NotifySettings, n: &Notification) -> Vec<String> {
         .to_string();
         if curl_post_json(settings.webhook_url.trim(), &payload) {
             sent.push("webhook".to_string());
+        }
+    }
+    if !settings.discord_webhook_url.trim().is_empty() {
+        let payload = serde_json::json!({ "content": text }).to_string();
+        if curl_post_json(settings.discord_webhook_url.trim(), &payload) {
+            sent.push("discord".to_string());
+        }
+    }
+    if !settings.slack_webhook_url.trim().is_empty() {
+        let payload = serde_json::json!({ "text": text }).to_string();
+        if curl_post_json(settings.slack_webhook_url.trim(), &payload) {
+            sent.push("slack".to_string());
+        }
+    }
+    if !settings.gotify_url.trim().is_empty() && !settings.gotify_token.trim().is_empty() {
+        let url = format!(
+            "{}/message",
+            settings.gotify_url.trim().trim_end_matches('/')
+        );
+        let payload = serde_json::json!({
+            "title": format!("[Carbon] {}", n.title),
+            "message": n.detail,
+            "priority": 7
+        })
+        .to_string();
+        let config = format!(
+            "url = \"{}\"\nrequest = \"POST\"\nheader = \"Content-Type: application/json\"\nheader = \"X-Gotify-Key: {}\"\ndata = \"{}\"\n",
+            escape_curl(&url),
+            escape_curl(settings.gotify_token.trim()),
+            escape_curl(&payload),
+        );
+        if curl_with_config(&config) {
+            sent.push("gotify".to_string());
+        }
+    }
+    if !settings.ntfy_url.trim().is_empty() {
+        let mut config = format!(
+            "url = \"{}\"\nrequest = \"POST\"\nheader = \"Title: {}\"\ndata = \"{}\"\n",
+            escape_curl(settings.ntfy_url.trim()),
+            escape_curl(&format!("Carbon: {}", n.title)),
+            escape_curl(&n.detail),
+        );
+        if !settings.ntfy_token.trim().is_empty() {
+            config.push_str(&format!(
+                "header = \"Authorization: Bearer {}\"\n",
+                escape_curl(settings.ntfy_token.trim())
+            ));
+        }
+        if curl_with_config(&config) {
+            sent.push("ntfy".to_string());
         }
     }
     if !settings.telegram_bot_token.trim().is_empty()
@@ -378,6 +462,13 @@ pub async fn get_settings() -> impl IntoResponse {
         "webhook_url": store.settings.webhook_url,
         "telegram_chat_id": store.settings.telegram_chat_id,
         "has_telegram_token": !store.settings.telegram_bot_token.trim().is_empty(),
+        "discord_webhook_url": store.settings.discord_webhook_url,
+        "slack_webhook_url": store.settings.slack_webhook_url,
+        "gotify_url": store.settings.gotify_url,
+        "has_gotify_token": !store.settings.gotify_token.trim().is_empty(),
+        "ntfy_url": store.settings.ntfy_url,
+        "has_ntfy_token": !store.settings.ntfy_token.trim().is_empty(),
+        "events": store.settings.events,
     }))
 }
 
@@ -386,9 +477,34 @@ pub struct NotifySettingsBody {
     pub webhook_url: Option<String>,
     pub telegram_bot_token: Option<String>,
     pub telegram_chat_id: Option<String>,
+    pub discord_webhook_url: Option<String>,
+    pub slack_webhook_url: Option<String>,
+    pub gotify_url: Option<String>,
+    pub gotify_token: Option<String>,
+    pub ntfy_url: Option<String>,
+    pub ntfy_token: Option<String>,
+    pub events: Option<Vec<String>>,
 }
 
 pub async fn save_settings(Json(body): Json<NotifySettingsBody>) -> impl IntoResponse {
+    for u in [
+        body.webhook_url.as_deref(),
+        body.discord_webhook_url.as_deref(),
+        body.slack_webhook_url.as_deref(),
+        body.gotify_url.as_deref(),
+        body.ntfy_url.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !valid_channel_url(u) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("invalid channel URL: {u}") })),
+            )
+                .into_response();
+        }
+    }
     let Ok(_guard) = STORE_LOCK.lock() else {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -400,6 +516,28 @@ pub async fn save_settings(Json(body): Json<NotifySettingsBody>) -> impl IntoRes
     if let Some(v) = body.webhook_url {
         store.settings.webhook_url = v.trim().to_string();
     }
+    if let Some(v) = body.discord_webhook_url {
+        store.settings.discord_webhook_url = v.trim().to_string();
+    }
+    if let Some(v) = body.slack_webhook_url {
+        store.settings.slack_webhook_url = v.trim().to_string();
+    }
+    if let Some(v) = body.gotify_url {
+        store.settings.gotify_url = v.trim().to_string();
+    }
+    if let Some(v) = body.gotify_token {
+        if !v.trim().is_empty() {
+            store.settings.gotify_token = v.trim().to_string();
+        }
+    }
+    if let Some(v) = body.ntfy_url {
+        store.settings.ntfy_url = v.trim().to_string();
+    }
+    if let Some(v) = body.ntfy_token {
+        if !v.trim().is_empty() {
+            store.settings.ntfy_token = v.trim().to_string();
+        }
+    }
     if let Some(v) = body.telegram_chat_id {
         store.settings.telegram_chat_id = v.trim().to_string();
     }
@@ -408,6 +546,13 @@ pub async fn save_settings(Json(body): Json<NotifySettingsBody>) -> impl IntoRes
         if !v.trim().is_empty() {
             store.settings.telegram_bot_token = v.trim().to_string();
         }
+    }
+    if let Some(ev) = body.events {
+        store.settings.events = ev
+            .into_iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
     }
     match save(&store) {
         Ok(()) => {

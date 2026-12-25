@@ -60,7 +60,7 @@ pub async fn list_ports() -> Json<Vec<ListeningPort>> {
 pub async fn get_firewall() -> Json<serde_json::Value> {
     let out = tokio::task::spawn_blocking(|| {
         let status = Command::new("systemctl")
-            .args(["is-active", "unoq-firewall"])
+            .args(["is-active", "carbon-firewall"])
             .output()
             .ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -209,7 +209,23 @@ pub struct FirewallRuleBody {
     #[serde(default)]
     pub direction: Option<String>, // in | out (default in)
     #[serde(default)]
+    pub target: Option<String>, // ACCEPT | DROP | REJECT (default ACCEPT)
+    #[serde(default)]
+    pub allow_lockout: bool,
+    #[serde(default)]
     pub dry_run: bool,
+}
+
+/// One-click common firewall presets (`SEC-U02`).
+pub async fn firewall_presets() -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "presets": [
+            { "id": "ssh", "label": "SSH", "protocol": "tcp", "port": 22, "target": "ACCEPT", "direction": "in" },
+            { "id": "http", "label": "HTTP", "protocol": "tcp", "port": 80, "target": "ACCEPT", "direction": "in" },
+            { "id": "https", "label": "HTTPS", "protocol": "tcp", "port": 443, "target": "ACCEPT", "direction": "in" },
+            { "id": "panel", "label": "Carbon Panel", "protocol": "tcp", "port": 18080, "target": "ACCEPT", "direction": "in" }
+        ]
+    }))
 }
 
 pub fn valid_source(source: &str) -> bool {
@@ -259,10 +275,39 @@ pub fn build_rule_args(body: &FirewallRuleBody) -> Result<Vec<String>, String> {
     if !valid_source(source) {
         return Err("source must be an IP address or CIDR range".to_string());
     }
+    let target = body
+        .target
+        .as_deref()
+        .unwrap_or("ACCEPT")
+        .trim()
+        .to_ascii_uppercase();
+    if !matches!(target.as_str(), "ACCEPT" | "DROP" | "REJECT") {
+        return Err("target must be ACCEPT, DROP, or REJECT".to_string());
+    }
     let verb = match body.action.trim().to_ascii_lowercase().as_str() {
-        "add" => "-A",
+        "add" => {
+            if !body.allow_lockout
+                && chain == "INPUT"
+                && proto == "tcp"
+                && source.is_empty()
+                && matches!(target.as_str(), "DROP" | "REJECT")
+                && matches!(body.port, 22 | 18080)
+            {
+                return Err(format!(
+                    "refusing to {target} unrestricted inbound port {} (lockout guard); narrow by source CIDR or confirm explicitly",
+                    body.port
+                ));
+            }
+            "-A"
+        }
         "delete" => {
-            if chain == "INPUT" && proto == "tcp" && body.port == 22 && source.is_empty() {
+            if !body.allow_lockout
+                && chain == "INPUT"
+                && proto == "tcp"
+                && body.port == 22
+                && source.is_empty()
+                && target == "ACCEPT"
+            {
                 return Err("refusing to delete the inbound SSH allow rule (lockout guard); pass a specific source CIDR to narrow it instead".to_string());
             }
             "-D"
@@ -282,7 +327,7 @@ pub fn build_rule_args(body: &FirewallRuleBody) -> Result<Vec<String>, String> {
         args.push(source.to_string());
     }
     args.push("-j".to_string());
-    args.push("ACCEPT".to_string());
+    args.push(target);
     Ok(args)
 }
 
@@ -346,6 +391,8 @@ mod tests {
             port,
             source: Some(source.into()),
             direction: Some("in".into()),
+            target: None,
+            allow_lockout: false,
             dry_run: false,
         }
     }
@@ -364,9 +411,32 @@ mod tests {
         assert!(build_rule_args(&body("flush", "tcp", 80, "")).is_err());
         assert!(build_rule_args(&body("add", "tcp", 80, "not-an-ip")).is_err());
         assert!(build_rule_args(&body("add", "tcp", 80, "10.0.0.0/99")).is_err());
+        // IPv6 CIDR bounds
+        assert!(build_rule_args(&body("add", "tcp", 443, "2001:db8::/32")).is_ok());
+        assert!(build_rule_args(&body("add", "tcp", 443, "2001:db8::/129")).is_err());
         // SSH lockout guard only triggers on the unrestricted delete
         assert!(build_rule_args(&body("delete", "tcp", 22, "")).is_err());
         assert!(build_rule_args(&body("delete", "tcp", 22, "192.168.1.0/24")).is_ok());
         assert!(build_rule_args(&body("add", "tcp", 22, "")).is_ok());
+        // DROP/REJECT validation & lockout guards
+        let mut drop_ssh = body("add", "tcp", 22, "");
+        drop_ssh.target = Some("DROP".into());
+        assert!(build_rule_args(&drop_ssh).is_err());
+        drop_ssh.source = Some("203.0.113.5".into());
+        assert_eq!(
+            build_rule_args(&drop_ssh)
+                .unwrap()
+                .last()
+                .map(|s| s.as_str()),
+            Some("DROP")
+        );
+        let mut drop_panel = body("add", "tcp", 18080, "");
+        drop_panel.target = Some("REJECT".into());
+        assert!(build_rule_args(&drop_panel).is_err());
+        drop_panel.allow_lockout = true;
+        assert!(build_rule_args(&drop_panel).is_ok());
+        let mut bad_target = body("add", "tcp", 80, "");
+        bad_target.target = Some("MASQUERADE".into());
+        assert!(build_rule_args(&bad_target).is_err());
     }
 }

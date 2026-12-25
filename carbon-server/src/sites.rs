@@ -10,7 +10,13 @@
 //! `CARBON_NGINX_DIR` (default `/etc/nginx/conf.d`) and `CARBON_SITES_ROOT`
 //! (default `/home/arduino/sites`).
 
-use axum::{extract::Path as AxumPath, http::StatusCode, response::IntoResponse, Json};
+use axum::{
+    body::Bytes,
+    extract::{Path as AxumPath, Query as AxumQuery},
+    http::StatusCode,
+    response::IntoResponse,
+    Json,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     fmt::Write as _,
@@ -30,6 +36,26 @@ pub struct SiteSsl {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct ProxyRule {
+    pub path: String,
+    pub upstream: String,
+    #[serde(default)]
+    pub websocket: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RedirectRule {
+    pub from: String,
+    pub to: String,
+    #[serde(default = "default_301")]
+    pub code: u16,
+}
+
+fn default_301() -> u16 {
+    301
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Site {
     pub id: String,
     pub name: String,
@@ -37,10 +63,38 @@ pub struct Site {
     pub docroot: String,
     #[serde(default)]
     pub proxy_to: Option<String>,
+    #[serde(default)]
+    pub proxy_rules: Vec<ProxyRule>,
+    #[serde(default)]
+    pub redirects: Vec<RedirectRule>,
+    #[serde(default)]
+    pub websocket: bool,
+    #[serde(default)]
+    pub max_body_mb: u32,
+    #[serde(default)]
+    pub proxy_timeout_secs: u32,
+    #[serde(default = "default_true_site")]
+    pub force_https: bool,
+    #[serde(default)]
+    pub hsts: bool,
+    #[serde(default)]
+    pub cors_origin: Option<String>,
+    #[serde(default)]
+    pub gzip: bool,
+    #[serde(default)]
+    pub spa_fallback: bool,
+    #[serde(default)]
+    pub basic_auth_user: Option<String>,
+    #[serde(default)]
+    pub basic_auth_file: Option<String>,
     pub enabled: bool,
     #[serde(default)]
     pub ssl: Option<SiteSsl>,
     pub created_epoch: u64,
+}
+
+fn default_true_site() -> bool {
+    true
 }
 
 fn sites_path() -> PathBuf {
@@ -239,20 +293,78 @@ fn render_server_block(out: &mut String, site: &Site, ssl: bool) {
     out.push_str("    index index.html index.htm;\n\n");
     let _ = writeln!(out, "    access_log {log_base}.access.log;");
     let _ = writeln!(out, "    error_log {log_base}.error.log;");
+    if site.max_body_mb > 0 {
+        let _ = writeln!(out, "    client_max_body_size {}m;", site.max_body_mb);
+    }
+    if site.gzip {
+        out.push_str("    gzip on;\n");
+        out.push_str("    gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;\n");
+    }
+    if let Some(ref origin) = site.cors_origin {
+        if !origin.trim().is_empty() {
+            let _ = writeln!(
+                out,
+                "    add_header Access-Control-Allow-Origin \"{}\" always;",
+                origin.trim()
+            );
+            out.push_str("    add_header Access-Control-Allow-Methods \"GET, POST, PUT, DELETE, OPTIONS\" always;\n");
+            out.push_str("    add_header Access-Control-Allow-Headers \"Authorization, Content-Type\" always;\n");
+        }
+    }
+    if let (Some(_), Some(ref htfile)) = (&site.basic_auth_user, &site.basic_auth_file) {
+        out.push_str("    auth_basic \"Restricted\";\n");
+        let _ = writeln!(out, "    auth_basic_user_file {htfile};");
+    }
     if ssl {
         if let Some(ssl_cfg) = &site.ssl {
             let _ = writeln!(out, "    ssl_certificate {};", ssl_cfg.cert_path);
             let _ = writeln!(out, "    ssl_certificate_key {};", ssl_cfg.key_path);
             out.push_str("    ssl_protocols TLSv1.2 TLSv1.3;\n");
             out.push_str("    ssl_session_cache shared:SSL:10m;\n");
+            if site.hsts {
+                out.push_str("    add_header Strict-Transport-Security \"max-age=63072000; includeSubDomains\" always;\n");
+            }
         }
+    }
+    for rd in &site.redirects {
+        let _ = writeln!(
+            out,
+            "\n    location = {} {{\n        return {} {};\n    }}",
+            rd.from, rd.code, rd.to
+        );
     }
     // Keep ACME HTTP-01 reachable on proxy sites too: serve the challenge
     // directory from the docroot before proxying everything else.
-    if site.proxy_to.is_some() {
+    if site.proxy_to.is_some() || !site.proxy_rules.is_empty() {
         out.push_str("\n    location ^~ /.well-known/acme-challenge/ {\n");
         let _ = writeln!(out, "        root {};", site.docroot);
         out.push_str("        default_type text/plain;\n    }\n");
+    }
+    for rule in &site.proxy_rules {
+        let _ = writeln!(out, "\n    location {} {{", rule.path);
+        let _ = writeln!(out, "        proxy_pass {};", rule.upstream);
+        out.push_str("        proxy_http_version 1.1;\n");
+        out.push_str("        proxy_set_header Host $host;\n");
+        out.push_str("        proxy_set_header X-Real-IP $remote_addr;\n");
+        out.push_str("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n");
+        out.push_str("        proxy_set_header X-Forwarded-Proto $scheme;\n");
+        if rule.websocket {
+            out.push_str("        proxy_set_header Upgrade $http_upgrade;\n");
+            out.push_str("        proxy_set_header Connection \"upgrade\";\n");
+        }
+        if site.proxy_timeout_secs > 0 {
+            let _ = writeln!(
+                out,
+                "        proxy_read_timeout {}s;",
+                site.proxy_timeout_secs
+            );
+            let _ = writeln!(
+                out,
+                "        proxy_send_timeout {}s;",
+                site.proxy_timeout_secs
+            );
+        }
+        out.push_str("    }\n");
     }
     out.push_str("\n    location / {\n");
     match &site.proxy_to {
@@ -263,8 +375,30 @@ fn render_server_block(out: &mut String, site: &Site, ssl: bool) {
             out.push_str("        proxy_set_header X-Real-IP $remote_addr;\n");
             out.push_str("        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n");
             out.push_str("        proxy_set_header X-Forwarded-Proto $scheme;\n");
+            if site.websocket {
+                out.push_str("        proxy_set_header Upgrade $http_upgrade;\n");
+                out.push_str("        proxy_set_header Connection \"upgrade\";\n");
+            }
+            if site.proxy_timeout_secs > 0 {
+                let _ = writeln!(
+                    out,
+                    "        proxy_read_timeout {}s;",
+                    site.proxy_timeout_secs
+                );
+                let _ = writeln!(
+                    out,
+                    "        proxy_send_timeout {}s;",
+                    site.proxy_timeout_secs
+                );
+            }
         }
-        None => out.push_str("        try_files $uri $uri/ =404;\n"),
+        None => {
+            if site.spa_fallback {
+                out.push_str("        try_files $uri $uri/ /index.html;\n");
+            } else {
+                out.push_str("        try_files $uri $uri/ =404;\n");
+            }
+        }
     }
     out.push_str("    }\n}\n");
 }
@@ -276,13 +410,17 @@ pub fn render_nginx_config(site: &Site) -> String {
         "# Managed by Carbon Panel - site '{}' ({}). Edits are overwritten.",
         site.name, site.id
     );
-    if site.ssl.is_some() {
+    if site.ssl.is_some() && site.force_https {
         let domains = site.domains.join(" ");
         out.push_str("server {\n    listen 80;\n    listen [::]:80;\n");
         let _ = writeln!(out, "    server_name {domains};");
         out.push_str(
             "    location / {\n        return 301 https://$host$request_uri;\n    }\n}\n\n",
         );
+        render_server_block(&mut out, site, true);
+    } else if site.ssl.is_some() {
+        render_server_block(&mut out, site, false);
+        out.push('\n');
         render_server_block(&mut out, site, true);
     } else {
         render_server_block(&mut out, site, false);
@@ -466,6 +604,18 @@ pub async fn create_site(Json(body): Json<CreateSiteBody>) -> impl IntoResponse 
             .proxy_to
             .map(|p| p.trim().to_string())
             .filter(|p| !p.is_empty()),
+        proxy_rules: Vec::new(),
+        redirects: Vec::new(),
+        websocket: false,
+        max_body_mb: 0,
+        proxy_timeout_secs: 0,
+        force_https: true,
+        hsts: false,
+        cors_origin: None,
+        gzip: false,
+        spa_fallback: false,
+        basic_auth_user: None,
+        basic_auth_file: None,
         enabled: true,
         ssl,
         created_epoch: now,
@@ -671,15 +821,651 @@ pub async fn site_action(AxumPath((id, action)): AxumPath<(String, String)>) -> 
     }
 }
 
+#[derive(Deserialize)]
+pub struct UpdateSiteRulesBody {
+    #[serde(default)]
+    pub proxy_rules: Vec<ProxyRule>,
+    #[serde(default)]
+    pub websocket: bool,
+    #[serde(default)]
+    pub max_body_mb: u32,
+    #[serde(default)]
+    pub proxy_timeout_secs: u32,
+}
+
+fn valid_proxy_path(p: &str) -> bool {
+    let t = p.trim();
+    t.starts_with('/')
+        && t.len() <= 128
+        && !t
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, ';' | '{' | '}' | '"'))
+}
+
+fn valid_upstream(u: &str) -> bool {
+    let t = u.trim();
+    (t.starts_with("http://") || t.starts_with("https://"))
+        && !t
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, ';' | '{' | '}' | '"'))
+}
+
+/// Updates reverse-proxy path rules, WebSocket upgrades, max upload size, and
+/// upstream timeouts, re-rendering Nginx with automatic rollback (`WEB-U02`).
+pub async fn update_site_rules(
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<UpdateSiteRulesBody>,
+) -> impl IntoResponse {
+    for r in &body.proxy_rules {
+        if !valid_proxy_path(&r.path) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("invalid location path: {}", r.path) })),
+            )
+                .into_response();
+        }
+        if !valid_upstream(&r.upstream) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(
+                    serde_json::json!({ "error": format!("invalid upstream URL: {}", r.upstream) }),
+                ),
+            )
+                .into_response();
+        }
+    }
+    let mut sites = load_sites();
+    let Some(pos) = sites.iter().position(|s| s.id == id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "site not found" })),
+        )
+            .into_response();
+    };
+    let prev_site = sites[pos].clone();
+    sites[pos].proxy_rules = body
+        .proxy_rules
+        .into_iter()
+        .map(|r| ProxyRule {
+            path: r.path.trim().to_string(),
+            upstream: r.upstream.trim().to_string(),
+            websocket: r.websocket,
+        })
+        .collect();
+    sites[pos].websocket = body.websocket;
+    sites[pos].max_body_mb = body.max_body_mb.min(10_240);
+    sites[pos].proxy_timeout_secs = body.proxy_timeout_secs.min(3600);
+    let updated = sites[pos].clone();
+    let conf_path = nginx_dir().join(format!("carbon-{}.conf", updated.name));
+    let prev_conf = fs::read_to_string(&conf_path).ok();
+    let rendered = render_nginx_config(&updated);
+    if updated.enabled {
+        if let Some(parent) = conf_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Err(e) = crate::paths::atomic_write(&conf_path, rendered) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+        if nginx_installed() {
+            if let Err(err) = test_and_reload() {
+                if let Some(old) = prev_conf {
+                    let _ = crate::paths::atomic_write(&conf_path, old);
+                }
+                sites[pos] = prev_site;
+                let _ = save_sites(&sites);
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(
+                        serde_json::json!({ "error": format!("nginx -t failed, reverted: {err}") }),
+                    ),
+                )
+                    .into_response();
+            }
+        }
+    }
+    if let Err(e) = save_sites(&sites) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response();
+    }
+    crate::activity::record(
+        "site.rules",
+        &format!(
+            "updated proxy rules for {} ({} rules)",
+            updated.name,
+            updated.proxy_rules.len()
+        ),
+        "ok",
+    );
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "site": updated })),
+    )
+        .into_response()
+}
+
+pub fn valid_redirect_target(to: &str) -> bool {
+    let t = to.trim();
+    if t.is_empty()
+        || t.len() > 512
+        || t.chars()
+            .any(|c| c.is_whitespace() || matches!(c, ';' | '{' | '}' | '"' | '\r' | '\n'))
+    {
+        return false;
+    }
+    t.starts_with("https://")
+        || t.starts_with("http://")
+        || (t.starts_with('/') && !t.starts_with("//"))
+}
+
+pub fn valid_cors_origin(origin: &str) -> bool {
+    let t = origin.trim();
+    if t.is_empty() {
+        return true;
+    }
+    if t == "*" {
+        return true;
+    }
+    (t.starts_with("https://") || t.starts_with("http://"))
+        && !t
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, ';' | '{' | '}' | '"' | '\r' | '\n'))
+}
+
+pub fn is_safe_zip_entry(entry: &str) -> bool {
+    let e = entry.trim();
+    if e.is_empty() {
+        return false;
+    }
+    if e.starts_with('/') || e.starts_with('\\') || e.contains('\\') {
+        return false;
+    }
+    // Reject Windows drive letter prefixes like "C:/..."
+    let bytes = e.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return false;
+    }
+    !e.split('/').any(|seg| seg == "..")
+}
+
+#[derive(Deserialize)]
+pub struct UpdateSiteOptionsBody {
+    #[serde(default)]
+    pub redirects: Vec<RedirectRule>,
+    #[serde(default = "default_true_site")]
+    pub force_https: bool,
+    #[serde(default)]
+    pub hsts: bool,
+    #[serde(default)]
+    pub cors_origin: String,
+    #[serde(default)]
+    pub gzip: bool,
+    #[serde(default)]
+    pub spa_fallback: bool,
+    #[serde(default)]
+    pub basic_auth_user: Option<String>,
+    #[serde(default)]
+    pub basic_auth_password: Option<String>,
+    #[serde(default)]
+    pub clear_basic_auth: bool,
+}
+
+/// Updates redirects, HTTPS force, HSTS, CORS, gzip, SPA fallback & BasicAuth
+/// with full validation, `0600` htpasswd via stdin, and `nginx -t` rollback (`WEB-U03`).
+pub async fn update_site_options(
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<UpdateSiteOptionsBody>,
+) -> impl IntoResponse {
+    for rd in &body.redirects {
+        if !valid_proxy_path(&rd.from) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(
+                    serde_json::json!({ "error": format!("invalid redirect source: {}", rd.from) }),
+                ),
+            )
+                .into_response();
+        }
+        if !valid_redirect_target(&rd.to) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("invalid redirect target: {}", rd.to) })),
+            )
+                .into_response();
+        }
+        if !matches!(rd.code, 301 | 302) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "redirect status code must be 301 or 302" })),
+            )
+                .into_response();
+        }
+    }
+    if !valid_cors_origin(&body.cors_origin) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(
+                serde_json::json!({ "error": "invalid CORS origin (use *, http://, or https://)" }),
+            ),
+        )
+            .into_response();
+    }
+
+    let mut sites = load_sites();
+    let Some(pos) = sites.iter().position(|s| s.id == id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "site not found" })),
+        )
+            .into_response();
+    };
+    let prev_site = sites[pos].clone();
+
+    if body.clear_basic_auth {
+        if let Some(ref f) = sites[pos].basic_auth_file {
+            let _ = fs::remove_file(f);
+        }
+        sites[pos].basic_auth_user = None;
+        sites[pos].basic_auth_file = None;
+    } else if let (Some(u), Some(pw)) = (
+        body.basic_auth_user
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        body.basic_auth_password
+            .as_deref()
+            .filter(|s| !s.is_empty()),
+    ) {
+        if !u
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "basic auth username may only contain letters, digits, _, -, ." })),
+            )
+                .into_response();
+        }
+        let pw_owned = pw.to_string();
+        let hash_res = tokio::task::spawn_blocking(move || {
+            use std::io::Write;
+            let mut child = Command::new("openssl")
+                .args(["passwd", "-6", "-stdin"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(pw_owned.as_bytes());
+            }
+            let out = child.wait_with_output().map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+            }
+            Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+        let hash = match hash_res {
+            Ok(h) if !h.is_empty() => h,
+            Ok(_) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": "openssl returned empty password hash" })),
+                )
+                    .into_response()
+            }
+            Err(e) => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": format!("failed to hash password: {e}") })),
+                )
+                    .into_response()
+            }
+        };
+        let ht_dir = crate::paths::config_dir().join("htpasswd");
+        let _ = fs::create_dir_all(&ht_dir);
+        let ht_file = ht_dir.join(format!("{}.htpasswd", sites[pos].id));
+        if let Err(e) = crate::paths::atomic_write(&ht_file, format!("{u}:{hash}\n")) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&ht_file, fs::Permissions::from_mode(0o600));
+        }
+        sites[pos].basic_auth_user = Some(u.to_string());
+        sites[pos].basic_auth_file = Some(ht_file.to_string_lossy().to_string());
+    }
+
+    sites[pos].redirects = body
+        .redirects
+        .into_iter()
+        .map(|r| RedirectRule {
+            from: r.from.trim().to_string(),
+            to: r.to.trim().to_string(),
+            code: r.code,
+        })
+        .collect();
+    sites[pos].force_https = body.force_https;
+    sites[pos].hsts = body.hsts;
+    sites[pos].cors_origin = {
+        let c = body.cors_origin.trim();
+        if c.is_empty() {
+            None
+        } else {
+            Some(c.to_string())
+        }
+    };
+    sites[pos].gzip = body.gzip;
+    sites[pos].spa_fallback = body.spa_fallback;
+
+    let updated = sites[pos].clone();
+    let conf_path = nginx_dir().join(format!("carbon-{}.conf", updated.name));
+    let prev_conf = fs::read_to_string(&conf_path).ok();
+    let rendered = render_nginx_config(&updated);
+    if updated.enabled {
+        if let Some(parent) = conf_path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Err(e) = crate::paths::atomic_write(&conf_path, rendered) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+        if nginx_installed() {
+            if let Err(err) = test_and_reload() {
+                if let Some(old) = prev_conf {
+                    let _ = crate::paths::atomic_write(&conf_path, old);
+                }
+                sites[pos] = prev_site;
+                let _ = save_sites(&sites);
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(
+                        serde_json::json!({ "error": format!("nginx -t failed, reverted: {err}") }),
+                    ),
+                )
+                    .into_response();
+            }
+        }
+    }
+    if let Err(e) = save_sites(&sites) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response();
+    }
+    crate::activity::record(
+        "site.options",
+        &format!("updated options for {}", updated.name),
+        "ok",
+    );
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "site": updated })),
+    )
+        .into_response()
+}
+
+/// Uploads a `.zip` static build directly into a site's docroot (`WEB-U05`).
+/// Checks magic bytes, rejects Zip-Slip entries, flattens a single wrapper
+/// directory (e.g. `dist/index.html`), and optionally enables SPA fallback.
+pub async fn upload_static_zip(
+    AxumPath(id): AxumPath<String>,
+    AxumQuery(q): AxumQuery<std::collections::HashMap<String, String>>,
+    body: Bytes,
+) -> impl IntoResponse {
+    if body.len() < 4 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "empty or invalid zip file" })),
+        )
+            .into_response();
+    }
+    if body.len() > 100 * 1024 * 1024 {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(serde_json::json!({ "error": "zip file exceeds 100 MB limit" })),
+        )
+            .into_response();
+    }
+    let is_zip = (body[0] == b'P' && body[1] == b'K' && body[2] == 0x03 && body[3] == 0x04)
+        || (body[0] == b'P' && body[1] == b'K' && body[2] == 0x05 && body[3] == 0x06);
+    if !is_zip {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "uploaded file is not a valid ZIP archive" })),
+        )
+            .into_response();
+    }
+    let mut sites = load_sites();
+    let Some(pos) = sites.iter().position(|s| s.id == id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "site not found" })),
+        )
+            .into_response();
+    };
+    let docroot = PathBuf::from(&sites[pos].docroot);
+    let tmp_zip = docroot.with_file_name(format!(".carbon-upload-{}-{}.zip", id, now_secs()));
+    if let Some(parent) = tmp_zip.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Err(e) = fs::write(&tmp_zip, &body) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    let tmp_str = tmp_zip.to_string_lossy().to_string();
+    let list_res =
+        tokio::task::spawn_blocking(move || Command::new("unzip").args(["-Z1", &tmp_str]).output())
+            .await;
+    let entries: Vec<String> = match list_res {
+        Ok(Ok(o)) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+            .lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect(),
+        _ => {
+            let _ = fs::remove_file(&tmp_zip);
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "failed to inspect zip archive (is unzip installed?)" })),
+            )
+                .into_response();
+        }
+    };
+    if entries.is_empty() {
+        let _ = fs::remove_file(&tmp_zip);
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "zip archive is empty" })),
+        )
+            .into_response();
+    }
+    for e in &entries {
+        if !is_safe_zip_entry(e) {
+            let _ = fs::remove_file(&tmp_zip);
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("unsafe path in zip archive: {e}") })),
+            )
+                .into_response();
+        }
+    }
+    let _ = fs::create_dir_all(&docroot);
+    let tmp_str2 = tmp_zip.to_string_lossy().to_string();
+    let doc_str = docroot.to_string_lossy().to_string();
+    let extract_res = tokio::task::spawn_blocking(move || {
+        Command::new("unzip")
+            .args(["-o", "-q", &tmp_str2, "-d", &doc_str])
+            .output()
+    })
+    .await;
+    let _ = fs::remove_file(&tmp_zip);
+    match extract_res {
+        Ok(Ok(o)) if o.status.success() => {
+            // Flatten a single top-level wrapper folder (e.g. dist/index.html)
+            let top_dirs: std::collections::HashSet<String> = entries
+                .iter()
+                .filter_map(|e| e.split('/').next().map(|s| s.to_string()))
+                .collect();
+            if top_dirs.len() == 1 {
+                if let Some(only) = top_dirs.into_iter().next() {
+                    let wrapper = docroot.join(&only);
+                    if wrapper.is_dir() && !docroot.join("index.html").exists() {
+                        if let Ok(rd) = fs::read_dir(&wrapper) {
+                            for item in rd.flatten() {
+                                let dst = docroot.join(item.file_name());
+                                let _ = fs::rename(item.path(), dst);
+                            }
+                            let _ = fs::remove_dir(&wrapper);
+                        }
+                    }
+                }
+            }
+            if q.get("spa")
+                .map(|v| v == "1" || v == "true")
+                .unwrap_or(false)
+            {
+                sites[pos].spa_fallback = true;
+                let _ = save_sites(&sites);
+                let conf_path = nginx_dir().join(format!("carbon-{}.conf", sites[pos].name));
+                let _ = crate::paths::atomic_write(&conf_path, render_nginx_config(&sites[pos]));
+                let _ = test_and_reload();
+            }
+            crate::activity::record(
+                "site.zip",
+                &format!("deployed {} files into {}", entries.len(), sites[pos].name),
+                "ok",
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "ok": true, "files": entries.len() })),
+            )
+                .into_response()
+        }
+        Ok(Ok(o)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim() })),
+        )
+            .into_response(),
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "zip extraction failed" })),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn site_config(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     match load_sites().into_iter().find(|s| s.id == id) {
-        Some(site) => Json(serde_json::json!({
-            "id": site.id,
-            "file": config_file_name(&site.name),
-            "dir": nginx_dir().to_string_lossy(),
-            "config": render_nginx_config(&site),
-        })),
+        Some(site) => {
+            let file = config_file_name(&site.name);
+            let dir = nginx_dir();
+            let live = fs::read_to_string(dir.join(&file)).ok();
+            Json(serde_json::json!({
+                "id": site.id,
+                "file": file,
+                "dir": dir.to_string_lossy(),
+                "config": live.unwrap_or_else(|| render_nginx_config(&site)),
+            }))
+        }
         None => Json(serde_json::json!({ "error": "site not found" })),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UpdateSiteConfigBody {
+    pub config: String,
+}
+
+/// Saves a custom Nginx vhost file, runs `nginx -t` + reload when Nginx is
+/// installed, and automatically reverts the previous file on syntax error (`WEB-U04`).
+pub async fn update_site_config(
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<UpdateSiteConfigBody>,
+) -> impl IntoResponse {
+    if body.config.trim().is_empty() || body.config.len() > 128 * 1024 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "config must be non-empty and under 128 KiB" })),
+        )
+            .into_response();
+    }
+
+    let result = tokio::task::spawn_blocking(move || -> Result<String, String> {
+        let _guard = SITES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let site = load_sites()
+            .into_iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| "site not found".to_string())?;
+        let dir = nginx_dir();
+        fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        let path = dir.join(config_file_name(&site.name));
+        let prev = fs::read_to_string(&path).ok();
+
+        crate::paths::atomic_write(&path, &body.config).map_err(|e| e.to_string())?;
+
+        if nginx_installed() {
+            if let Err(e) = test_and_reload() {
+                match prev {
+                    Some(old) => {
+                        let _ = crate::paths::atomic_write(&path, old);
+                    }
+                    None => {
+                        let _ = fs::remove_file(&path);
+                    }
+                }
+                return Err(format!("{e} (reverted previous config)"));
+            }
+        }
+        crate::activity::record(
+            "sites",
+            &format!("updated nginx config for {}", site.name),
+            "ok",
+        );
+        Ok(if nginx_installed() {
+            "Config tested with nginx -t and reloaded".to_string()
+        } else {
+            "Config saved (nginx not installed on this host)".to_string()
+        })
+    })
+    .await;
+
+    match result {
+        Ok(Ok(message)) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "message": message })),
+        )
+            .into_response(),
+        Ok(Err(err)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response(),
     }
 }
 
@@ -739,8 +1525,20 @@ mod tests {
             id: "blog-1".into(),
             name: "blog".into(),
             domains: vec!["example.com".into(), "www.example.com".into()],
-            docroot: "/home/arduino/sites/blog".into(),
+            docroot: "/var/www/blog".into(),
             proxy_to: proxy.map(str::to_string),
+            proxy_rules: Vec::new(),
+            redirects: Vec::new(),
+            websocket: false,
+            max_body_mb: 0,
+            proxy_timeout_secs: 0,
+            force_https: true,
+            hsts: false,
+            cors_origin: None,
+            gzip: false,
+            spa_fallback: false,
+            basic_auth_user: None,
+            basic_auth_file: None,
             enabled: true,
             ssl: ssl.then(|| SiteSsl {
                 cert_path: "/etc/carbon-panel/certs/a.crt".into(),
@@ -805,6 +1603,48 @@ mod tests {
     }
 
     #[test]
+    fn site_options_and_zip_edge_cases() {
+        // Redirect target validation
+        assert!(valid_redirect_target("https://example.com/new"));
+        assert!(valid_redirect_target("/pricing"));
+        assert!(!valid_redirect_target("javascript:alert(1)"));
+        assert!(!valid_redirect_target("//evil.example"));
+        assert!(!valid_redirect_target(
+            "https://ok.com;\nadd_header X-Bad 1"
+        ));
+        // CORS origin validation
+        assert!(valid_cors_origin("*"));
+        assert!(valid_cors_origin("https://app.example.com"));
+        assert!(!valid_cors_origin("https://bad.com; evil"));
+        // Zip-Slip protection
+        assert!(is_safe_zip_entry("dist/index.html"));
+        assert!(is_safe_zip_entry("assets/app.js"));
+        assert!(!is_safe_zip_entry("../etc/passwd"));
+        assert!(!is_safe_zip_entry("/etc/shadow"));
+        assert!(!is_safe_zip_entry("dist\\..\\evil"));
+        assert!(!is_safe_zip_entry("C:/Windows/win.ini"));
+        // HSTS only on SSL block; SPA fallback only on static
+        let mut s = site(None, false);
+        s.hsts = true;
+        s.gzip = true;
+        s.spa_fallback = true;
+        s.redirects.push(RedirectRule {
+            from: "/old".into(),
+            to: "/new".into(),
+            code: 301,
+        });
+        let http_cfg = render_nginx_config(&s);
+        assert!(!http_cfg.contains("Strict-Transport-Security"));
+        assert!(http_cfg.contains("gzip on;"));
+        assert!(http_cfg.contains("try_files $uri $uri/ /index.html;"));
+        assert!(http_cfg.contains("return 301 /new;"));
+        let mut ssl_s = site(None, true);
+        ssl_s.hsts = true;
+        let ssl_cfg = render_nginx_config(&ssl_s);
+        assert!(ssl_cfg.contains("Strict-Transport-Security"));
+    }
+
+    #[test]
     fn docroot_refuses_system_roots() {
         assert!(is_valid_docroot("/home/arduino/sites/blog"));
         assert!(is_valid_docroot("/var/www/html"));
@@ -820,7 +1660,7 @@ mod tests {
         let cfg = render_nginx_config(&site(None, false));
         assert!(cfg.contains("# Managed by Carbon Panel - site 'blog'"));
         assert!(cfg.contains("server_name example.com www.example.com;"));
-        assert!(cfg.contains("root /home/arduino/sites/blog;"));
+        assert!(cfg.contains("root /var/www/blog;"));
         assert!(cfg.contains("listen 80;"));
         assert!(cfg.contains("try_files $uri $uri/ =404;"));
         assert!(!cfg.contains("proxy_pass"));
@@ -839,7 +1679,7 @@ mod tests {
         assert!(!cfg.contains("try_files"));
         // ACME HTTP-01 must stay reachable even on proxied sites.
         assert!(cfg.contains("location ^~ /.well-known/acme-challenge/ {"));
-        assert!(cfg.contains("root /home/arduino/sites/blog;"));
+        assert!(cfg.contains("root /var/www/blog;"));
         assert_eq!(cfg.matches('{').count(), cfg.matches('}').count());
     }
 

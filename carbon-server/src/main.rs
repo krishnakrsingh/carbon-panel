@@ -42,6 +42,8 @@ mod terminal;
 mod totp;
 mod tunnel;
 mod ui;
+mod updater;
+mod vpn;
 mod waf;
 
 use axum::{
@@ -472,6 +474,11 @@ async fn main() {
         .route("/api/auth/totp/disable", post(auth::totp_disable))
         .route("/api/auth/access", get(auth::get_access))
         .route("/api/auth/access", post(auth::save_access))
+        .route("/api/auth/sessions", get(auth::list_sessions))
+        .route(
+            "/api/auth/sessions/{id}",
+            delete(auth::revoke_session_by_id),
+        )
         .route("/api/telemetry/history", get(metrics::get_history))
         .route("/api/telemetry", get(telemetry::get_telemetry))
         .route("/api/telemetry/stream", get(telemetry::stream_telemetry))
@@ -484,14 +491,33 @@ async fn main() {
         .route("/api/files/mkdir", post(files::mkdir))
         .route("/api/files/rename", post(files::rename_path))
         .route("/api/files/search", get(files::search_files))
+        .route("/api/files/disk-usage", get(files::disk_usage))
         .route("/api/files/download", get(files::download_file))
         .route("/api/files/compress", post(files::compress_files))
         .route("/api/files/extract", post(files::extract_archive))
         .route("/api/files/delete", delete(files::delete_path))
         .route("/api/files/bulk-delete", post(files::bulk_delete))
+        .route(
+            "/api/files/trash",
+            get(files::list_trash).delete(files::empty_trash),
+        )
+        .route("/api/files/trash/{id}/restore", post(files::restore_trash))
+        .route("/api/files/trash/{id}", delete(files::purge_trash_item))
         .route("/api/files/chmod", post(files::chmod_path))
         // Docker & Compose
         .route("/api/docker/containers", get(docker::list_containers))
+        .route(
+            "/api/docker/containers/updates",
+            get(docker::check_container_updates),
+        )
+        .route(
+            "/api/docker/containers/{id}/update",
+            post(docker::update_container_resources),
+        )
+        .route(
+            "/api/docker/containers/{id}/upgrade",
+            post(docker::upgrade_container_image),
+        )
         .route(
             "/api/docker/containers/create",
             post(docker::create_container),
@@ -526,12 +552,32 @@ async fn main() {
             "/api/docker/stacks/{name}/publish",
             post(docker::publish_stack_site),
         )
+        .route(
+            "/api/docker/stacks/{name}/yaml",
+            axum::routing::put(docker::update_stack_yaml),
+        )
+        .route(
+            "/api/docker/stacks/{name}/{action}",
+            post(docker::stack_action),
+        )
         // Websites (Nginx vhosts managed by Carbon)
         .route(
             "/api/sites",
             get(sites::list_sites).post(sites::create_site),
         )
-        .route("/api/sites/{id}/config", get(sites::site_config))
+        .route(
+            "/api/sites/{id}/config",
+            get(sites::site_config).put(sites::update_site_config),
+        )
+        .route(
+            "/api/sites/{id}/rules",
+            axum::routing::put(sites::update_site_rules),
+        )
+        .route(
+            "/api/sites/{id}/options",
+            axum::routing::put(sites::update_site_options),
+        )
+        .route("/api/sites/{id}/upload-zip", post(sites::upload_static_zip))
         .route("/api/sites/{id}/{action}", post(sites::site_action))
         .route(
             "/api/sites/{name}/analytics",
@@ -595,6 +641,10 @@ async fn main() {
         .route("/api/network/ports", get(network::list_ports))
         .route("/api/network/firewall", get(network::get_firewall))
         .route(
+            "/api/network/firewall/presets",
+            get(network::firewall_presets),
+        )
+        .route(
             "/api/network/firewall/rule",
             post(network::apply_firewall_rule),
         )
@@ -634,8 +684,20 @@ async fn main() {
             post(cloud_backup::encrypt_backup),
         )
         .route(
+            "/api/backups/cloud/{id}/files",
+            get(cloud_backup::list_remote_files),
+        )
+        .route(
+            "/api/backups/cloud/{id}/download",
+            post(cloud_backup::download_remote_file),
+        )
+        .route(
             "/api/backups/migration/export",
             post(migration::export_migration_bundle),
+        )
+        .route(
+            "/api/backups/migration/import",
+            post(migration::import_migration_bundle),
         )
         // Security Suite (WAF, Fail2ban, Tamper, Audit, SSH Hardening)
         .route("/api/security/waf", get(waf::get_waf).post(waf::save_waf))
@@ -660,6 +722,13 @@ async fn main() {
         .route("/api/security/tamper/{id}/lock", post(tamper::set_lock))
         .route("/api/security/audit", get(security_audit::run_audit))
         .route(
+            "/api/security/audit/fix/{id}",
+            post(security_audit::apply_fix),
+        )
+        .route("/api/vpn/status", get(vpn::get_status))
+        .route("/api/vpn/tailscale/up", post(vpn::tailscale_up))
+        .route("/api/vpn/tailscale/down", post(vpn::tailscale_down))
+        .route(
             "/api/security/ssh",
             get(ssh_hardening::get_ssh_hardening).post(ssh_hardening::apply_ssh_hardening),
         )
@@ -668,7 +737,10 @@ async fn main() {
             "/api/monitors",
             get(monitors::list_monitors).post(monitors::create_monitor),
         )
-        .route("/api/monitors/{id}", delete(monitors::delete_monitor))
+        .route(
+            "/api/monitors/{id}",
+            axum::routing::put(monitors::update_monitor).delete(monitors::delete_monitor),
+        )
         .route(
             "/api/monitors/{id}/check",
             post(monitors::check_monitor_now),
@@ -689,6 +761,7 @@ async fn main() {
         )
         .route("/api/certs/acme/issue", post(acme::issue_acme))
         .route("/api/certs/acme/renew", post(acme::renew_acme))
+        .route("/api/certs/acme/revoke", post(acme::revoke_acme))
         // Notifications & alert channels
         .route("/api/notifications", get(notifications::list_notifications))
         .route("/api/notifications/check", post(notifications::check_now))
@@ -718,6 +791,9 @@ async fn main() {
         .route("/api/system/timezone", post(packages::set_timezone))
         .route("/api/system/power", post(packages::system_power))
         .route("/api/system/doctor", get(doctor::get_doctor))
+        .route("/api/system/diagnostics", get(doctor::get_diagnostics))
+        .route("/api/system/version", get(updater::get_version))
+        .route("/api/system/update", post(updater::perform_update))
         .route(
             "/api/system/profile",
             get(profile::get_profile).post(profile::update_profile),
@@ -729,6 +805,15 @@ async fn main() {
             get(publish::get_publish_info).post(publish::publish_app),
         )
         .route("/api/search", get(search::global_search))
+        .route(
+            "/api/docker/registries",
+            get(docker::list_registries).post(docker::add_registry),
+        )
+        .route(
+            "/api/docker/registries/{id}",
+            delete(docker::delete_registry),
+        )
+        .route("/api/docker/system/df", get(docker::system_df))
         .route("/api/docker/images", get(docker::list_images))
         .route("/api/docker/images/pull", post(docker::pull_image))
         .route("/api/docker/images/prune", post(docker::prune_images))
@@ -739,6 +824,14 @@ async fn main() {
         .route("/api/docker/networks/{id}", delete(docker::delete_network))
         .route("/api/docker/compose/deploy", post(docker::compose_deploy))
         .route("/api/docker/templates", get(docker::list_templates))
+        .route(
+            "/api/docker/templates/custom",
+            post(catalog::create_custom_template),
+        )
+        .route(
+            "/api/docker/templates/custom/{id}",
+            delete(catalog::delete_custom_template),
+        )
         // Git Webhook Auto-Deploy
         .route(
             "/api/deploys",
@@ -746,8 +839,26 @@ async fn main() {
         )
         .route("/api/deploys/branches", get(deploys::list_branches))
         .route("/api/deploys/detect", post(deploys::detect_deploy))
-        .route("/api/deploys/{id}", delete(deploys::delete_deploy))
+        .route(
+            "/api/deploys/{id}",
+            axum::routing::put(deploys::update_deploy).delete(deploys::delete_deploy),
+        )
         .route("/api/deploys/{id}/trigger", post(deploys::trigger_deploy))
+        .route("/api/deploys/{id}/cancel", post(deploys::cancel_deploy))
+        .route(
+            "/api/deploys/{id}/deploy-key",
+            get(deploys::get_deploy_key)
+                .post(deploys::generate_deploy_key)
+                .delete(deploys::delete_deploy_key),
+        )
+        .route(
+            "/api/deploys/{id}/trigger/async",
+            post(deploys::trigger_deploy_async),
+        )
+        .route(
+            "/api/deploys/{id}/logs/stream",
+            get(deploys::stream_deploy_logs),
+        )
         .route("/api/deploys/{id}/rollback", post(deploys::rollback_deploy))
         // Services
         .route("/api/services", get(services::list_services))
@@ -761,6 +872,11 @@ async fn main() {
             get(tunnel::get_config_status).post(tunnel::save_config),
         )
         .route("/api/tunnels/test", post(tunnel::test_connection))
+        .route(
+            "/api/tunnels/dns",
+            get(tunnel::list_dns_records).post(tunnel::create_dns_record),
+        )
+        .route("/api/tunnels/dns/{id}", delete(tunnel::delete_dns_record))
         .route("/api/tunnels/routes", get(tunnel::list_routes))
         .route("/api/tunnels/publish", post(tunnel::publish_route))
         .route("/api/tunnels/route", delete(tunnel::delete_route))
@@ -773,7 +889,11 @@ async fn main() {
         .route("/api/tunnels/quick/{id}", delete(tunnel::stop_quick_tunnel))
         // Cron Scheduler
         .route("/api/crons", get(cron::list_crons).post(cron::create_cron))
-        .route("/api/crons/{id}", delete(cron::delete_cron))
+        .route(
+            "/api/crons/{id}",
+            axum::routing::put(cron::update_cron).delete(cron::delete_cron),
+        )
+        .route("/api/crons/{id}/toggle", post(cron::toggle_cron))
         .route("/api/crons/{id}/run", post(cron::run_cron_now))
         // PTY Terminal (xterm.js)
         .route("/api/terminal/ws", get(terminal::terminal_ws))
@@ -788,7 +908,12 @@ async fn main() {
         .route("/healthz", get(healthz))
         .route("/readyz", get(healthz))
         .route("/livez", get(livez))
+        .route(
+            "/api/monitors/status-config",
+            get(monitors::get_status_config).put(monitors::update_status_config),
+        )
         .route("/status", get(monitors::public_status))
+        .route("/status.xml", get(monitors::public_status_rss))
         .route("/api/auth/setup/status", get(auth::setup_status))
         .route("/api/auth/setup", post(auth::setup))
         .route("/api/auth/login", post(auth::login))

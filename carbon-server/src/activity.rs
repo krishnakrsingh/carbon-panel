@@ -90,12 +90,16 @@ fn read_all_unlocked() -> Vec<ActivityEvent> {
     events
 }
 
-pub async fn list_activity() -> Json<Vec<ActivityEvent>> {
+pub fn recent(limit: usize) -> Vec<ActivityEvent> {
     let Ok(_guard) = ACTIVITY_LOCK.lock() else {
-        return Json(Vec::new());
+        return Vec::new();
     };
     let mut events = read_all_unlocked();
     events.reverse();
-    events.truncate(100);
-    Json(events)
+    events.truncate(limit);
+    events
+}
+
+pub async fn list_activity() -> Json<Vec<ActivityEvent>> {
+    Json(recent(100))
 }

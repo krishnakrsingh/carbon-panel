@@ -1,7 +1,12 @@
 //! One-click host security audit & scored remediation (`SEC-07`) — free
 //! equivalent of aaPanel Pro "Security Risk Detection".
 
-use axum::{extract::State, response::IntoResponse, Json};
+use axum::{
+    extract::{Path as AxumPath, State},
+    http::StatusCode,
+    response::IntoResponse,
+    Json,
+};
 use serde::Serialize;
 use std::fs;
 
@@ -13,6 +18,7 @@ pub struct AuditFinding {
     pub points_deducted: u32,
     pub detail: String,
     pub remediation: &'static str,
+    pub fixable: bool,
 }
 
 /// Pure score calculator starting from 100, clamped at 0.
@@ -38,6 +44,7 @@ pub async fn run_audit(State(auth): State<crate::auth::AuthState>) -> impl IntoR
             points_deducted: 0,
             detail: "Two-factor authentication is enabled.".into(),
             remediation: "Keep recovery codes stored offline.",
+            fixable: false,
         });
     } else {
         findings.push(AuditFinding {
@@ -47,6 +54,7 @@ pub async fn run_audit(State(auth): State<crate::auth::AuthState>) -> impl IntoR
             points_deducted: 20,
             detail: "2FA is not enabled on the admin account.".into(),
             remediation: "Enable TOTP 2FA in Settings → Security.",
+            fixable: false,
         });
     }
 
@@ -60,6 +68,7 @@ pub async fn run_audit(State(auth): State<crate::auth::AuthState>) -> impl IntoR
             points_deducted: 15,
             detail: format!("Panel bound to all interfaces ({}).", cfg.bind),
             remediation: "Bind to 127.0.0.1 and expose via Nginx HTTPS or Cloudflare Tunnel.",
+            fixable: true,
         });
     } else {
         findings.push(AuditFinding {
@@ -69,6 +78,7 @@ pub async fn run_audit(State(auth): State<crate::auth::AuthState>) -> impl IntoR
             points_deducted: 0,
             detail: format!("Panel bound privately ({}).", cfg.bind),
             remediation: "No change needed.",
+            fixable: false,
         });
     }
 
@@ -86,6 +96,7 @@ pub async fn run_audit(State(auth): State<crate::auth::AuthState>) -> impl IntoR
                 waf.blocked_ips.len()
             ),
             remediation: "No change needed.",
+            fixable: false,
         });
     } else {
         findings.push(AuditFinding {
@@ -95,6 +106,7 @@ pub async fn run_audit(State(auth): State<crate::auth::AuthState>) -> impl IntoR
             points_deducted: 15,
             detail: "Native Nginx WAF is currently disabled.".into(),
             remediation: "Enable WAF rules in Security → WAF & Rate Limits.",
+            fixable: true,
         });
     }
 
@@ -108,6 +120,7 @@ pub async fn run_audit(State(auth): State<crate::auth::AuthState>) -> impl IntoR
             points_deducted: 0,
             detail: "PasswordAuthentication disabled in Carbon drop-in.".into(),
             remediation: "No change needed.",
+            fixable: false,
         });
     } else {
         findings.push(AuditFinding {
@@ -117,6 +130,7 @@ pub async fn run_audit(State(auth): State<crate::auth::AuthState>) -> impl IntoR
             points_deducted: 20,
             detail: "SSH password authentication appears enabled.".into(),
             remediation: "Add an SSH key, then disable password auth in Security → SSH Hardening.",
+            fixable: false,
         });
     }
 
@@ -135,6 +149,7 @@ pub async fn run_audit(State(auth): State<crate::auth::AuthState>) -> impl IntoR
                 points_deducted: 0,
                 detail: "config.json is 0600.".into(),
                 remediation: "No change needed.",
+                fixable: false,
             }
         } else {
             AuditFinding {
@@ -144,6 +159,7 @@ pub async fn run_audit(State(auth): State<crate::auth::AuthState>) -> impl IntoR
                 points_deducted: 15,
                 detail: "config.json is not restricted to 0600.".into(),
                 remediation: "Run chmod 600 on config.json.",
+                fixable: true,
             }
         });
     }
@@ -157,6 +173,7 @@ pub async fn run_audit(State(auth): State<crate::auth::AuthState>) -> impl IntoR
             points_deducted: 0,
             detail: format!("{} allowlist rule(s) active.", cfg.ip_allowlist.len()),
             remediation: "No change needed.",
+            fixable: false,
         });
     } else {
         findings.push(AuditFinding {
@@ -166,6 +183,7 @@ pub async fn run_audit(State(auth): State<crate::auth::AuthState>) -> impl IntoR
             points_deducted: 5,
             detail: "No IP/CIDR allowlist configured.".into(),
             remediation: "Optionally restrict panel access to VPN/office CIDRs in Settings.",
+            fixable: false,
         });
     }
 
@@ -176,6 +194,94 @@ pub async fn run_audit(State(auth): State<crate::auth::AuthState>) -> impl IntoR
         "grade": if score >= 90 { "A" } else if score >= 75 { "B" } else if score >= 55 { "C" } else { "D" },
         "findings": findings,
     }))
+}
+
+pub async fn apply_fix(
+    AxumPath(id): AxumPath<String>,
+    State(auth): State<crate::auth::AuthState>,
+) -> impl IntoResponse {
+    match id.as_str() {
+        "waf" => {
+            let mut cfg = crate::waf::load_config();
+            cfg.enabled = true;
+            match crate::waf::save_config(&cfg) {
+                Ok(_) => {
+                    crate::activity::record("security", "auto-enabled Nginx WAF", "ok");
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({ "ok": true, "message": "WAF enabled. Apply rules in WAF tab to reload Nginx." })),
+                    )
+                        .into_response()
+                }
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": e })),
+                )
+                    .into_response(),
+            }
+        }
+        "bind" => {
+            let mut cfg = auth
+                .config
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let port = cfg.bind.rsplit(':').next().unwrap_or("18080");
+            cfg.bind = format!("127.0.0.1:{port}");
+            match crate::auth::save_config(&cfg) {
+                Ok(_) => {
+                    *auth.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
+                    crate::activity::record(
+                        "security",
+                        &format!("restricted bind to {}", cfg.bind),
+                        "ok",
+                    );
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({ "ok": true, "message": format!("Updated bind to {}. Restart Carbon service to take effect.", cfg.bind) })),
+                    )
+                        .into_response()
+                }
+                Err(e) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": e })),
+                )
+                    .into_response(),
+            }
+        }
+        "config_perms" => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let p = crate::auth::config_path();
+                match fs::set_permissions(&p, fs::Permissions::from_mode(0o600)) {
+                    Ok(_) => (
+                        StatusCode::OK,
+                        Json(serde_json::json!({ "ok": true, "message": "Set config.json permissions to 0600." })),
+                    )
+                        .into_response(),
+                    Err(e) => (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error": e.to_string() })),
+                    )
+                        .into_response(),
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": "POSIX chmod 0600 only applies on Linux/Unix." })),
+                )
+                    .into_response()
+            }
+        }
+        _ => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "This finding requires manual remediation." })),
+        )
+            .into_response(),
+    }
 }
 
 #[cfg(test)]
@@ -192,6 +298,7 @@ mod tests {
                 points_deducted: 20,
                 detail: String::new(),
                 remediation: "",
+                fixable: false,
             },
             AuditFinding {
                 id: "b",
@@ -200,6 +307,7 @@ mod tests {
                 points_deducted: 15,
                 detail: String::new(),
                 remediation: "",
+                fixable: false,
             },
         ];
         assert_eq!(compute_score(&f), 65);

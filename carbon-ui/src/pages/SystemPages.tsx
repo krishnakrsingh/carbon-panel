@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Power, RefreshCw, Search, Shield, ShieldCheck, Skull } from 'lucide-react';
 import { api, fmtBytes } from '../lib/api';
-import { Badge, Button, PageHeader, Panel } from '../components/UI';
+import { Badge, Button, ConfirmDialog, PageHeader, Panel } from '../components/UI';
 
 // ---- PROCESSES / TASK MANAGER ----
 export function ProcessesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => void }) {
@@ -9,6 +9,7 @@ export function ProcessesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') 
   const [total, setTotal] = useState(0);
   const [q, setQ] = useState('');
   const [sort, setSort] = useState<'cpu' | 'mem' | 'pid' | 'name'>('cpu');
+  const [confirmKill, setConfirmKill] = useState<{ pid: number; comm: string; sig: string } | null>(null);
 
   const load = () => {
     api(`/api/processes?q=${encodeURIComponent(q)}&sort=${sort}&limit=120`)
@@ -22,13 +23,8 @@ export function ProcessesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') 
     return () => clearInterval(id);
   }, [q, sort]);
 
-  const kill = async (pid: number, comm: string, sig: string) => {
-    if (!confirm(`Send SIG${sig} to PID ${pid} (${comm})?`)) return;
-    try {
-      await api(`/api/processes/${pid}/signal`, { method: 'POST', body: { signal: sig } as any });
-      toast(`Sent SIG${sig} to ${comm}`);
-      load();
-    } catch (e: any) { toast(e.message, 'err'); }
+  const kill = (pid: number, comm: string, sig: string) => {
+    setConfirmKill({ pid, comm, sig });
   };
 
   return (
@@ -94,6 +90,21 @@ export function ProcessesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') 
           </table>
         </div>
       </Panel>
+      <ConfirmDialog
+        open={!!confirmKill}
+        title={confirmKill ? `Send SIG${confirmKill.sig}` : 'Signal process'}
+        message={confirmKill ? `Send SIG${confirmKill.sig} to PID ${confirmKill.pid} (${confirmKill.comm})?` : ''}
+        confirmLabel="Send Signal"
+        onConfirm={async () => {
+          if (!confirmKill) return;
+          try {
+            await api(`/api/processes/${confirmKill.pid}/signal`, { method: 'POST', body: { signal: confirmKill.sig } as any });
+            toast(`Sent SIG${confirmKill.sig} to ${confirmKill.comm}`);
+            load();
+          } catch (e: any) { toast(e.message, 'err'); }
+        }}
+        onClose={() => setConfirmKill(null)}
+      />
     </div>
   );
 }
@@ -203,27 +214,32 @@ export function FirewallPage({ toast }: { toast?: (m: string, k?: 'ok' | 'err') 
   const [port, setPort] = useState('8080');
   const [source, setSource] = useState('');
   const [direction, setDirection] = useState('in');
+  const [target, setTarget] = useState<'ACCEPT' | 'DROP' | 'REJECT'>('ACCEPT');
+  const [presets, setPresets] = useState<any[]>([]);
   const [preview, setPreview] = useState('');
   const [busy, setBusy] = useState(false);
+  const [confirmFw, setConfirmFw] = useState<{ action: string; body: any; msg: string } | null>(null);
   const load = () => {
     api('/api/network/ports').then((d) => setPorts(Array.isArray(d) ? d : [])).catch(() => {});
     api('/api/network/firewall').then(setFw).catch(() => {});
+    api('/api/network/firewall/presets').then((d: any) => setPresets(Array.isArray(d?.presets) ? d.presets : [])).catch(() => {});
   };
   useEffect(() => { load(); }, []);
 
   const submitRule = async (action: string, dryRun: boolean) => {
-    const body = { action, protocol: proto, port: Number(port), source: source.trim() || undefined, direction, dry_run: dryRun };
-    if (!dryRun && !window.confirm(`${action === 'add' ? 'Allow' : 'Remove allow for'} ${proto}/${port}${source ? ` from ${source}` : ''} (${direction})?`)) return;
+    const body = { action, protocol: proto, port: Number(port), source: source.trim() || undefined, direction, target, dry_run: dryRun };
+    if (!dryRun) {
+      setConfirmFw({
+        action,
+        body,
+        msg: `${action === 'add' ? target : `Remove ${target} for`} ${proto}/${port}${source ? ` from ${source}` : ''} (${direction})?`,
+      });
+      return;
+    }
     setBusy(true);
     try {
       const res: any = await api('/api/network/firewall/rule', { method: 'POST', body: body as any });
-      if (dryRun) {
-        setPreview((res.command || []).join(' '));
-      } else {
-        say(`Firewall rule ${action} applied`);
-        setPreview('');
-        load();
-      }
+      setPreview((res.command || []).join(' '));
     } catch (e: any) {
       say(e.message || 'Firewall rule failed', 'err');
     } finally {
@@ -240,7 +256,7 @@ export function FirewallPage({ toast }: { toast?: (m: string, k?: 'ok' | 'err') 
           <div className="flex items-center gap-2">
             <Badge tone={fw?.service_status === 'active' ? 'ok' : 'err'}>
               {fw?.service_status === 'active' ? <ShieldCheck className="h-3 w-3" /> : <Shield className="h-3 w-3" />}
-              unoq-firewall: {fw?.service_status || '—'}
+              carbon-firewall: {fw?.service_status || '—'}
             </Badge>
             <Button size="sm" onClick={load}><RefreshCw className="h-3.5 w-3.5" /></Button>
           </div>
@@ -269,8 +285,36 @@ export function FirewallPage({ toast }: { toast?: (m: string, k?: 'ok' | 'err') 
           </div>
         </Panel>
 
-        <Panel title="Allow Rule Editor" subtitle="Single-rule ACCEPT via iptables. Dry-run previews the exact command; deleting the unrestricted inbound SSH rule is refused server-side.">
+        <Panel title="Firewall Rule Editor" subtitle="Single-rule ACCEPT/DROP/REJECT via iptables. Dry-run previews the exact command; unrestricted SSH/panel lockouts are refused server-side.">
+          {presets.length > 0 && (
+            <div className="mb-3 flex flex-wrap items-center gap-1.5">
+              <span className="mr-1 font-mono text-[10.5px] uppercase text-[#8f8f8f]">Presets:</span>
+              {presets.map((pr) => (
+                <button
+                  key={pr.id}
+                  type="button"
+                  onClick={() => {
+                    setDirection(pr.direction || 'in');
+                    setProto(pr.protocol || 'tcp');
+                    setPort(String(pr.port));
+                    setTarget(pr.target || 'ACCEPT');
+                    setSource('');
+                  }}
+                  className="rounded-full border border-[#ebebeb] bg-[#fafafa] px-2.5 py-0.5 text-[11.5px] font-medium text-[#4d4d4d] hover:border-[#171717] hover:text-[#171717]"
+                >
+                  {pr.label} ({pr.port}/{pr.protocol})
+                </button>
+              ))}
+            </div>
+          )}
           <div className="flex flex-wrap items-end gap-2">
+            <label className="text-[11px] font-medium text-[#555]">Action
+              <select value={target} onChange={(e) => setTarget(e.target.value as 'ACCEPT' | 'DROP' | 'REJECT')} className="mt-1 block rounded-[6px] border border-[#ebebeb] px-2 py-1.5 text-[13px]">
+                <option value="ACCEPT">ACCEPT</option>
+                <option value="DROP">DROP</option>
+                <option value="REJECT">REJECT</option>
+              </select>
+            </label>
             <label className="text-[11px] font-medium text-[#555]">Direction
               <select value={direction} onChange={(e) => setDirection(e.target.value)} className="mt-1 block rounded-[6px] border border-[#ebebeb] px-2 py-1.5 text-[13px]">
                 <option value="in">Inbound</option>
@@ -308,6 +352,24 @@ export function FirewallPage({ toast }: { toast?: (m: string, k?: 'ok' | 'err') 
           )}
         </Panel>
       </div>
+      <ConfirmDialog
+        open={!!confirmFw}
+        title="Apply firewall rule"
+        message={confirmFw?.msg || ''}
+        confirmLabel="Apply"
+        onConfirm={async () => {
+          if (!confirmFw) return;
+          setBusy(true);
+          try {
+            await api('/api/network/firewall/rule', { method: 'POST', body: confirmFw.body });
+            say(`Firewall rule ${confirmFw.action} applied`);
+            setPreview('');
+            load();
+          } catch (e: any) { say(e.message || 'Firewall rule failed', 'err'); }
+          finally { setBusy(false); }
+        }}
+        onClose={() => setConfirmFw(null)}
+      />
     </div>
   );
 }
@@ -361,15 +423,31 @@ export function PackagesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
   const [refreshing, setRefreshing] = useState(false);
   const [pkgName, setPkgName] = useState('');
   const [pkgBusy, setPkgBusy] = useState(false);
+  const [confirmPkg, setConfirmPkg] = useState<{ title: string; message: string; onConfirm: () => Promise<void> } | null>(null);
 
   const pkgAction = async (verb: 'install' | 'remove') => {
     const name = pkgName.trim();
     if (!name) return;
-    if (verb === 'remove' && !confirm(`Remove package ${name} from this server?`)) return;
+    if (verb === 'remove') {
+      setConfirmPkg({
+        title: 'Remove package',
+        message: `Remove package "${name}" from this server?`,
+        onConfirm: async () => {
+          setPkgBusy(true);
+          try {
+            await api('/api/packages/remove', { method: 'POST', body: { name } as any });
+            toast(`Package removed: ${name}`);
+            loadInstalled(); loadUpdates();
+          } catch (e: any) { toast(e.message, 'err'); }
+          finally { setPkgBusy(false); }
+        },
+      });
+      return;
+    }
     setPkgBusy(true);
     try {
-      await api(`/api/packages/${verb}`, { method: 'POST', body: { name } as any });
-      toast(`Package ${verb === 'install' ? 'installed' : 'removed'}: ${name}`);
+      await api('/api/packages/install', { method: 'POST', body: { name } as any });
+      toast(`Package installed: ${name}`);
       loadInstalled(); loadUpdates();
     } catch (e: any) { toast(e.message, 'err'); }
     finally { setPkgBusy(false); }
@@ -386,10 +464,16 @@ export function PackagesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
     try { await api('/api/packages/refresh', { method: 'POST' }); toast('APT package index refreshed'); loadUpdates(); } catch (e: any) { toast(e.message, 'err'); } finally { setRefreshing(false); }
   };
 
-  const power = async (action: 'reboot' | 'poweroff') => {
+  const power = (action: 'reboot' | 'poweroff') => {
     const label = action === 'reboot' ? 'REBOOT' : 'POWER OFF';
-    if (!confirm(`Are you sure you want to ${label} the server?`)) return;
-    try { await api('/api/system/power', { method: 'POST', body: { action } as any }); toast(`Server ${action} scheduled`); } catch (e: any) { toast(e.message, 'err'); }
+    setConfirmPkg({
+      title: `Confirm ${label}`,
+      message: `Are you sure you want to ${label} this server right now?`,
+      onConfirm: async () => {
+        try { await api('/api/system/power', { method: 'POST', body: { action } as any }); toast(`Server ${action} scheduled`); }
+        catch (e: any) { toast(e.message, 'err'); }
+      },
+    });
   };
 
   return (
@@ -449,6 +533,14 @@ export function PackagesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
           </div>
         </Panel>
       </div>
+      <ConfirmDialog
+        open={!!confirmPkg}
+        title={confirmPkg?.title || ''}
+        message={confirmPkg?.message || ''}
+        confirmLabel="Confirm"
+        onConfirm={async () => { if (confirmPkg) await confirmPkg.onConfirm(); }}
+        onClose={() => setConfirmPkg(null)}
+      />
     </div>
   );
 }

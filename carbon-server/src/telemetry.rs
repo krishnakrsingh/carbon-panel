@@ -48,6 +48,7 @@ pub struct TelemetrySnapshot {
     pub cpu_freq_khz: Option<u64>,
     pub cpu_temp_mc: Option<i64>,
     pub wireless_iface: Option<String>,
+    pub reboot_required: bool,
 }
 
 fn read_trimmed(path: &str) -> Option<String> {
@@ -236,7 +237,18 @@ pub fn collect_snapshot(prev_cpu: (u64, u64)) -> (TelemetrySnapshot, (u64, u64))
         .unwrap_or(1);
 
     let snap = TelemetrySnapshot {
-        hostname: read_trimmed("/etc/hostname").unwrap_or_else(|| "uno-q".to_string()),
+        hostname: read_trimmed("/etc/hostname")
+            .or_else(|| {
+                std::env::var("HOSTNAME")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| {
+                std::env::var("COMPUTERNAME")
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .unwrap_or_default(),
         os_name: read_os_name(),
         kernel: read_trimmed("/proc/sys/kernel/osrelease").unwrap_or_default(),
         arch: std::env::consts::ARCH,
@@ -254,6 +266,7 @@ pub fn collect_snapshot(prev_cpu: (u64, u64)) -> (TelemetrySnapshot, (u64, u64))
         wireless_iface: Path::new("/sys/class/net/wlan0")
             .exists()
             .then(|| "wlan0".to_string()),
+        reboot_required: Path::new("/var/run/reboot-required").exists(),
     };
 
     (snap, cur_cpu)

@@ -14,6 +14,16 @@ export interface TelemetrySnapshot {
   cpu_freq_khz?: number;
   cpu_temp_mc?: number;
   wireless_iface?: string;
+  reboot_required?: boolean;
+}
+
+export interface EnvField {
+  key: string;
+  label: string;
+  kind: 'secret' | 'text' | 'port' | 'domain' | 'bool' | string;
+  default: string;
+  required: boolean;
+  help: string;
 }
 
 export interface StackTemplate {
@@ -24,6 +34,9 @@ export interface StackTemplate {
   port: string;
   color: string;
   yaml: string;
+  env_schema?: EnvField[];
+  custom?: boolean;
+  source_url?: string;
 }
 
 export interface ToastItem {

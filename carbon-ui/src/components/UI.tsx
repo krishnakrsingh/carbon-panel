@@ -212,6 +212,65 @@ export function EmptyState({
   );
 }
 
+export function ConfirmDialog({
+  open,
+  title,
+  message,
+  confirmLabel = 'Confirm',
+  danger = true,
+  onConfirm,
+  onClose,
+}: {
+  open: boolean;
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  danger?: boolean;
+  onConfirm: () => void | Promise<void>;
+  onClose: () => void;
+}) {
+  return (
+    <Modal
+      open={open}
+      title={title}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button
+            variant={danger ? 'danger' : 'primary'}
+            onClick={async () => {
+              await onConfirm();
+              onClose();
+            }}
+          >
+            {confirmLabel}
+          </Button>
+        </>
+      }
+    >
+      <p className="text-[13px] leading-relaxed text-[#4d4d4d]">{message}</p>
+    </Modal>
+  );
+}
+
+export function TableSkeleton({ rows = 5, cols = 4 }: { rows?: number; cols?: number }) {
+  return (
+    <div className="animate-pulse divide-y divide-[#ebebeb] px-4">
+      {Array.from({ length: rows }).map((_, r) => (
+        <div key={r} className="flex items-center gap-4 py-3">
+          {Array.from({ length: cols }).map((__, c) => (
+            <div
+              key={c}
+              className={`h-3 rounded bg-[#ebebeb] dark:bg-[#262626] ${c === 0 ? 'w-1/4' : 'flex-1'}`}
+            />
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function ToastStack({ items }: { items: ToastItem[] }) {
   return (
     <div className="fixed right-5 bottom-5 z-[80] flex flex-col gap-2">

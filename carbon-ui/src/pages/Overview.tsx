@@ -8,9 +8,27 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowUpRight, Rocket, TerminalSquare } from 'lucide-react';
+import { ArrowUpRight, Pin, Plus, Rocket, TerminalSquare, X } from 'lucide-react';
 import { api, fmtBytes, fmtUptime, type PageId, type TelemetrySnapshot } from '../lib/api';
 import { Button, Panel, StatusDot } from '../components/UI';
+
+const PINNABLE_PAGES: Array<{ id: PageId; label: string }> = [
+  { id: 'sites', label: 'Websites' },
+  { id: 'apps', label: 'App Store' },
+  { id: 'containers', label: 'Containers' },
+  { id: 'databases', label: 'Databases' },
+  { id: 'deploys', label: 'Deployments' },
+  { id: 'tunnels', label: 'Tunnels' },
+  { id: 'monitors', label: 'Monitors' },
+  { id: 'security', label: 'Security' },
+  { id: 'files', label: 'Files' },
+  { id: 'backups', label: 'Backups' },
+  { id: 'terminal', label: 'Terminal' },
+  { id: 'cron', label: 'Cron Jobs' },
+  { id: 'settings', label: 'Settings' },
+];
+
+const DEFAULT_PINS: PageId[] = ['apps', 'containers', 'databases', 'deploys'];
 
 export interface HistoryPoint {
   time: string;
@@ -59,6 +77,25 @@ export function OverviewPage({
   const [profile, setProfile] = useState<any>(null);
   const [hasAgent, setHasAgent] = useState(false);
   const [hasProject, setHasProject] = useState(false);
+  const [pins, setPins] = useState<PageId[]>(() => {
+    try {
+      const raw = localStorage.getItem('carbon_dashboard_pins');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return DEFAULT_PINS;
+  });
+  const [pinMenuOpen, setPinMenuOpen] = useState(false);
+
+  const togglePin = (id: PageId) => {
+    setPins((prev) => {
+      const next = prev.includes(id) ? prev.filter((p) => p !== id) : [...prev, id];
+      try { localStorage.setItem('carbon_dashboard_pins', JSON.stringify(next)); } catch {}
+      return next;
+    });
+  };
 
   useEffect(() => {
     api<any>('/api/system/profile').then(setProfile).catch(() => {});
@@ -196,6 +233,76 @@ export function OverviewPage({
           </div>
         </Panel>
       )}
+
+      {/* Non-Linux Dev Environment Notice (QA-05) */}
+      {telemetry && /windows/i.test(telemetry.os_name || '') && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[9px] border border-[#e5e5e5] bg-[#fafafa] px-3.5 py-2.5 text-[12px] text-[#4d4d4d]">
+          <span>
+            <strong className="font-semibold text-[#171717]">Development mode (Windows host):</strong>{' '}
+            Linux telemetry, Docker, Nginx, systemd, and iptables require a Linux server — UI flows remain testable locally.
+          </span>
+          <span className="rounded-full border border-[#ebebeb] bg-white px-2 py-0.5 font-mono text-[10.5px] text-[#8f8f8f]">
+            {telemetry.arch}
+          </span>
+        </div>
+      )}
+
+      {/* Pinned Shortcuts (UX-06) */}
+      <div className="mb-4 flex flex-wrap items-center gap-1.5">
+        <span className="mr-1 inline-flex items-center gap-1 font-mono text-[10.5px] uppercase tracking-wider text-[#8f8f8f]">
+          <Pin className="h-3 w-3" /> Pinned
+        </span>
+        {pins.map((pid) => {
+          const meta = PINNABLE_PAGES.find((p) => p.id === pid);
+          if (!meta) return null;
+          return (
+            <div key={pid} className="inline-flex items-center rounded-full border border-[#ebebeb] bg-white text-[12px] shadow-[0_1px_1px_rgba(0,0,0,0.02)]">
+              <button
+                type="button"
+                onClick={() => onJump(pid)}
+                className="px-2.5 py-1 font-medium text-[#171717] hover:text-[#0070f3]"
+              >
+                {meta.label}
+              </button>
+              <button
+                type="button"
+                aria-label={`Unpin ${meta.label}`}
+                onClick={() => togglePin(pid)}
+                className="border-l border-[#f0f0f0] px-1.5 py-1 text-[#a1a1a1] hover:text-[#c50000]"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </div>
+          );
+        })}
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setPinMenuOpen((v) => !v)}
+            className="inline-flex items-center gap-1 rounded-full border border-dashed border-[#d4d4d4] px-2.5 py-1 text-[11.5px] text-[#666] hover:border-[#171717] hover:text-[#171717]"
+          >
+            <Plus className="h-3 w-3" /> Pin
+          </button>
+          {pinMenuOpen && (
+            <div className="absolute top-8 left-0 z-30 w-44 rounded-[8px] border border-[#ebebeb] bg-white p-1.5 shadow-[0_8px_24px_rgba(0,0,0,0.1)]">
+              {PINNABLE_PAGES.map((p) => {
+                const pinned = pins.includes(p.id);
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => togglePin(p.id)}
+                    className="flex w-full items-center justify-between rounded-[5px] px-2.5 py-1.5 text-left text-[12px] hover:bg-[#f5f5f5]"
+                  >
+                    <span>{p.label}</span>
+                    {pinned && <span className="font-mono text-[10px] text-[#059669]">pinned</span>}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
 
       {/* Unified 4-Column Metric Strip */}
       <div className="mb-4 grid grid-cols-2 overflow-hidden rounded-[10px] border border-[#ebebeb] bg-white shadow-[0_1px_1px_rgba(0,0,0,0.03)] lg:grid-cols-4">

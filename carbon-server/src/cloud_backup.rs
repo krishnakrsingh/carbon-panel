@@ -356,6 +356,131 @@ pub async fn test_destination(AxumPath(id): AxumPath<String>) -> impl IntoRespon
     }
 }
 
+/// Lists files in a configured rclone cloud destination (`BKP-05`).
+pub async fn list_remote_files(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+    if !rclone_installed() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "rclone is not installed on this host" })),
+        )
+            .into_response();
+    }
+    let Some(dest) = load_dests().into_iter().find(|d| d.id == id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "destination not found" })),
+        )
+            .into_response();
+    };
+    let remote_target = format!("{}:{}", dest.name, dest.bucket_or_path);
+    let conf = rclone_conf_path();
+    let res = tokio::task::spawn_blocking(move || {
+        Command::new("rclone")
+            .args([
+                "--config",
+                conf.to_string_lossy().as_ref(),
+                "lsjson",
+                "--files-only",
+                &remote_target,
+            ])
+            .output()
+    })
+    .await;
+    match res {
+        Ok(Ok(o)) if o.status.success() => {
+            let parsed: serde_json::Value =
+                serde_json::from_slice(&o.stdout).unwrap_or_else(|_| serde_json::json!([]));
+            Json(serde_json::json!({ "files": parsed })).into_response()
+        }
+        Ok(Ok(o)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim() })),
+        )
+            .into_response(),
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "rclone listing failed" })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct DownloadRemoteBody {
+    pub file: String,
+}
+
+/// Downloads a chosen remote snapshot into the local backup directory (`BKP-05`).
+pub async fn download_remote_file(
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<DownloadRemoteBody>,
+) -> impl IntoResponse {
+    if !rclone_installed() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "rclone is not installed on this host" })),
+        )
+            .into_response();
+    }
+    let file = body.file.trim();
+    if file.is_empty() || file.contains('/') || file.contains('\\') || file.contains("..") {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid remote filename" })),
+        )
+            .into_response();
+    }
+    let Some(dest) = load_dests().into_iter().find(|d| d.id == id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "destination not found" })),
+        )
+            .into_response();
+    };
+    let remote_file = format!(
+        "{}:{}/{}",
+        dest.name,
+        dest.bucket_or_path.trim_end_matches('/'),
+        file
+    );
+    let local_dst = crate::paths::backup_dir().join(file);
+    let _ = fs::create_dir_all(crate::paths::backup_dir());
+    let conf = rclone_conf_path();
+    let dst_str = local_dst.to_string_lossy().to_string();
+    let res = tokio::task::spawn_blocking(move || {
+        Command::new("rclone")
+            .args([
+                "--config",
+                conf.to_string_lossy().as_ref(),
+                "copyto",
+                &remote_file,
+                &dst_str,
+            ])
+            .output()
+    })
+    .await;
+    match res {
+        Ok(Ok(o)) if o.status.success() => {
+            crate::activity::record(
+                "backup.cloud",
+                &format!("downloaded {file} from {}", dest.name),
+                "ok",
+            );
+            Json(serde_json::json!({ "ok": true, "name": file })).into_response()
+        }
+        Ok(Ok(o)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim() })),
+        )
+            .into_response(),
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "rclone download failed" })),
+        )
+            .into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

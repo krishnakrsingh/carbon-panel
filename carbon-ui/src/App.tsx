@@ -2,14 +2,17 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   Archive,
+  Bell,
   Bot,
   Box,
   Clock,
   Cpu,
   Database,
+  ExternalLink,
   FolderOpen,
   GitBranch,
   Globe,
+  Keyboard,
   LayoutDashboard,
   LayoutTemplate,
   Menu,
@@ -28,6 +31,7 @@ import {
 } from 'lucide-react';
 import { api, setAuthExpiredHandler, type PageId, type TelemetrySnapshot, type ToastItem } from './lib/api';
 import { StatusDot, ToastStack } from './components/UI';
+import { LoginScreen, SetupScreen, type SetupCompletion } from './components/AuthScreen';
 import type { HistoryPoint } from './pages/Overview';
 
 // Route-level code splitting: each page is its own chunk so the initial
@@ -122,10 +126,12 @@ export function App() {
   const [setupPass2, setSetupPass2] = useState('');
   const [setupBind, setSetupBind] = useState('127.0.0.1:18080');
   const [setupToken, setSetupToken] = useState('');
+  const [setupTokenRequired, setSetupTokenRequired] = useState(true);
   const [setupMode, setSetupMode] = useState<'direct' | 'tunnel'>('direct');
   const [setupCfEnabled, setSetupCfEnabled] = useState(false);
   const [setupErr, setSetupErr] = useState('');
   const [setupBusy, setSetupBusy] = useState(false);
+  const [setupComplete, setSetupComplete] = useState<SetupCompletion | null>(null);
   const [profile, setProfile] = useState<{ exposure_mode: 'direct' | 'tunnel'; cloudflare_enabled: boolean }>({
     exposure_mode: 'direct',
     cloudflare_enabled: false,
@@ -135,6 +141,13 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState('');
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [bellOpen, setBellOpen] = useState(false);
+  const [notifs, setNotifs] = useState<any[]>([]);
+  const [remoteHosts, setRemoteHosts] = useState<any[]>([]);
+  const [hostsOpen, setHostsOpen] = useState(false);
+  const [versionInfo, setVersionInfo] = useState<any>(null);
+  const [updateOpen, setUpdateOpen] = useState(false);
   const [searchHits, setSearchHits] = useState<{ kind: string; label: string; detail: string; page: PageId }[]>([]);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
@@ -195,13 +208,18 @@ export function App() {
     setAuthExpiredHandler(() => setUser(null));
     api<{ username?: string; initialized?: boolean; exposure_mode?: 'direct' | 'tunnel'; cloudflare_enabled?: boolean }>('/api/auth/me')
       .then((d) => {
-        setInitialized(d?.initialized !== false);
+        const isInit = d?.initialized !== false;
+        setInitialized(isInit);
         setUser(d?.username || null);
         if (d?.username) {
           setProfile({
             exposure_mode: d.exposure_mode === 'tunnel' ? 'tunnel' : 'direct',
             cloudflare_enabled: !!d.cloudflare_enabled,
           });
+        } else if (!isInit) {
+          api<{ setup_token_required?: boolean }>('/api/auth/setup/status')
+            .then((s) => setSetupTokenRequired(s?.setup_token_required !== false))
+            .catch(() => {});
         }
       })
       .catch(() => setUser(null))
@@ -234,13 +252,31 @@ export function App() {
   }, [user]);
 
   useEffect(() => {
+    if (!user) return;
+    api<any>('/api/system/version').then(setVersionInfo).catch(() => {});
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    api<any[]>('/api/notifications').then((d) => setNotifs(Array.isArray(d) ? d : [])).catch(() => {});
+    api<any>('/api/hosts').then((d) => setRemoteHosts(Array.isArray(d?.hosts) ? d.hosts : [])).catch(() => {});
+  }, [user, page]);
+
+  useEffect(() => {
     const h = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setCmdQuery('');
         setCmdOpen((v) => !v);
       }
-      if (e.key === 'Escape') setCmdOpen(false);
+      if (e.key === '?' && !e.ctrlKey && !e.metaKey) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+          e.preventDefault();
+          setShortcutsOpen((v) => !v);
+        }
+      }
+      if (e.key === 'Escape') { setCmdOpen(false); setShortcutsOpen(false); setBellOpen(false); setHostsOpen(false); }
     };
     window.addEventListener('keydown', h);
     return () => window.removeEventListener('keydown', h);
@@ -257,9 +293,11 @@ export function App() {
     () =>
       NAV_GROUPS.map((g) => ({
         ...g,
-        items: g.items.map((item) => (item.id === 'tunnels' ? { ...item, label: edgeLabel } : item)),
+        items: g.items
+          .filter((item) => item.id !== 'hardware' || !!telemetry?.wireless_iface)
+          .map((item) => (item.id === 'tunnels' ? { ...item, label: edgeLabel } : item)),
       })),
-    [edgeLabel],
+    [edgeLabel, telemetry?.wireless_iface],
   );
   const allNav = useMemo(
     () => navGroups.flatMap((g) => g.items.map((i) => ({ ...i, group: g.label }))),
@@ -328,9 +366,10 @@ export function App() {
         exposure_mode: setupMode,
         cloudflare_enabled: setupMode === 'tunnel' ? true : setupCfEnabled,
       });
-      setInitialized(true);
-      setUser(res.username || setupUser.trim());
-      window.alert('Admin account created. Restart the carbon service (sudo systemctl restart carbon) to apply the chosen bind address, then you are signed in.');
+      setSetupComplete({
+        username: res.username || setupUser.trim(),
+        restartRequired: res.restart_required !== false,
+      });
     } catch (err: any) {
       setSetupErr(err.message || 'Setup failed');
     } finally {
@@ -338,176 +377,57 @@ export function App() {
     }
   };
 
-  if (!initialized) {
+  if (!initialized || setupComplete) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#fafafa] p-6">
-        <form onSubmit={handleSetup} className="w-full max-w-[380px] rounded-[16px] border border-[#ebebeb] bg-white p-8 shadow-[0_8px_28px_rgba(0,0,0,0.08)]">
-          <div className="mb-2 flex items-center gap-2.5">
-            <img src="/logo.jpg" alt="Carbon" className="h-9 w-9 rounded-[8px] border border-[#ebebeb]" />
-            <div className="font-mono text-[11px] font-medium uppercase tracking-[0.06em] text-[#666]">Carbon · First-run setup</div>
-          </div>
-          <h1 className="text-[22px] font-semibold tracking-[-0.6px]">Create your admin account</h1>
-          <p className="mb-5 mt-1 text-[13px] text-[#8f8f8f]">This panel has no config yet. Choose credentials — this form stops working once an account exists. Finish promptly: setup mode is only safe on a trusted network.</p>
-          {setupErr && (
-            <div className="mb-4 rounded-[6px] border border-[#fbd5d5] bg-[#fff5f5] px-3 py-2 text-[12.5px] text-[#c50000]">{setupErr}</div>
-          )}
-          <label className="mb-3.5 block">
-            <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Username</span>
-            <input value={setupUser} onChange={(e) => setSetupUser(e.target.value)} required autoComplete="username" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13.5px] outline-none focus:border-[#171717]" />
-          </label>
-          <label className="mb-3.5 block">
-            <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Password (12+ characters)</span>
-            <input type="password" value={setupPass} onChange={(e) => setSetupPass(e.target.value)} required minLength={12} autoComplete="new-password" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13.5px] outline-none focus:border-[#171717]" />
-          </label>
-          <label className="mb-3.5 block">
-            <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Confirm password</span>
-            <input type="password" value={setupPass2} onChange={(e) => setSetupPass2(e.target.value)} required minLength={12} autoComplete="new-password" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13.5px] outline-none focus:border-[#171717]" />
-          </label>
-          <label className="mb-3.5 block">
-            <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">One-time setup token</span>
-            <input
-              value={setupToken}
-              onChange={(e) => setSetupToken(e.target.value)}
-              required
-              autoComplete="off"
-              placeholder="Paste token from journalctl -u carbon"
-              className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px] outline-none focus:border-[#171717]"
-            />
-          </label>
-          <div className="mb-4">
-            <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Where is this server?</span>
-            <div className="grid grid-cols-1 gap-2">
-              <button
-                type="button"
-                onClick={() => setSetupMode('direct')}
-                className={`rounded-[8px] border px-3 py-2 text-left text-[12.5px] transition-colors ${
-                  setupMode === 'direct' ? 'border-[#171717] bg-[#f7f7f7]' : 'border-[#ebebeb] hover:bg-[#fafafa]'
-                }`}
-              >
-                <span className="block font-medium text-[#171717]">Public VPS (Recommended)</span>
-                <span className="block text-[11.5px] text-[#8f8f8f]">I have a public IP. Use Nginx + free Let's Encrypt HTTPS.</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setSetupMode('tunnel'); setSetupCfEnabled(true); }}
-                className={`rounded-[8px] border px-3 py-2 text-left text-[12.5px] transition-colors ${
-                  setupMode === 'tunnel' ? 'border-[#171717] bg-[#f7f7f7]' : 'border-[#ebebeb] hover:bg-[#fafafa]'
-                }`}
-              >
-                <span className="block font-medium text-[#171717]">Home PC / Behind NAT (Free Tunnel)</span>
-                <span className="block text-[11.5px] text-[#8f8f8f]">No public IP or open ports. Use free Cloudflare Tunnel.</span>
-              </button>
-            </div>
-            {setupMode === 'direct' && (
-              <label className="mt-2 flex cursor-pointer items-center gap-2 text-[11.5px] text-[#666]">
-                <input
-                  type="checkbox"
-                  checked={setupCfEnabled}
-                  onChange={(e) => setSetupCfEnabled(e.target.checked)}
-                />
-                <span>Also enable Cloudflare Tunnel alongside Nginx (you can toggle this anytime in Settings)</span>
-              </label>
-            )}
-          </div>
-          <label className="mb-5 block">
-            <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Listen address (applies after service restart)</span>
-            <select value={setupBind} onChange={(e) => setSetupBind(e.target.value)} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13.5px] outline-none focus:border-[#171717]">
-              <option value="127.0.0.1:18080">Loopback only — 127.0.0.1:18080 (recommended, use a tunnel)</option>
-              <option value="0.0.0.0:18080">All interfaces — 0.0.0.0:18080 (trusted LAN only)</option>
-            </select>
-          </label>
-          <button type="submit" disabled={setupBusy} className="h-10 w-full rounded-full bg-[#171717] text-[13.5px] font-medium text-white transition-colors hover:bg-[#2b2b2b] disabled:opacity-50">
-            {setupBusy ? 'Creating…' : 'Create admin account'}
-          </button>
-        </form>
-      </div>
+      <SetupScreen
+        darkMode={darkMode}
+        onToggleDark={() => setDarkMode((v) => !v)}
+        setupUser={setupUser}
+        setSetupUser={setSetupUser}
+        setupPass={setupPass}
+        setSetupPass={setSetupPass}
+        setupPass2={setupPass2}
+        setSetupPass2={setSetupPass2}
+        setupBind={setupBind}
+        setSetupBind={setSetupBind}
+        setupToken={setupToken}
+        setSetupToken={setSetupToken}
+        setupTokenRequired={setupTokenRequired}
+        setupMode={setupMode}
+        setSetupMode={setSetupMode}
+        setupCfEnabled={setupCfEnabled}
+        setSetupCfEnabled={setSetupCfEnabled}
+        setupErr={setupErr}
+        setSetupErr={setSetupErr}
+        setupBusy={setupBusy}
+        setupComplete={setupComplete}
+        onSubmit={handleSetup}
+        onEnterDashboard={() => {
+          const uname = setupComplete?.username || setupUser.trim();
+          setSetupComplete(null);
+          setInitialized(true);
+          setUser(uname);
+        }}
+      />
     );
   }
 
   if (!user) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#fafafa] p-6">
-        <div className="grid w-full max-w-[900px] grid-cols-1 overflow-hidden rounded-[16px] border border-[#ebebeb] bg-white shadow-[0_8px_28px_rgba(0,0,0,0.08)] md:grid-cols-2">
-          <div className="relative flex min-h-[260px] flex-col justify-between overflow-hidden border-b border-[#ebebeb] bg-[#fafafa] p-9 md:border-r md:border-b-0">
-            <div className="login-mesh pointer-events-none absolute -inset-16" />
-            <div className="relative z-10">
-              <div className="mb-3 font-mono text-[11px] font-medium uppercase tracking-[0.06em] text-[#666]">Carbon · Control Plane</div>
-              <h2 className="text-[30px] font-semibold leading-[1.15] tracking-[-1.2px] text-[#171717]">
-                Every service, container, and log in one place.
-              </h2>
-              <p className="mt-3 text-[13.5px] leading-relaxed text-[#4d4d4d]">
-                App Store, Docker Engine, Processes, Journald, Firewall, Backups, Files, Shell, and Cloudflare Tunnels.
-              </p>
-            </div>
-            <div className="relative z-10 flex items-center gap-3 border-t border-black/10 pt-4">
-              <img src="/logo.jpg" alt="Carbon Panel" className="h-7 w-7 rounded-[6px] border border-[#ebebeb]" />
-              <div>
-                <div className="text-[13.5px] font-semibold text-[#171717]">Carbon Panel</div>
-                <div className="text-[11.5px] text-[#666]">Self-hosted Linux management</div>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-center p-9">
-            <form onSubmit={handleLogin} className="w-full max-w-[300px]">
-              <div className="mb-2 font-mono text-[11px] font-medium uppercase tracking-[0.06em] text-[#8f8f8f]">Sign In</div>
-              <h1 className="text-[24px] font-semibold tracking-[-0.6px] text-[#171717]">Welcome back</h1>
-              <p className="mb-6 mt-1 text-[13px] text-[#8f8f8f]">Authenticate to manage this host.</p>
-              {loginErr && (
-                <div className="mb-4 rounded-[6px] border border-[#fbd5d5] bg-[#fff5f5] px-3 py-2 text-[12.5px] text-[#c50000]">
-                  {loginErr}
-                </div>
-              )}
-              <label className="mb-3.5 block">
-                <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Username</span>
-                <input
-                  value={loginUser}
-                  onChange={(e) => setLoginUser(e.target.value)}
-                  required
-                  autoComplete="username"
-                  placeholder="Enter username"
-                  className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13.5px] outline-none focus:border-[#171717]"
-                />
-              </label>
-              <label className="mb-5 block">
-                <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Password</span>
-                <input
-                  type="password"
-                  value={loginPass}
-                  onChange={(e) => setLoginPass(e.target.value)}
-                  required
-                  autoComplete="current-password"
-                  placeholder="Enter password"
-                  className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13.5px] outline-none focus:border-[#171717]"
-                />
-              </label>
-              {needTotp && (
-                <label className="mb-5 block">
-                  <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Authenticator code</span>
-                  <input
-                    value={loginTotp}
-                    onChange={(e) => setLoginTotp(e.target.value)}
-                    autoComplete="one-time-code"
-                    inputMode="text"
-                    placeholder="123456 or recovery code"
-                    className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13.5px] outline-none focus:border-[#171717]"
-                  />
-                </label>
-              )}
-              <button
-                type="submit"
-                disabled={loginBusy}
-                className="h-10 w-full rounded-full bg-[#171717] text-[13.5px] font-medium text-white transition-colors hover:bg-[#2b2b2b] disabled:opacity-50"
-              >
-                {loginBusy ? 'Signing in…' : 'Sign in'}
-              </button>
-              <div className="mt-6 border-t border-[#ebebeb] pt-3 font-mono text-[11px] text-[#8f8f8f]">
-                Carbon Panel · Private Server Control
-              </div>
-            </form>
-          </div>
-        </div>
-      </div>
+      <LoginScreen
+        darkMode={darkMode}
+        onToggleDark={() => setDarkMode((v) => !v)}
+        loginUser={loginUser}
+        setLoginUser={setLoginUser}
+        loginPass={loginPass}
+        setLoginPass={setLoginPass}
+        loginTotp={loginTotp}
+        setLoginTotp={setLoginTotp}
+        needTotp={needTotp}
+        loginErr={loginErr}
+        loginBusy={loginBusy}
+        onSubmit={handleLogin}
+      />
     );
   }
 
@@ -562,11 +482,43 @@ export function App() {
           ))}
         </nav>
 
-        <div className="border-t border-[#ebebeb] bg-[#fafafa] px-3.5 py-3">
-          <div className="mb-1.5 flex items-center gap-2 font-mono text-[11.5px] font-medium text-[#171717]">
-            <StatusDot active={!!telemetry} />
-            <span className="truncate">{telemetry?.hostname || 'Connecting…'}</span>
-          </div>
+        <div className="relative border-t border-[#ebebeb] bg-[#fafafa] px-3.5 py-3">
+          <button
+            type="button"
+            onClick={() => (remoteHosts.length > 0 ? setHostsOpen((v) => !v) : jump('settings'))}
+            className="mb-1.5 flex w-full items-center justify-between gap-2 rounded-[5px] py-0.5 font-mono text-[11.5px] font-medium text-[#171717] hover:text-[#0070f3]"
+            title={remoteHosts.length > 0 ? 'Switch remote host' : 'Add remote hosts in Settings'}
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <StatusDot active={!!telemetry} />
+              <span className="truncate">{telemetry?.hostname || 'Connecting…'}</span>
+            </span>
+            {remoteHosts.length > 0 && <Server className="h-3 w-3 shrink-0 text-[#8f8f8f]" />}
+          </button>
+          {hostsOpen && remoteHosts.length > 0 && (
+            <div className="absolute right-2 bottom-full left-2 z-40 mb-1 overflow-hidden rounded-[8px] border border-[#ebebeb] bg-white shadow-[0_8px_24px_rgba(0,0,0,0.12)]">
+              <div className="border-b border-[#ebebeb] px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.06em] text-[#8f8f8f]">Remote Hosts</div>
+              {remoteHosts.map((h) => (
+                <a
+                  key={h.id}
+                  href={h.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex items-center justify-between gap-2 px-3 py-2 text-[12px] text-[#171717] hover:bg-[#fafafa]"
+                >
+                  <span className="truncate font-medium">{h.name}</span>
+                  <ExternalLink className="h-3 w-3 shrink-0 text-[#8f8f8f]" />
+                </a>
+              ))}
+              <button
+                type="button"
+                onClick={() => { setHostsOpen(false); jump('settings'); }}
+                className="block w-full border-t border-[#ebebeb] px-3 py-1.5 text-left text-[11.5px] font-medium text-[#0070f3] hover:bg-[#fafafa]"
+              >
+                Manage hosts →
+              </button>
+            </div>
+          )}
           <div className="flex items-center justify-between text-[11.5px] text-[#8f8f8f]">
             <span className="truncate font-mono">{user}</span>
             <div className="flex items-center gap-2">
@@ -604,16 +556,84 @@ export function App() {
               <span className="font-semibold text-[#171717]">{currentMeta?.label}</span>
             </div>
           </div>
-          <button
-            onClick={() => { setCmdQuery(''); setCmdOpen(true); }}
-            className="inline-flex h-8 items-center gap-3 rounded-[6px] border border-[#ebebeb] bg-white px-2.5 text-[12px] text-[#8f8f8f] shadow-[0_1px_1px_rgba(0,0,0,0.03)] hover:border-[#d4d4d4] hover:text-[#171717]"
-          >
-            <span className="inline-flex items-center gap-1.5"><Search className="h-3.5 w-3.5" /> Jump to…</span>
-            <kbd className="rounded border border-[#ebebeb] bg-[#fafafa] px-1.5 py-0.5 font-mono text-[10px] text-[#666]">Ctrl K</kbd>
-          </button>
+          <div className="relative flex items-center gap-2">
+            {versionInfo?.update_available && (
+              <button
+                type="button"
+                onClick={() => setUpdateOpen(true)}
+                className="hidden h-7 items-center gap-1.5 rounded-full border border-[#bfdbfe] bg-[#eff6ff] px-2.5 text-[11.5px] font-medium text-[#1d4ed8] hover:bg-[#dbeafe] sm:inline-flex"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-[#2563eb]" />
+                Update {versionInfo.latest}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShortcutsOpen(true)}
+              title="Keyboard shortcuts (?)"
+              className="hidden h-8 w-8 items-center justify-center rounded-[6px] border border-[#ebebeb] bg-white text-[#666] hover:border-[#d4d4d4] hover:text-[#171717] sm:inline-flex"
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setBellOpen((v) => !v)}
+              title="Notifications"
+              className="relative inline-flex h-8 w-8 items-center justify-center rounded-[6px] border border-[#ebebeb] bg-white text-[#666] hover:border-[#d4d4d4] hover:text-[#171717]"
+            >
+              <Bell className="h-3.5 w-3.5" />
+              {notifs.filter((n) => !n.read).length > 0 && (
+                <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#c50000] px-1 font-mono text-[9.5px] font-semibold text-white">
+                  {notifs.filter((n) => !n.read).length}
+                </span>
+              )}
+            </button>
+            {bellOpen && (
+              <div className="absolute top-10 right-0 z-40 w-80 overflow-hidden rounded-[10px] border border-[#ebebeb] bg-white shadow-[0_12px_32px_rgba(0,0,0,0.14)]">
+                <div className="flex items-center justify-between border-b border-[#ebebeb] px-3.5 py-2">
+                  <span className="text-[12.5px] font-semibold text-[#171717]">Notifications</span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await Promise.all(notifs.filter((n) => !n.read).map((n) => api(`/api/notifications/${encodeURIComponent(n.id)}/read`, { method: 'POST' }).catch(() => {})));
+                      setNotifs((p) => p.map((n) => ({ ...n, read: true })));
+                    }}
+                    className="text-[11px] font-medium text-[#0070f3] hover:underline"
+                  >
+                    Mark all read
+                  </button>
+                </div>
+                <div className="max-h-72 divide-y divide-[#ebebeb] overflow-y-auto">
+                  {notifs.length === 0 ? (
+                    <div className="px-4 py-6 text-center text-[12px] text-[#8f8f8f]">No notifications.</div>
+                  ) : notifs.slice(0, 8).map((n) => (
+                    <div key={n.id} className={`px-3.5 py-2.5 text-[12px] ${n.read ? 'opacity-70' : ''}`}>
+                      <div className="font-medium text-[#171717]">{n.title}</div>
+                      <div className="mt-0.5 text-[#666]">{n.detail}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            <button
+              onClick={() => { setCmdQuery(''); setCmdOpen(true); }}
+              className="inline-flex h-8 items-center gap-3 rounded-[6px] border border-[#ebebeb] bg-white px-2.5 text-[12px] text-[#8f8f8f] shadow-[0_1px_1px_rgba(0,0,0,0.03)] hover:border-[#d4d4d4] hover:text-[#171717]"
+            >
+              <span className="inline-flex items-center gap-1.5"><Search className="h-3.5 w-3.5" /> Jump to…</span>
+              <kbd className="rounded border border-[#ebebeb] bg-[#fafafa] px-1.5 py-0.5 font-mono text-[10px] text-[#666]">Ctrl K</kbd>
+            </button>
+          </div>
         </header>
 
         <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-5 pb-20 md:px-6 md:pb-8">
+          {telemetry?.reboot_required && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[#fde68a] bg-[#fffbeb] px-3.5 py-2 text-[12.5px] text-[#92400e]">
+              <span>A system reboot is required to finish applying kernel or security updates.</span>
+              <button type="button" onClick={() => jump('packages')} className="font-semibold underline hover:no-underline">
+                Open Packages &amp; Power →
+              </button>
+            </div>
+          )}
           <React.Suspense fallback={<div className="py-10 text-center text-[13px] text-[#8f8f8f]">Loading…</div>}>
           {page === 'overview' && <OverviewPage telemetry={telemetry} history={history} onJump={jump} />}
           {page === 'apps' && <AppStorePage toast={toast} onJump={jump} />}
@@ -691,6 +711,30 @@ export function App() {
                   </button>
                 );
               })}
+              {!cmdQuery.trim() && (
+                <>
+                  <div className="mt-1.5 border-t border-[#ebebeb] px-3 pt-2 pb-1 font-mono text-[10px] uppercase tracking-[0.06em] text-[#8f8f8f]">
+                    Quick Actions
+                  </div>
+                  {[
+                    { label: 'Deploy an App', hint: 'App Store', run: () => jump('apps') },
+                    { label: 'Create Website / SSL', hint: 'Websites', run: () => jump('sites') },
+                    { label: 'Create Backup Snapshot', hint: 'Backups', run: () => jump('backups') },
+                    { label: 'Open Web Terminal', hint: 'Shell', run: () => jump('terminal') },
+                    { label: darkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode', hint: 'Theme', run: () => { setDarkMode((v) => !v); setCmdOpen(false); } },
+                    { label: 'Keyboard Shortcuts', hint: '?', run: () => { setCmdOpen(false); setShortcutsOpen(true); } },
+                  ].map((qa) => (
+                    <button
+                      key={qa.label}
+                      onClick={qa.run}
+                      className="flex w-full items-center justify-between rounded-[6px] px-3 py-1.5 text-[12.5px] text-[#4d4d4d] hover:bg-[#f2f2f2] hover:text-[#171717]"
+                    >
+                      <span>{qa.label}</span>
+                      <span className="font-mono text-[10.5px] text-[#8f8f8f]">{qa.hint}</span>
+                    </button>
+                  ))}
+                </>
+              )}
               {searchHits.length > 0 && (
                 <>
                   <div className="mt-1.5 border-t border-[#ebebeb] px-3 pt-2 pb-1 font-mono text-[10px] uppercase tracking-[0.06em] text-[#8f8f8f]">
@@ -711,6 +755,52 @@ export function App() {
                   ))}
                 </>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {shortcutsOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[2px]" onClick={() => setShortcutsOpen(false)}>
+          <div className="w-full max-w-sm overflow-hidden rounded-[12px] border border-[#ebebeb] bg-white shadow-[0_12px_36px_rgba(0,0,0,0.16)]" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-[#ebebeb] px-4 py-3">
+              <span className="text-[14px] font-semibold text-[#171717]">Keyboard Shortcuts</span>
+              <button onClick={() => setShortcutsOpen(false)} className="rounded p-1 text-[#8f8f8f] hover:bg-[#f2f2f2]"><X className="h-4 w-4" /></button>
+            </div>
+            <div className="divide-y divide-[#ebebeb] px-4 py-1 text-[13px]">
+              {[
+                ['Ctrl + K', 'Command palette & global search'],
+                ['?', 'Toggle this shortcut guide'],
+                ['Ctrl + S', 'Save file inside editor'],
+                ['Esc', 'Close active modal / drawer'],
+              ].map(([k, desc]) => (
+                <div key={k} className="flex items-center justify-between py-2.5">
+                  <span className="text-[#4d4d4d]">{desc}</span>
+                  <kbd className="rounded border border-[#ebebeb] bg-[#fafafa] px-2 py-0.5 font-mono text-[11px] text-[#171717]">{k}</kbd>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {updateOpen && versionInfo && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[2px]" onClick={() => setUpdateOpen(false)}>
+          <div className="w-full max-w-lg overflow-hidden rounded-[12px] border border-[#ebebeb] bg-white shadow-[0_12px_36px_rgba(0,0,0,0.16)]" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between border-b border-[#ebebeb] px-5 py-3.5">
+              <span className="text-[14.5px] font-semibold text-[#171717]">Update available: {versionInfo.latest}</span>
+              <button onClick={() => setUpdateOpen(false)} className="rounded p-1 text-[#8f8f8f] hover:bg-[#f2f2f2]"><X className="h-4 w-4" /></button>
+            </div>
+            <div className="space-y-3 p-5 text-[13px]">
+              <div className="font-mono text-[12px] text-[#666]">Current: v{versionInfo.current} → Latest: {versionInfo.latest}</div>
+              {versionInfo.notes && (
+                <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded-[8px] border border-[#ebebeb] bg-[#fafafa] p-3 font-mono text-[11.5px] text-[#333]">{versionInfo.notes}</pre>
+              )}
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <a href={versionInfo.release_url} target="_blank" rel="noreferrer" className="inline-flex h-8 items-center gap-1.5 rounded-[6px] bg-[#171717] px-3 text-[13px] font-medium text-white hover:bg-[#2b2b2b]">
+                  View Release <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              </div>
             </div>
           </div>
         </div>

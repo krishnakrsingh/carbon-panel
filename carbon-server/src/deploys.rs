@@ -2,17 +2,84 @@ use axum::{
     body::Bytes,
     extract::{Path as AxumPath, Query as AxumQuery},
     http::{HeaderMap, StatusCode},
-    response::IntoResponse,
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse,
+    },
     Json,
 };
+use futures_util::stream;
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use std::{
+    collections::HashMap,
+    convert::Infallible,
     fs,
     path::Path,
+    sync::{Mutex, OnceLock},
     time::{SystemTime, UNIX_EPOCH},
 };
+use tokio::sync::broadcast;
+
+const DONE_SENTINEL: &str = "[CARBON:DONE]";
+const MAX_LIVE_LINES: usize = 500;
+
+struct LiveBuild {
+    running: bool,
+    lines: Vec<String>,
+    tx: broadcast::Sender<String>,
+    abort: Option<tokio::task::AbortHandle>,
+}
+
+fn live_logs() -> &'static Mutex<HashMap<String, LiveBuild>> {
+    static LIVE: OnceLock<Mutex<HashMap<String, LiveBuild>>> = OnceLock::new();
+    LIVE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn start_live_build(id: &str) {
+    let mut map = live_logs().lock().unwrap_or_else(|e| e.into_inner());
+    let (tx, _) = broadcast::channel(256);
+    map.insert(
+        id.to_string(),
+        LiveBuild {
+            running: true,
+            lines: Vec::new(),
+            tx,
+            abort: None,
+        },
+    );
+}
+
+fn set_live_abort(id: &str, handle: tokio::task::AbortHandle) {
+    let mut map = live_logs().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(build) = map.get_mut(id) {
+        build.abort = Some(handle);
+    }
+}
+
+fn push_live_chunk(id: &str, chunk: &str) {
+    let mut map = live_logs().lock().unwrap_or_else(|e| e.into_inner());
+    let Some(build) = map.get_mut(id) else {
+        return;
+    };
+    for line in chunk.lines() {
+        if build.lines.len() >= MAX_LIVE_LINES {
+            build.lines.remove(0);
+        }
+        let s = line.to_string();
+        let _ = build.tx.send(s.clone());
+        build.lines.push(s);
+    }
+}
+
+fn finish_live_build(id: &str) {
+    let mut map = live_logs().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(build) = map.get_mut(id) {
+        build.running = false;
+        let _ = build.tx.send(DONE_SENTINEL.to_string());
+    }
+}
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -32,6 +99,8 @@ pub struct DeployRun {
     pub duration_secs: u64,
     #[serde(default)]
     pub commit: Option<String>,
+    #[serde(default)]
+    pub commit_message: Option<String>,
     #[serde(default)]
     pub note: String,
 }
@@ -274,46 +343,182 @@ async fn read_git_head(dir: &str) -> Option<String> {
     }
 }
 
+async fn read_git_head_message(dir: &str) -> Option<String> {
+    let out = tokio::process::Command::new("git")
+        .args(["-C", dir, "log", "-1", "--pretty=%s"])
+        .output()
+        .await
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if msg.is_empty() {
+        None
+    } else {
+        Some(if msg.len() > 140 {
+            msg[..140].to_string()
+        } else {
+            msg
+        })
+    }
+}
+
+fn deploy_key_path(id: &str) -> std::path::PathBuf {
+    crate::paths::config_dir()
+        .join("deploy-keys")
+        .join(format!("id_ed25519_{id}"))
+}
+
+fn valid_deploy_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
+
+/// Returns the public SSH deploy key for a pipeline if generated (`DEP-03`).
+pub async fn get_deploy_key(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+    if !valid_deploy_id(&id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid pipeline id" })),
+        )
+            .into_response();
+    }
+    let pub_path = deploy_key_path(&id).with_extension("pub");
+    if let Ok(pub_key) = fs::read_to_string(&pub_path) {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({ "has_key": true, "public_key": pub_key.trim() })),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "has_key": false, "public_key": "" })),
+    )
+        .into_response()
+}
+
+/// Generates a per-project ed25519 SSH deploy key (`DEP-03`).
+pub async fn generate_deploy_key(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+    if !valid_deploy_id(&id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid pipeline id" })),
+        )
+            .into_response();
+    }
+    let key_path = deploy_key_path(&id);
+    if let Some(parent) = key_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::remove_file(&key_path);
+    let _ = fs::remove_file(key_path.with_extension("pub"));
+    let kp_str = key_path.to_string_lossy().to_string();
+    let comment = format!("carbon-deploy-{id}");
+    let out = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("ssh-keygen")
+            .args(["-t", "ed25519", "-N", "", "-C", &comment, "-f", &kp_str])
+            .output()
+    })
+    .await;
+    match out {
+        Ok(Ok(o)) if o.status.success() => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
+            }
+            let pub_key = fs::read_to_string(key_path.with_extension("pub"))
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            crate::activity::record(
+                "deploy.key",
+                &format!("generated ed25519 deploy key for {id}"),
+                "ok",
+            );
+            (
+                StatusCode::CREATED,
+                Json(serde_json::json!({ "ok": true, "public_key": pub_key })),
+            )
+                .into_response()
+        }
+        Ok(Ok(o)) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim() })),
+        )
+            .into_response(),
+        _ => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "ssh-keygen is unavailable on this host" })),
+        )
+            .into_response(),
+    }
+}
+
+/// Deletes a per-project SSH deploy key (`DEP-03`).
+pub async fn delete_deploy_key(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+    if !valid_deploy_id(&id) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid pipeline id" })),
+        )
+            .into_response();
+    }
+    let key_path = deploy_key_path(&id);
+    let _ = fs::remove_file(&key_path);
+    let _ = fs::remove_file(key_path.with_extension("pub"));
+    (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
+}
+
 async fn run_pipeline(p: &mut DeployPipeline) {
     let started = now_secs();
     let dir = format!("{}/{}", deploy_base_dir().display(), p.id);
     let previous_head = read_git_head(&dir).await;
     let mut log = String::new();
+    push_live_chunk(
+        &p.id,
+        &format!("==> Starting deploy for {} ({})", p.name, p.branch),
+    );
+    let key_path = deploy_key_path(&p.id);
+    let ssh_prefix: Vec<String> = if key_path.exists() {
+        vec![
+            "-c".to_string(),
+            format!(
+                "core.sshCommand=ssh -i {} -o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes",
+                key_path.to_string_lossy()
+            ),
+        ]
+    } else {
+        Vec::new()
+    };
     let cloned = if !Path::new(&dir).join(".git").exists() {
         let _ = fs::create_dir_all(deploy_base_dir());
-        run_logged(
-            &mut log,
-            "git clone",
-            "git",
-            &[
-                "clone".to_string(),
-                "--branch".to_string(),
-                p.branch.clone(),
-                "--single-branch".to_string(),
-                p.repo_url.clone(),
-                dir.clone(),
-            ],
-            None,
-            600,
-        )
-        .await
+        let mut args = ssh_prefix.clone();
+        args.extend([
+            "clone".to_string(),
+            "--branch".to_string(),
+            p.branch.clone(),
+            "--single-branch".to_string(),
+            p.repo_url.clone(),
+            dir.clone(),
+        ]);
+        run_logged(&mut log, "git clone", "git", &args, None, 600).await
     } else {
-        run_logged(
-            &mut log,
-            "git pull",
-            "git",
-            &[
-                "-C".to_string(),
-                dir.clone(),
-                "pull".to_string(),
-                "--ff-only".to_string(),
-                "origin".to_string(),
-                p.branch.clone(),
-            ],
-            None,
-            600,
-        )
-        .await
+        let mut args = ssh_prefix.clone();
+        args.extend([
+            "-C".to_string(),
+            dir.clone(),
+            "pull".to_string(),
+            "--ff-only".to_string(),
+            "origin".to_string(),
+            p.branch.clone(),
+        ]);
+        run_logged(&mut log, "git pull", "git", &args, None, 600).await
     };
 
     let target = target_of(p);
@@ -530,6 +735,11 @@ async fn run_pipeline(p: &mut DeployPipeline) {
     } else {
         None
     };
+    let commit_message = if cloned {
+        read_git_head_message(&dir).await
+    } else {
+        None
+    };
     if deploy_ok && previous_head.is_some() && previous_head != current_head {
         p.prev_commit = previous_head;
     }
@@ -550,12 +760,22 @@ async fn run_pipeline(p: &mut DeployPipeline) {
             started_epoch: started,
             duration_secs: finished.saturating_sub(started),
             commit: current_head,
+            commit_message,
             note: if deploy_ok {
                 "deploy succeeded".to_string()
             } else {
                 "deploy failed".to_string()
             },
         },
+    );
+    push_live_chunk(&p.id, &log);
+    push_live_chunk(
+        &p.id,
+        &format!(
+            "==> Deploy {} in {}s",
+            status,
+            finished.saturating_sub(started)
+        ),
     );
     p.last_deploy_epoch = Some(finished);
     p.last_status = Some(status);
@@ -737,6 +957,81 @@ pub async fn create_deploy(Json(req): Json<CreateDeployRequest>) -> impl IntoRes
     }
 }
 
+#[derive(Deserialize)]
+pub struct UpdateDeployRequest {
+    pub name: Option<String>,
+    pub branch: Option<String>,
+    pub app_port: Option<u16>,
+    pub domain: Option<String>,
+    pub health_path: Option<String>,
+    pub env_vars: Option<String>,
+    pub build_command: Option<String>,
+    pub auto_publish: Option<bool>,
+}
+
+pub async fn update_deploy(
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<UpdateDeployRequest>,
+) -> impl IntoResponse {
+    let mut list = load_pipelines();
+    let Some(pos) = list.iter().position(|p| p.id == id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "pipeline not found" })),
+        )
+            .into_response();
+    };
+    let p = &mut list[pos];
+    if let Some(name) = req
+        .name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        p.name = name;
+    }
+    if let Some(branch) = req
+        .branch
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        p.branch = branch;
+    }
+    if let Some(port) = req.app_port {
+        p.app_port = port;
+    }
+    if let Some(domain) = req.domain {
+        p.domain = domain.trim().to_string();
+    }
+    if let Some(hp) = req.health_path {
+        p.health_path = hp.trim().to_string();
+    }
+    if let Some(env) = req.env_vars {
+        p.env_vars = env;
+    }
+    if let Some(bc) = req.build_command {
+        p.build_command = bc;
+    }
+    if let Some(ap) = req.auto_publish {
+        p.auto_publish = ap;
+    }
+    let updated = p.clone();
+    match save_pipelines(&list) {
+        Ok(_) => {
+            crate::activity::record(
+                "deploys",
+                &format!("updated project {}", updated.name),
+                "ok",
+            );
+            (StatusCode::OK, Json(serde_json::json!(updated))).into_response()
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn delete_deploy(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let mut list = load_pipelines();
     let before = list.len();
@@ -765,10 +1060,145 @@ pub async fn trigger_deploy(AxumPath(id): AxumPath<String>) -> impl IntoResponse
         )
             .into_response();
     };
+    start_live_build(&id);
     run_pipeline(&mut list[pos]).await;
+    finish_live_build(&id);
     let updated = list[pos].clone();
     let _ = save_pipelines(&list);
     (StatusCode::OK, Json(serde_json::json!(updated))).into_response()
+}
+
+/// Starts a deploy asynchronously and returns `202 Accepted` immediately so
+/// clients can attach to `GET /api/deploys/{id}/logs/stream` (`DEP-01`).
+pub async fn trigger_deploy_async(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+    let exists = load_pipelines().iter().any(|p| p.id == id);
+    if !exists {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "pipeline not found" })),
+        )
+            .into_response();
+    }
+    start_live_build(&id);
+    let build_id = id.clone();
+    let handle = tokio::spawn(async move {
+        let mut list = load_pipelines();
+        if let Some(pos) = list.iter().position(|p| p.id == build_id) {
+            run_pipeline(&mut list[pos]).await;
+            let _ = save_pipelines(&list);
+        }
+        finish_live_build(&build_id);
+    });
+    set_live_abort(&id, handle.abort_handle());
+    (
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({ "ok": true, "id": id, "status": "running" })),
+    )
+        .into_response()
+}
+
+/// Cancels a running async deploy (`DEP-06`).
+pub async fn cancel_deploy(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+    let aborted = {
+        let mut map = live_logs().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(build) = map.get_mut(&id) {
+            if build.running {
+                if let Some(h) = build.abort.take() {
+                    h.abort();
+                }
+                build.running = false;
+                let msg = "Build cancelled by user.".to_string();
+                let _ = build.tx.send(msg.clone());
+                build.lines.push(msg);
+                let _ = build.tx.send(DONE_SENTINEL.to_string());
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    };
+    if !aborted {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": "No running build for this pipeline" })),
+        )
+            .into_response();
+    }
+    let mut list = load_pipelines();
+    if let Some(p) = list.iter_mut().find(|p| p.id == id) {
+        p.last_status = Some("cancelled".into());
+        let _ = save_pipelines(&list);
+    }
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "ok": true, "id": id, "status": "cancelled" })),
+    )
+        .into_response()
+}
+
+/// Streams buffered + live deploy log lines over Server-Sent Events (`DEP-01`).
+pub async fn stream_deploy_logs(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+    let (buffered, rx, running) = {
+        let map = live_logs().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(build) = map.get(&id) {
+            (
+                build.lines.clone(),
+                if build.running {
+                    Some(build.tx.subscribe())
+                } else {
+                    None
+                },
+                build.running,
+            )
+        } else {
+            let fallback = load_pipelines()
+                .into_iter()
+                .find(|p| p.id == id)
+                .and_then(|p| p.last_log)
+                .map(|s| s.lines().map(|l| l.to_string()).collect())
+                .unwrap_or_default();
+            (fallback, None, false)
+        }
+    };
+
+    let s = stream::unfold(
+        (buffered.into_iter(), rx, !running),
+        |(mut buf, mut rx, done)| async move {
+            if let Some(line) = buf.next() {
+                return Some((
+                    Ok::<Event, Infallible>(Event::default().data(line)),
+                    (buf, rx, done),
+                ));
+            }
+            if done {
+                return None;
+            }
+            let Some(ref mut receiver) = rx else {
+                return Some((
+                    Ok::<Event, Infallible>(Event::default().event("done").data("complete")),
+                    (buf, None, true),
+                ));
+            };
+            match receiver.recv().await {
+                Ok(line) if line == DONE_SENTINEL => Some((
+                    Ok::<Event, Infallible>(Event::default().event("done").data("complete")),
+                    (buf, rx, true),
+                )),
+                Ok(line) => Some((
+                    Ok::<Event, Infallible>(Event::default().data(line)),
+                    (buf, rx, false),
+                )),
+                Err(_) => Some((
+                    Ok::<Event, Infallible>(Event::default().event("done").data("closed")),
+                    (buf, rx, true),
+                )),
+            }
+        },
+    );
+
+    Sse::new(s).keep_alive(KeepAlive::default())
 }
 
 pub async fn webhook_deploy(
@@ -929,6 +1359,7 @@ pub async fn rollback_by_id(id: &str) -> Result<DeployPipeline, String> {
             started_epoch: started,
             duration_secs: finished.saturating_sub(started),
             commit: prev_commit,
+            commit_message: None,
             note: "manual rollback to :prev".to_string(),
         },
     );
@@ -968,12 +1399,25 @@ mod tests {
                     started_epoch: i,
                     duration_secs: 1,
                     commit: None,
+                    commit_message: None,
                     note: format!("run {i}"),
                 },
             );
         }
         assert_eq!(h.len(), 10);
         assert_eq!(h[0].started_epoch, 14);
+    }
+
+    #[test]
+    fn live_log_buffer_and_finish_work() {
+        let id = "test-live-log-dep01";
+        start_live_build(id);
+        push_live_chunk(id, "line 1\nline 2");
+        finish_live_build(id);
+        let map = live_logs().lock().unwrap_or_else(|e| e.into_inner());
+        let b = map.get(id).unwrap();
+        assert!(!b.running);
+        assert_eq!(b.lines, vec!["line 1", "line 2"]);
     }
 
     #[test]

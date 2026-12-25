@@ -1281,6 +1281,102 @@ pub async fn renew_acme(Json(body): Json<RenewBody>) -> impl IntoResponse {
     }
 }
 
+#[derive(Deserialize)]
+pub struct RevokeBody {
+    pub id: String,
+    #[serde(default)]
+    pub reason: u8,
+}
+
+/// Revokes an ACME-issued certificate by ID (`WEB-U08`) via RFC 8555 `revokeCert`.
+pub async fn revoke_acme(Json(body): Json<RevokeBody>) -> impl IntoResponse {
+    let id = body.id.trim().to_string();
+    let reason = body.reason;
+    let res = tokio::task::spawn_blocking(move || {
+        let entries: Vec<crate::certs::CertEntry> =
+            fs::read_to_string(crate::paths::config_dir().join("certs").join("index.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+        let entry = entries
+            .iter()
+            .find(|m| m.id == id && m.acme)
+            .ok_or_else(|| format!("no ACME-managed certificate found for id '{id}'"))?;
+        let acct = load_account();
+        if acct.email.is_empty() {
+            return Err("ACME account email not configured".to_string());
+        }
+        let staging = acct.directory == STAGING_DIRECTORY;
+        let key_path = ensure_account_key()?;
+        let jwk = rsa_jwk(&key_path)?;
+        let (_acct, dir, kid, mut nonce) =
+            find_or_register_account(&key_path, &acct.email, staging)?;
+        let revoke_url = dir
+            .get("revokeCert")
+            .and_then(|v| v.as_str())
+            .ok_or("ACME directory missing revokeCert URL")?
+            .to_string();
+        let cert_path = crate::paths::config_dir()
+            .join("certs")
+            .join(format!("{}.crt", entry.id));
+        if !cert_path.exists() {
+            return Err(format!(
+                "certificate file not found: {}",
+                cert_path.display()
+            ));
+        }
+        let cert_out = std::process::Command::new("openssl")
+            .args([
+                "x509",
+                "-in",
+                cert_path.to_string_lossy().as_ref(),
+                "-outform",
+                "DER",
+            ])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !cert_out.status.success() {
+            return Err(String::from_utf8_lossy(&cert_out.stderr).trim().to_string());
+        }
+        let payload = serde_json::json!({
+            "certificate": b64url(&cert_out.stdout),
+            "reason": reason,
+        });
+        let resp = acme_post(
+            &key_path,
+            &jwk,
+            Some(&kid),
+            &revoke_url,
+            &mut nonce,
+            Some(&payload),
+        )?;
+        if resp.status >= 200 && resp.status < 300 {
+            crate::activity::record("certs", &format!("revoked ACME cert {id}"), "ok");
+            Ok(())
+        } else {
+            Err(format!(
+                "ACME revoke failed (HTTP {}): {}",
+                resp.status, resp.body
+            ))
+        }
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+
+    match res {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "ok": true, "revoked": true })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
 /// Background auto-renewer: checks every 12h (override with
 /// CARBON_ACME_RENEW_INTERVAL_SECS) and renews ACME certs within 30 days of
 /// expiry, then applies the new material to the matching site.

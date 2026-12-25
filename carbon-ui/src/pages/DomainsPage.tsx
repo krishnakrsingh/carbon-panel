@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ExternalLink, Globe, Plus, RefreshCw, Search, ShieldCheck, Trash2, Zap } from 'lucide-react';
 import { api, type PageId } from '../lib/api';
-import { Badge, Button, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
+import { Badge, Button, ConfirmDialog, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
 
 interface ProfileInfo {
   exposure_mode: 'direct' | 'tunnel';
@@ -28,6 +28,9 @@ export function DomainsPage({
   const [sites, setSites] = useState<any[]>([]);
   const [tunnelData, setTunnelData] = useState<any>({ routes: [], configured: false, cloudflared: 'unknown' });
   const [quickTunnels, setQuickTunnels] = useState<any[]>([]);
+  const [dnsRecords, setDnsRecords] = useState<any[]>([]);
+  const [dnsForm, setDnsForm] = useState({ rtype: 'A', name: '', content: '', proxied: true });
+  const loadDns = () => api<any>('/api/tunnels/dns').then((d) => setDnsRecords(Array.isArray(d?.records) ? d.records : [])).catch(() => {});
 
   // Publish modal
   const [publishOpen, setPublishOpen] = useState(false);
@@ -62,6 +65,7 @@ export function DomainsPage({
   // Quick Tunnel
   const [quickUrl, setQuickUrl] = useState('http://127.0.0.1:3000');
   const [quickBusy, setQuickBusy] = useState(false);
+  const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => Promise<void> } | null>(null);
 
   const load = async () => {
     try {
@@ -246,15 +250,20 @@ export function DomainsPage({
     }
   };
 
-  const deleteRoute = async (hostname: string) => {
-    if (!confirm(`Remove tunnel route for ${hostname}?`)) return;
-    try {
-      await api(`/api/tunnels/route?hostname=${encodeURIComponent(hostname)}`, { method: 'DELETE' });
-      toast(`Removed ${hostname}`);
-      await load();
-    } catch (e: any) {
-      toast(e.message, 'err');
-    }
+  const deleteRoute = (hostname: string) => {
+    setConfirmState({
+      title: 'Remove tunnel route',
+      message: `Remove Cloudflare Tunnel route for ${hostname}?`,
+      onConfirm: async () => {
+        try {
+          await api(`/api/tunnels/route?hostname=${encodeURIComponent(hostname)}`, { method: 'DELETE' });
+          toast(`Removed ${hostname}`);
+          await load();
+        } catch (e: any) {
+          toast(e.message, 'err');
+        }
+      },
+    });
   };
 
   const cfEnabled = !!profile?.cloudflare_enabled;
@@ -345,6 +354,85 @@ export function DomainsPage({
               <div className="pt-1">
                 <Button size="sm" onClick={() => onJump('sites')}>Manage sites & certificates</Button>
               </div>
+            </div>
+          )}
+        </Panel>
+
+        <Panel
+          title="Wildcard TLS (*.example.com) Guide"
+          subtitle="Issue wildcard Let's Encrypt certificates via Cloudflare DNS-01."
+          className="lg:col-span-2"
+        >
+          <div className="grid grid-cols-1 gap-3 text-[12.5px] text-[#4d4d4d] md:grid-cols-3">
+            <div className="rounded-[8px] border border-[#ebebeb] bg-[#fafafa] p-3">
+              <div className="mb-1 font-semibold text-[#171717]">1. Connect Cloudflare API</div>
+              <p className="leading-relaxed">Add a scoped <span className="font-mono">Zone.DNS:Edit</span> token and Zone ID in Settings → Cloudflare.</p>
+            </div>
+            <div className="rounded-[8px] border border-[#ebebeb] bg-[#fafafa] p-3">
+              <div className="mb-1 font-semibold text-[#171717]">2. Request DNS-01 Cert</div>
+              <p className="leading-relaxed">In Websites → SSL, pick <span className="font-mono">dns-01</span> and enter <span className="font-mono">*.example.com</span> + apex domain.</p>
+            </div>
+            <div className="rounded-[8px] border border-[#ebebeb] bg-[#fafafa] p-3">
+              <div className="mb-1 font-semibold text-[#171717]">3. Auto-Renew & Revoke</div>
+              <p className="leading-relaxed">Carbon renews certificates automatically every 12h inside the 30-day window and supports RFC 8555 revocation via <span className="font-mono">/api/certs/acme/revoke</span>.</p>
+            </div>
+          </div>
+        </Panel>
+
+        <Panel
+          title="Cloudflare DNS Zone Records"
+          subtitle="Manage A, AAAA, CNAME, TXT, and MX records directly when Cloudflare API is configured."
+          className="lg:col-span-2"
+          actions={<Button size="sm" onClick={loadDns}><RefreshCw className="h-3.5 w-3.5" /> Load Records</Button>}
+        >
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <select value={dnsForm.rtype} onChange={(e) => setDnsForm({ ...dnsForm, rtype: e.target.value })} className="h-8 rounded-[6px] border border-[#ebebeb] px-2 font-mono text-[12px]">
+              <option value="A">A</option>
+              <option value="AAAA">AAAA</option>
+              <option value="CNAME">CNAME</option>
+              <option value="TXT">TXT</option>
+              <option value="MX">MX</option>
+            </select>
+            <input value={dnsForm.name} onChange={(e) => setDnsForm({ ...dnsForm, name: e.target.value })} placeholder="sub.example.com or @" className="h-8 w-48 rounded-[6px] border border-[#ebebeb] px-2.5 font-mono text-[12px]" />
+            <input value={dnsForm.content} onChange={(e) => setDnsForm({ ...dnsForm, content: e.target.value })} placeholder="IPv4 / target / TXT value" className="h-8 flex-1 min-w-[180px] rounded-[6px] border border-[#ebebeb] px-2.5 font-mono text-[12px]" />
+            {['A', 'AAAA', 'CNAME'].includes(dnsForm.rtype) && (
+              <label className="flex items-center gap-1.5 text-[12px]">
+                <input type="checkbox" checked={dnsForm.proxied} onChange={(e) => setDnsForm({ ...dnsForm, proxied: e.target.checked })} />
+                Proxied
+              </label>
+            )}
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={async () => {
+                try {
+                  await api('/api/tunnels/dns', { method: 'POST', body: dnsForm as any });
+                  toast(`Added ${dnsForm.rtype} record ${dnsForm.name}`);
+                  setDnsForm({ ...dnsForm, name: '', content: '' });
+                  loadDns();
+                } catch (e: any) { toast(e.message, 'err'); }
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" /> Add
+            </Button>
+          </div>
+          {dnsRecords.length === 0 ? (
+            <div className="py-3 text-[12px] text-[#8f8f8f]">Click Load Records after connecting your Cloudflare API token in Settings.</div>
+          ) : (
+            <div className="max-h-64 divide-y divide-[#ebebeb] overflow-auto rounded-[8px] border border-[#ebebeb]">
+              {dnsRecords.map((r) => (
+                <div key={r.id} className="flex items-center justify-between gap-3 px-3 py-2 text-[12px]">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Badge tone="blue">{r.type}</Badge>
+                    <span className="truncate font-mono font-medium text-[#171717]">{r.name}</span>
+                    <span className="truncate font-mono text-[#666]">{r.content}</span>
+                  </div>
+                  <Button size="sm" variant="danger" onClick={async () => {
+                    try { await api(`/api/tunnels/dns/${encodeURIComponent(r.id)}`, { method: 'DELETE' }); toast('Record deleted'); loadDns(); }
+                    catch (e: any) { toast(e.message, 'err'); }
+                  }}><Trash2 className="h-3 w-3" /></Button>
+                </div>
+              ))}
             </div>
           )}
         </Panel>
@@ -599,6 +687,14 @@ export function DomainsPage({
           )}
         </div>
       </Modal>
+      <ConfirmDialog
+        open={!!confirmState}
+        title={confirmState?.title || ''}
+        message={confirmState?.message || ''}
+        confirmLabel="Remove"
+        onConfirm={async () => { if (confirmState) await confirmState.onConfirm(); }}
+        onClose={() => setConfirmState(null)}
+      />
     </div>
   );
 }

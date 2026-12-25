@@ -1,6 +1,9 @@
 import React, { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
+import { Check, Copy, Download, ExternalLink, Plus, Server, Trash2 } from 'lucide-react';
 import { api, fmtTime } from '../lib/api';
-import { Badge, Button, PageHeader, Panel } from '../components/UI';
+import { Badge, Button, ConfirmDialog, PageHeader, Panel } from '../components/UI';
+import { BrandLogo } from '../components/AppLogo';
 
 export function SettingsPage({
   toast,
@@ -15,17 +18,37 @@ export function SettingsPage({
   const [profile, setProfile] = useState({ exposure_mode: 'direct' as 'direct' | 'tunnel', cloudflare_enabled: false, public_url: '' });
   const [totpEnabled, setTotpEnabled] = useState<boolean | null>(null);
   const [totpPending, setTotpPending] = useState<any>(null);
+  const [totpQrSvg, setTotpQrSvg] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [totpPw, setTotpPw] = useState('');
   const [totpOffCode, setTotpOffCode] = useState('');
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const [copiedSecret, setCopiedSecret] = useState(false);
+  const [hosts, setHosts] = useState<any[]>([]);
+  const [hostForm, setHostForm] = useState({ name: '', url: 'https://', token: '' });
+  const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => Promise<void> } | null>(null);
   const [doctor, setDoctor] = useState<any>(null);
   const [doctorBusy, setDoctorBusy] = useState(false);
   const [access, setAccess] = useState<any>(null);
   const [allowText, setAllowText] = useState('');
   const [bindText, setBindText] = useState('');
-  const [notifCfg, setNotifCfg] = useState({ webhook_url: '', telegram_chat_id: '', has_telegram_token: false });
+  const [secretPath, setSecretPath] = useState('');
+  const [sessions, setSessions] = useState<any[]>([]);
+  const [notifCfg, setNotifCfg] = useState({
+    webhook_url: '',
+    telegram_chat_id: '',
+    has_telegram_token: false,
+    discord_webhook_url: '',
+    slack_webhook_url: '',
+    gotify_url: '',
+    has_gotify_token: false,
+    ntfy_url: '',
+    has_ntfy_token: false,
+    events: [] as string[],
+  });
   const [tgToken, setTgToken] = useState('');
+  const [gotifyToken, setGotifyToken] = useState('');
+  const [ntfyToken, setNtfyToken] = useState('');
   const [notifList, setNotifList] = useState<any[]>([]);
   const [sshKeys, setSshKeys] = useState<any[]>([]);
   const [sshNew, setSshNew] = useState('');
@@ -35,14 +58,34 @@ export function SettingsPage({
 
   const loadNotifs = () => api<any[]>('/api/notifications').then((d) => setNotifList(Array.isArray(d) ? d : [])).catch(() => {});
   const loadSshKeys = () => api<any[]>('/api/ssh-keys').then((d) => setSshKeys(Array.isArray(d) ? d : [])).catch(() => {});
+  const loadHosts = () => api<any>('/api/hosts').then((d) => setHosts(Array.isArray(d?.hosts) ? d.hosts : [])).catch(() => {});
+  const loadSessions = () => api<any>('/api/auth/sessions').then((d) => setSessions(Array.isArray(d?.sessions) ? d.sessions : [])).catch(() => {});
 
   useEffect(() => {
-    api<any>('/api/auth/access').then((d) => { setAccess(d); setAllowText((d.ip_allowlist || []).join('\n')); setBindText(d.bind || ''); }).catch(() => {});
+    api<any>('/api/auth/access').then((d) => { setAccess(d); setAllowText((d.ip_allowlist || []).join('\n')); setBindText(d.bind || ''); setSecretPath(d.secret_path || ''); }).catch(() => {});
+    loadSessions();
     api<any>('/api/notifications/settings').then((d) => setNotifCfg((p) => ({ ...p, ...d }))).catch(() => {});
     loadNotifs();
     loadSshKeys();
+    loadHosts();
     api<any>('/api/system/host').then((d) => { setHostInfo(d); setHostName(d.hostname || ''); setHostTz(d.timezone || ''); }).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!totpPending?.otpauth_uri) { setTotpQrSvg(''); return; }
+    QRCode.toString(totpPending.otpauth_uri, { type: 'svg', margin: 1, width: 168 })
+      .then(setTotpQrSvg)
+      .catch(() => setTotpQrSvg(''));
+  }, [totpPending]);
+
+  const downloadRecovery = () => {
+    const blob = new Blob([`Carbon Panel 2FA Recovery Codes\nGenerated: ${new Date().toISOString()}\n\n${recoveryCodes.join('\n')}\n`], { type: 'text/plain' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'carbon-panel-recovery-codes.txt';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
 
   useEffect(() => {
     api<any>('/api/system/profile').then((d) => setProfile({
@@ -136,10 +179,27 @@ export function SettingsPage({
               <>
                 {totpPending ? (
                   <>
-                    <div className="rounded-[6px] border border-[#ebebeb] bg-[#fafafa] px-3 py-2">
-                      <div className="text-[11px] font-medium text-[#666]">Add this secret to your authenticator app</div>
-                      <div className="mt-1 break-all font-mono text-[13px] text-[#171717]">{totpPending.secret}</div>
-                      <div className="mt-2 break-all font-mono text-[10.5px] text-[#8f8f8f]">{totpPending.otpauth_uri}</div>
+                    <div className="flex flex-col gap-3 rounded-[8px] border border-[#ebebeb] bg-[#fafafa] p-3 sm:flex-row sm:items-center">
+                      {totpQrSvg ? (
+                        <div
+                          className="h-[140px] w-[140px] shrink-0 overflow-hidden rounded-[8px] border border-[#ebebeb] bg-white p-1.5 [&>svg]:h-full [&>svg]:w-full"
+                          dangerouslySetInnerHTML={{ __html: totpQrSvg }}
+                        />
+                      ) : null}
+                      <div className="min-w-0 flex-1 space-y-2">
+                        <div className="text-[12px] font-medium text-[#171717]">Scan with your authenticator app</div>
+                        <p className="text-[11.5px] text-[#666]">Google Authenticator, 1Password, Bitwarden, or Authy.</p>
+                        <div className="flex items-center gap-1.5">
+                          <code className="flex-1 truncate rounded-[5px] border border-[#ebebeb] bg-white px-2 py-1 font-mono text-[11.5px] text-[#171717]">
+                            {totpPending.secret}
+                          </code>
+                          <Button size="sm" onClick={() => {
+                            navigator.clipboard?.writeText(totpPending.secret).then(() => { setCopiedSecret(true); setTimeout(() => setCopiedSecret(false), 1500); }).catch(() => {});
+                          }}>
+                            {copiedSecret ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                          </Button>
+                        </div>
+                      </div>
                     </div>
                     <input value={totpCode} onChange={(e) => setTotpCode(e.target.value)} placeholder="Enter the 6-digit code to confirm" inputMode="numeric" autoComplete="one-time-code" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13px]" />
                     <Button variant="primary" onClick={async () => {
@@ -173,8 +233,14 @@ export function SettingsPage({
               </div>
             )}
             {recoveryCodes.length > 0 && (
-              <div className="rounded-[6px] border border-[#f5d9a8] bg-[#fffbeb] px-3 py-2">
-                <div className="text-[12px] font-medium text-[#92580a]">Save these recovery codes now — shown only once. Each works once.</div>
+              <div className="rounded-[8px] border border-[#f5d9a8] bg-[#fffbeb] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[12px] font-medium text-[#92580a]">Save these recovery codes now — shown only once.</div>
+                  <div className="flex items-center gap-1.5">
+                    <Button size="sm" onClick={() => { navigator.clipboard?.writeText(recoveryCodes.join('\n')); toast('Recovery codes copied'); }}><Copy className="h-3 w-3" /> Copy</Button>
+                    <Button size="sm" onClick={downloadRecovery}><Download className="h-3 w-3" /> .txt</Button>
+                  </div>
+                </div>
                 <pre className="mt-2 font-mono text-[12.5px] leading-relaxed text-[#171717]">{recoveryCodes.join('\n')}</pre>
               </div>
             )}
@@ -187,14 +253,35 @@ export function SettingsPage({
               Empty allowlist = allow all. Loopback is always allowed (tunnel/local tools). Changing the bind needs a panel restart.
             </p>
             <input value={bindText} onChange={(e) => setBindText(e.target.value)} placeholder="Bind e.g. 0.0.0.0:18080 or 127.0.0.1:18080" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
+            <input value={secretPath} onChange={(e) => setSecretPath(e.target.value)} placeholder="Optional secret entrance path (e.g. /ops-gate-94)" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
             <textarea value={allowText} onChange={(e) => setAllowText(e.target.value)} rows={4} placeholder={"Allowlist (optional)\n192.168.1.0/24\n203.0.113.10"} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
             <Button variant="primary" onClick={async () => {
               try {
-                const r = await api<any>('/api/auth/access', { method: 'POST', body: { ip_allowlist: allowText.split('\n').map((s) => s.trim()).filter(Boolean), bind: bindText.trim() } as any });
+                const r = await api<any>('/api/auth/access', { method: 'POST', body: { ip_allowlist: allowText.split('\n').map((s) => s.trim()).filter(Boolean), bind: bindText.trim(), secret_path: secretPath.trim() } as any });
                 toast(r.restart_required ? 'Access saved — restart the panel to apply the new bind' : 'Panel access updated');
               } catch (e: any) { toast(e.message, 'err'); }
             }}>Save Access Rules</Button>
           </div>
+        </Panel>
+        <Panel title="Active Sessions" subtitle="Signed-in browser sessions tracked by IP & User-Agent." actions={<Button size="sm" onClick={loadSessions}>Refresh</Button>}>
+          {sessions.length === 0 ? (
+            <div className="text-[12.5px] text-[#8f8f8f]">No active sessions tracked since last panel start.</div>
+          ) : (
+            <div className="divide-y divide-[#ebebeb]">
+              {sessions.map((s) => (
+                <div key={s.id} className="flex items-center justify-between gap-3 py-2 text-[12.5px]">
+                  <div className="min-w-0">
+                    <div className="font-mono font-medium text-[#171717]">{s.username} · {s.ip}</div>
+                    <div className="truncate text-[11px] text-[#8f8f8f]">{s.user_agent} · Created {fmtTime(s.created_epoch)}</div>
+                  </div>
+                  <Button size="sm" variant="danger" onClick={async () => {
+                    try { await api(`/api/auth/sessions/${encodeURIComponent(s.id)}`, { method: 'DELETE' }); toast('Session revoked'); loadSessions(); }
+                    catch (e: any) { toast(e.message, 'err'); }
+                  }}>Revoke</Button>
+                </div>
+              ))}
+            </div>
+          )}
         </Panel>
         <Panel title="Notifications" actions={<>
           <Button size="sm" onClick={async () => {
@@ -207,13 +294,99 @@ export function SettingsPage({
           }}>Send Test</Button>
         </>}>
           <div className="space-y-3">
-            <input value={notifCfg.webhook_url} onChange={(e) => setNotifCfg({ ...notifCfg, webhook_url: e.target.value })} placeholder="Webhook URL (https://…)" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
-            <input type="password" value={tgToken} onChange={(e) => setTgToken(e.target.value)} placeholder={notifCfg.has_telegram_token ? 'Telegram bot token saved (paste to replace)' : 'Telegram bot token'} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
-            <input value={notifCfg.telegram_chat_id} onChange={(e) => setNotifCfg({ ...notifCfg, telegram_chat_id: e.target.value })} placeholder="Telegram chat ID" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
+            <div>
+              <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[#8f8f8f]">
+                <span>Presets:</span>
+                {[
+                  ['Discord', 'https://discord.com/api/webhooks/ID/TOKEN'],
+                  ['Slack', 'https://hooks.slack.com/services/T/B/X'],
+                  ['ntfy', 'https://ntfy.sh/your-topic'],
+                  ['Gotify', 'https://gotify.example.com/message?token=TOKEN'],
+                ].map(([label, url]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    onClick={() => setNotifCfg((p) => ({ ...p, webhook_url: url }))}
+                    className="rounded border border-[#ebebeb] bg-[#fafafa] px-1.5 py-0.5 font-medium text-[#4d4d4d] hover:bg-[#f2f2f2]"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <input value={notifCfg.webhook_url} onChange={(e) => setNotifCfg({ ...notifCfg, webhook_url: e.target.value })} placeholder="Generic webhook URL (https://…)" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
+            </div>
+            <div className="flex items-center gap-2">
+              <BrandLogo name="discord" size="xs" />
+              <input value={notifCfg.discord_webhook_url} onChange={(e) => setNotifCfg({ ...notifCfg, discord_webhook_url: e.target.value })} placeholder="Discord webhook URL (https://discord.com/api/webhooks/…)" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[12px]" />
+            </div>
+            <div className="flex items-center gap-2">
+              <BrandLogo name="slack" size="xs" />
+              <input value={notifCfg.slack_webhook_url} onChange={(e) => setNotifCfg({ ...notifCfg, slack_webhook_url: e.target.value })} placeholder="Slack webhook URL (https://hooks.slack.com/services/…)" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[12px]" />
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="flex items-center gap-2">
+                <BrandLogo name="gotify" size="xs" />
+                <input value={notifCfg.gotify_url} onChange={(e) => setNotifCfg({ ...notifCfg, gotify_url: e.target.value })} placeholder="Gotify server URL" className="w-full rounded-[6px] border border-[#ebebeb] px-2.5 py-1.5 font-mono text-[12px]" />
+              </div>
+              <input type="password" value={gotifyToken} onChange={(e) => setGotifyToken(e.target.value)} placeholder={notifCfg.has_gotify_token ? 'Gotify token saved (paste to replace)' : 'Gotify app token'} className="w-full rounded-[6px] border border-[#ebebeb] px-2.5 py-1.5 font-mono text-[12px]" />
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="flex items-center gap-2">
+                <BrandLogo name="ntfy" size="xs" />
+                <input value={notifCfg.ntfy_url} onChange={(e) => setNotifCfg({ ...notifCfg, ntfy_url: e.target.value })} placeholder="ntfy topic URL (https://ntfy.sh/topic)" className="w-full rounded-[6px] border border-[#ebebeb] px-2.5 py-1.5 font-mono text-[12px]" />
+              </div>
+              <input type="password" value={ntfyToken} onChange={(e) => setNtfyToken(e.target.value)} placeholder={notifCfg.has_ntfy_token ? 'ntfy token saved (paste to replace)' : 'ntfy bearer token (optional)'} className="w-full rounded-[6px] border border-[#ebebeb] px-2.5 py-1.5 font-mono text-[12px]" />
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="flex items-center gap-2">
+                <BrandLogo name="telegram" size="xs" />
+                <input type="password" value={tgToken} onChange={(e) => setTgToken(e.target.value)} placeholder={notifCfg.has_telegram_token ? 'Telegram token saved (paste to replace)' : 'Telegram bot token'} className="w-full rounded-[6px] border border-[#ebebeb] px-2.5 py-1.5 font-mono text-[12px]" />
+              </div>
+              <input value={notifCfg.telegram_chat_id} onChange={(e) => setNotifCfg({ ...notifCfg, telegram_chat_id: e.target.value })} placeholder="Telegram chat ID" className="w-full rounded-[6px] border border-[#ebebeb] px-2.5 py-1.5 font-mono text-[12px]" />
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
+              <span className="text-[#8f8f8f]">Events (empty = all):</span>
+              {['memory', 'disk', 'backups', 'exposure'].map((ev) => {
+                const active = (notifCfg.events || []).includes(ev);
+                return (
+                  <button
+                    key={ev}
+                    type="button"
+                    onClick={() => setNotifCfg((p) => ({
+                      ...p,
+                      events: active ? p.events.filter((x) => x !== ev) : [...p.events, ev],
+                    }))}
+                    className={`rounded-full border px-2 py-0.5 font-mono text-[11px] ${active ? 'border-[#171717] bg-[#171717] text-white' : 'border-[#ebebeb] bg-white text-[#666]'}`}
+                  >
+                    {ev}
+                  </button>
+                );
+              })}
+            </div>
             <Button variant="primary" onClick={async () => {
               try {
-                await api('/api/notifications/settings', { method: 'POST', body: { webhook_url: notifCfg.webhook_url, telegram_chat_id: notifCfg.telegram_chat_id, telegram_bot_token: tgToken } as any });
-                setTgToken(''); setNotifCfg({ ...notifCfg, has_telegram_token: notifCfg.has_telegram_token || !!tgToken });
+                await api('/api/notifications/settings', {
+                  method: 'POST',
+                  body: {
+                    webhook_url: notifCfg.webhook_url,
+                    discord_webhook_url: notifCfg.discord_webhook_url,
+                    slack_webhook_url: notifCfg.slack_webhook_url,
+                    gotify_url: notifCfg.gotify_url,
+                    gotify_token: gotifyToken,
+                    ntfy_url: notifCfg.ntfy_url,
+                    ntfy_token: ntfyToken,
+                    telegram_chat_id: notifCfg.telegram_chat_id,
+                    telegram_bot_token: tgToken,
+                    events: notifCfg.events,
+                  } as any,
+                });
+                setTgToken(''); setGotifyToken(''); setNtfyToken('');
+                setNotifCfg({
+                  ...notifCfg,
+                  has_telegram_token: notifCfg.has_telegram_token || !!tgToken,
+                  has_gotify_token: notifCfg.has_gotify_token || !!gotifyToken,
+                  has_ntfy_token: notifCfg.has_ntfy_token || !!ntfyToken,
+                });
                 toast('Notification channels saved');
               } catch (e: any) { toast(e.message, 'err'); }
             }}>Save Channels</Button>
@@ -242,10 +415,15 @@ export function SettingsPage({
                   <div className="font-mono text-[12px] text-[#171717]">{k.key_type} {k.comment}</div>
                   <div className="truncate font-mono text-[11px] text-[#8f8f8f]">{k.fingerprint}</div>
                 </div>
-                <Button size="sm" variant="danger" onClick={async () => {
-                  if (!confirm(`Remove key ${k.comment || k.fingerprint}?`)) return;
-                  try { const r = await api<any>('/api/ssh-keys/remove', { method: 'POST', body: { key_blob: k.key } as any }); setSshKeys(r.keys || []); toast('Key removed'); }
-                  catch (e: any) { toast(e.message, 'err'); }
+                <Button size="sm" variant="danger" onClick={() => {
+                  setConfirmState({
+                    title: 'Remove SSH key',
+                    message: `Remove key ${k.comment || k.fingerprint}? Existing sessions stay active until logout.`,
+                    onConfirm: async () => {
+                      try { const r = await api<any>('/api/ssh-keys/remove', { method: 'POST', body: { key_blob: k.key } as any }); setSshKeys(r.keys || []); toast('Key removed'); }
+                      catch (e: any) { toast(e.message, 'err'); }
+                    },
+                  });
                 }}>Remove</Button>
               </div>
             ))}
@@ -274,12 +452,30 @@ export function SettingsPage({
             }}>Set Timezone</Button>
           </div>
         </Panel>
-        <Panel title="System Doctor" actions={<Button size="sm" disabled={doctorBusy} onClick={async () => {
-          setDoctorBusy(true);
-          try { setDoctor(await api('/api/system/doctor')); }
-          catch (e: any) { toast(e.message, 'err'); }
-          finally { setDoctorBusy(false); }
-        }}>{doctorBusy ? 'Checking…' : 'Run Checks'}</Button>}>
+        <Panel title="System Doctor" actions={
+          <div className="flex items-center gap-2">
+            <Button size="sm" variant="secondary" onClick={async () => {
+              try {
+                const res = await fetch('/api/system/diagnostics', { credentials: 'include' });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const blob = await res.blob();
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `carbon-diagnostics-${Math.floor(Date.now() / 1000)}.json`;
+                a.click();
+                URL.revokeObjectURL(url);
+                toast('Diagnostics bundle downloaded');
+              } catch (e: any) { toast(e.message, 'err'); }
+            }}>Export Bundle</Button>
+            <Button size="sm" disabled={doctorBusy} onClick={async () => {
+              setDoctorBusy(true);
+              try { setDoctor(await api('/api/system/doctor')); }
+              catch (e: any) { toast(e.message, 'err'); }
+              finally { setDoctorBusy(false); }
+            }}>{doctorBusy ? 'Checking…' : 'Run Checks'}</Button>
+          </div>
+        }>
           <div className="space-y-2">
             {!doctor && <p className="text-[12.5px] text-[#666]">Read-only health checks: disk, memory, load, Docker, failed services, firewall, backup recency, panel exposure, config permissions.</p>}
             {doctor?.checks?.map((c: any) => (
@@ -299,7 +495,61 @@ export function SettingsPage({
             )}
           </div>
         </Panel>
+        <Panel title="Remote Hosts (Multi-Server Switcher)" subtitle="Bookmark your other Carbon Panel servers for quick switching from the sidebar.">
+          <div className="space-y-3">
+            {hosts.length === 0 ? (
+              <p className="text-[12.5px] text-[#8f8f8f]">No remote hosts added yet.</p>
+            ) : (
+              <div className="divide-y divide-[#ebebeb] rounded-[8px] border border-[#ebebeb]">
+                {hosts.map((h) => (
+                  <div key={h.id} className="flex items-center justify-between gap-2 px-3 py-2 text-[12.5px]">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <Server className="h-3.5 w-3.5 shrink-0 text-[#8f8f8f]" />
+                      <div className="min-w-0">
+                        <div className="truncate font-medium text-[#171717]">{h.name}</div>
+                        <div className="truncate font-mono text-[11px] text-[#8f8f8f]">{h.url}</div>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <a href={h.url} target="_blank" rel="noreferrer" className="inline-flex h-7 items-center gap-1 rounded-[6px] border border-[#ebebeb] bg-white px-2 text-xs text-[#171717] hover:bg-[#f2f2f2]">
+                        <ExternalLink className="h-3 w-3" /> Open
+                      </a>
+                      <Button size="sm" variant="danger" onClick={() => setConfirmState({
+                        title: 'Remove remote host',
+                        message: `Remove ${h.name} (${h.url}) from the host switcher?`,
+                        onConfirm: async () => {
+                          try { await api(`/api/hosts/${encodeURIComponent(h.id)}`, { method: 'DELETE' }); toast('Host removed'); loadHosts(); }
+                          catch (e: any) { toast(e.message, 'err'); }
+                        },
+                      })}><Trash2 className="h-3 w-3" /></Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <input value={hostForm.name} onChange={(e) => setHostForm({ ...hostForm, name: e.target.value })} placeholder="Label (e.g. prod-eu)" className="rounded-[6px] border border-[#ebebeb] px-3 py-1.5 text-[12.5px]" />
+              <input value={hostForm.url} onChange={(e) => setHostForm({ ...hostForm, url: e.target.value })} placeholder="https://eu.example.com" className="rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[12px]" />
+              <Button variant="primary" size="sm" className="h-8" onClick={async () => {
+                try {
+                  await api('/api/hosts', { method: 'POST', body: hostForm as any });
+                  setHostForm({ name: '', url: 'https://', token: '' });
+                  toast('Host added');
+                  loadHosts();
+                } catch (e: any) { toast(e.message, 'err'); }
+              }}><Plus className="h-3.5 w-3.5" /> Add Host</Button>
+            </div>
+          </div>
+        </Panel>
       </div>
+      <ConfirmDialog
+        open={!!confirmState}
+        title={confirmState?.title || ''}
+        message={confirmState?.message || ''}
+        confirmLabel="Remove"
+        onConfirm={async () => { if (confirmState) await confirmState.onConfirm(); }}
+        onClose={() => setConfirmState(null)}
+      />
     </div>
   );
 }

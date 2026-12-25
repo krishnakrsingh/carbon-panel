@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-sans: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -29,6 +30,23 @@
     radial-gradient(circle at 55% 50%, #f9cb28 0%, transparent 40%);
   filter: blur(56px);
   opacity: 0.34;
+}
+
+.carbon-dots {
+  background-image: radial-gradient(#d4d4d8 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.carbon-grid-dark {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 32px 32px;
+  mask-image: radial-gradient(ellipse at center, black 30%, transparent 80%);
+}
+
+html.dark .carbon-dots {
+  background-image: radial-gradient(#262626 1px, transparent 1px);
 }
 
 ::-webkit-scrollbar {

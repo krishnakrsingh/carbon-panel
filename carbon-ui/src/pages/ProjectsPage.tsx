@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { GitBranch, History, Play, Plus, RefreshCw, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
+import { GitBranch, History, Play, Plus, RefreshCw, RotateCcw, Sparkles, Square, Trash2 } from 'lucide-react';
 import { api, fmtTime } from '../lib/api';
-import { Badge, Button, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
+import { Badge, Button, ConfirmDialog, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
+import { BrandLogo } from '../components/AppLogo';
 
 export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => void }) {
   const [list, setList] = useState<any[]>([]);
@@ -24,6 +25,10 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
   const [detectBusy, setDetectBusy] = useState(false);
   const [runningId, setRunningId] = useState('');
   const [histItem, setHistItem] = useState<any>(null);
+  const [editItem, setEditItem] = useState<any>(null);
+  const [keyModal, setKeyModal] = useState<{ id: string; name: string; has_key: boolean; public_key: string } | null>(null);
+  const [liveLog, setLiveLog] = useState<{ id: string; name: string; lines: string[]; status: 'running' | 'done' } | null>(null);
+  const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => Promise<void> } | null>(null);
 
   const load = () =>
     api<any[]>('/api/deploys')
@@ -121,42 +126,82 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
     }
   };
 
-  const trigger = async (id: string) => {
+  const openLiveStream = (id: string, name: string) => {
+    setLiveLog({ id, name, lines: [], status: 'running' });
+    const es = new EventSource(`/api/deploys/${encodeURIComponent(id)}/logs/stream`, { withCredentials: true });
+    es.onmessage = (ev) => {
+      setLiveLog((prev) => (prev && prev.id === id ? { ...prev, lines: [...prev.lines, ev.data] } : prev));
+    };
+    es.addEventListener('done', () => {
+      es.close();
+      setLiveLog((prev) => (prev && prev.id === id ? { ...prev, status: 'done' } : prev));
+      setRunningId('');
+      load();
+    });
+    es.onerror = () => {
+      es.close();
+      setLiveLog((prev) => (prev && prev.id === id ? { ...prev, status: 'done' } : prev));
+      setRunningId('');
+      load();
+    };
+  };
+
+  const trigger = async (id: string, name?: string) => {
     setRunningId(id);
     try {
-      const r = await api<any>(`/api/deploys/${id}/trigger`, { method: 'POST' });
-      toast(r.last_status === 'success' ? 'Deploy succeeded' : 'Deploy finished with errors', r.last_status === 'success' ? 'ok' : 'err');
-      load();
+      await api<any>(`/api/deploys/${id}/trigger/async`, { method: 'POST' });
+      openLiveStream(id, name || id);
     } catch (e: any) {
       toast(e.message, 'err');
-    } finally {
       setRunningId('');
     }
   };
 
-  const rollback = async (id: string) => {
-    if (!confirm('Roll back this project to its previous retained image?')) return;
-    setRunningId(id);
+  const cancelBuild = async (id: string) => {
     try {
-      await api(`/api/deploys/${id}/rollback`, { method: 'POST' });
-      toast('Rolled back to previous image');
+      await api(`/api/deploys/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+      toast('Build cancelled');
+      setRunningId('');
+      setLiveLog((prev) => (prev && prev.id === id ? { ...prev, status: 'done' } : prev));
       load();
     } catch (e: any) {
       toast(e.message, 'err');
-    } finally {
-      setRunningId('');
     }
   };
 
-  const remove = async (id: string) => {
-    if (!confirm('Delete this project pipeline?')) return;
-    try {
-      await api(`/api/deploys/${id}`, { method: 'DELETE' });
-      toast('Project removed');
-      load();
-    } catch (e: any) {
-      toast(e.message, 'err');
-    }
+  const rollback = (id: string) => {
+    setConfirmState({
+      title: 'Rollback project',
+      message: 'Roll back this project to its previous retained image?',
+      onConfirm: async () => {
+        setRunningId(id);
+        try {
+          await api(`/api/deploys/${id}/rollback`, { method: 'POST' });
+          toast('Rolled back to previous image');
+          load();
+        } catch (e: any) {
+          toast(e.message, 'err');
+        } finally {
+          setRunningId('');
+        }
+      },
+    });
+  };
+
+  const remove = (id: string) => {
+    setConfirmState({
+      title: 'Delete project pipeline',
+      message: 'Delete this project pipeline? Deployed containers stay running until removed.',
+      onConfirm: async () => {
+        try {
+          await api(`/api/deploys/${id}`, { method: 'DELETE' });
+          toast('Project removed');
+          load();
+        } catch (e: any) {
+          toast(e.message, 'err');
+        }
+      },
+    });
   };
 
   return (
@@ -202,21 +247,40 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
                 </div>
               }
             >
-              <div className="mb-3 flex flex-wrap gap-1.5 text-[11.5px]">
+              <div className="mb-3 flex flex-wrap items-center gap-1.5 text-[11.5px]">
+                <BrandLogo name={p.target_type || 'compose'} size="xs" />
                 <Badge>{p.target_type || 'compose'}</Badge>
                 {p.app_port > 0 && <Badge tone="neutral">:{p.app_port}</Badge>}
                 {p.domain && <Badge tone="neutral">{p.domain}</Badge>}
                 {p.last_deploy_epoch && <span className="text-[#8f8f8f]">Last: {fmtTime(p.last_deploy_epoch)}</span>}
               </div>
               <div className="flex flex-wrap gap-2">
-                <Button size="sm" variant="primary" disabled={runningId === p.id} onClick={() => trigger(p.id)}>
+                <Button size="sm" variant="primary" disabled={runningId === p.id} onClick={() => trigger(p.id, p.name)}>
                   <Play className="h-3.5 w-3.5" /> {runningId === p.id ? 'Deploying…' : 'Deploy'}
                 </Button>
+                {runningId === p.id && (
+                  <Button size="sm" variant="danger" onClick={() => cancelBuild(p.id)}>
+                    <Square className="h-3 w-3" /> Cancel
+                  </Button>
+                )}
+                <Button size="sm" onClick={() => openLiveStream(p.id, p.name)}>Live Logs</Button>
                 {p.prev_image_tag && (
                   <Button size="sm" disabled={runningId === p.id} onClick={() => rollback(p.id)}>
                     <RotateCcw className="h-3.5 w-3.5" /> Rollback
                   </Button>
                 )}
+                <Button size="sm" onClick={() => setEditItem({ ...p })}>Edit</Button>
+                <Button
+                  size="sm"
+                  onClick={async () => {
+                    try {
+                      const r = await api<any>(`/api/deploys/${encodeURIComponent(p.id)}/deploy-key`);
+                      setKeyModal({ id: p.id, name: p.name, has_key: !!r.has_key, public_key: r.public_key || '' });
+                    } catch (e: any) { toast(e.message, 'err'); }
+                  }}
+                >
+                  Deploy Key
+                </Button>
                 <Button size="sm" onClick={() => setHistItem(p)}>
                   <History className="h-3.5 w-3.5" /> History ({(p.history || []).length})
                 </Button>
@@ -345,9 +409,12 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
               <div className="space-y-1.5">
                 {(histItem.history || []).map((r: any, i: number) => (
                   <div key={i} className="flex items-center justify-between rounded-[6px] border border-[#ebebeb] px-3 py-1.5 text-[12px]">
-                    <div className="flex items-center gap-2">
+                    <div className="min-w-0 flex items-center gap-2">
                       <Badge tone={r.status === 'success' ? 'ok' : r.status === 'rolled_back' ? 'warn' : 'err'}>{r.status}</Badge>
-                      <span>{r.note}</span>
+                      <div className="min-w-0">
+                        <div className="truncate">{r.commit_message || r.note}</div>
+                        {r.commit && <div className="font-mono text-[10.5px] text-[#8f8f8f]">{r.commit}</div>}
+                      </div>
                     </div>
                     <span className="text-[#8f8f8f]">{r.duration_secs}s · {fmtTime(r.started_epoch)}</span>
                   </div>
@@ -362,6 +429,169 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
           </div>
         )}
       </Modal>
+      <Modal
+        open={!!liveLog}
+        title={liveLog ? `${liveLog.name} · Live Build Logs` : 'Live Build Logs'}
+        wide
+        onClose={() => setLiveLog(null)}
+        footer={
+          <>
+            {liveLog && (
+              <Button onClick={() => { navigator.clipboard.writeText(liveLog.lines.join('\n')); toast('Logs copied'); }}>
+                Copy Logs
+              </Button>
+            )}
+            <Button variant="primary" onClick={() => setLiveLog(null)}>Close</Button>
+          </>
+        }
+      >
+        {liveLog && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-[12px]">
+              <div className="flex items-center gap-2">
+                <Badge tone={liveLog.status === 'running' ? 'warn' : 'ok'}>
+                  {liveLog.status === 'running' ? 'Streaming live…' : 'Stream finished'}
+                </Badge>
+                {liveLog.status === 'running' && (
+                  <Button size="sm" variant="danger" onClick={() => cancelBuild(liveLog.id)}>
+                    <Square className="h-3 w-3" /> Cancel Build
+                  </Button>
+                )}
+              </div>
+              <span className="font-mono text-[11px] text-[#8f8f8f]">{liveLog.lines.length} lines</span>
+            </div>
+            <pre className="max-h-[420px] overflow-auto rounded-[8px] border border-[#ebebeb] bg-[#111] p-3 font-mono text-[11.5px] leading-relaxed text-[#eaeaea]">
+              {liveLog.lines.join('\n') || 'Waiting for build output…'}
+            </pre>
+          </div>
+        )}
+      </Modal>
+      <Modal
+        open={!!editItem}
+        title={editItem ? `Edit ${editItem.name}` : 'Edit Project'}
+        onClose={() => setEditItem(null)}
+        footer={
+          <>
+            <Button onClick={() => setEditItem(null)}>Cancel</Button>
+            <Button
+              variant="primary"
+              onClick={async () => {
+                if (!editItem) return;
+                try {
+                  await api(`/api/deploys/${editItem.id}`, {
+                    method: 'PUT',
+                    body: {
+                      name: editItem.name,
+                      branch: editItem.branch,
+                      app_port: Number(editItem.app_port) || 80,
+                      domain: editItem.domain || '',
+                      health_path: editItem.health_path || '/',
+                      env_vars: editItem.env_vars || '',
+                      auto_publish: !!editItem.auto_publish,
+                    } as any,
+                  });
+                  toast('Project updated');
+                  setEditItem(null);
+                  load();
+                } catch (e: any) { toast(e.message, 'err'); }
+              }}
+            >
+              Save Changes
+            </Button>
+          </>
+        }
+      >
+        {editItem && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Project name</span><input value={editItem.name} onChange={(e) => setEditItem({ ...editItem, name: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 text-[13px]" /></label>
+              <label className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Branch</span><input value={editItem.branch} onChange={(e) => setEditItem({ ...editItem, branch: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" /></label>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <label className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">App port</span><input type="number" value={editItem.app_port} onChange={(e) => setEditItem({ ...editItem, app_port: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" /></label>
+              <label className="block sm:col-span-2"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Domain</span><input value={editItem.domain || ''} onChange={(e) => setEditItem({ ...editItem, domain: e.target.value })} placeholder="app.example.com" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" /></label>
+            </div>
+            <label className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Health check path</span><input value={editItem.health_path || '/'} onChange={(e) => setEditItem({ ...editItem, health_path: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" /></label>
+            <label className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Environment variables (KEY=VALUE per line)</span><textarea rows={4} value={editItem.env_vars || ''} onChange={(e) => setEditItem({ ...editItem, env_vars: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] bg-[#fafafa] p-2.5 font-mono text-[12px]" /></label>
+            <label className="flex items-center gap-2 text-[12.5px] text-[#4d4d4d]">
+              <input type="checkbox" checked={!!editItem.auto_publish} onChange={(e) => setEditItem({ ...editItem, auto_publish: e.target.checked })} />
+              Auto-publish domain after deploy
+            </label>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={!!keyModal}
+        title={keyModal ? `SSH Deploy Key · ${keyModal.name}` : 'SSH Deploy Key'}
+        onClose={() => setKeyModal(null)}
+        footer={
+          <>
+            {keyModal?.has_key && (
+              <Button
+                variant="danger"
+                onClick={async () => {
+                  try {
+                    await api(`/api/deploys/${encodeURIComponent(keyModal.id)}/deploy-key`, { method: 'DELETE' });
+                    setKeyModal({ ...keyModal, has_key: false, public_key: '' });
+                    toast('Deploy key deleted');
+                  } catch (e: any) { toast(e.message, 'err'); }
+                }}
+              >
+                Revoke Key
+              </Button>
+            )}
+            <Button onClick={() => setKeyModal(null)}>Close</Button>
+            <Button
+              variant="primary"
+              onClick={async () => {
+                if (!keyModal) return;
+                try {
+                  const r = await api<any>(`/api/deploys/${encodeURIComponent(keyModal.id)}/deploy-key`, { method: 'POST' });
+                  setKeyModal({ ...keyModal, has_key: true, public_key: r.public_key || '' });
+                  toast('Generated ed25519 deploy key');
+                } catch (e: any) { toast(e.message, 'err'); }
+              }}
+            >
+              {keyModal?.has_key ? 'Regenerate Key' : 'Generate Key'}
+            </Button>
+          </>
+        }
+      >
+        {keyModal && (
+          <div className="space-y-3 text-[12.5px]">
+            <p className="text-[#666]">
+              Paste this public key into <strong>GitHub → Repo Settings → Deploy keys</strong> to pull private repositories over SSH. The private key is stored with <span className="font-mono">0600</span> permissions on the server.
+            </p>
+            {keyModal.has_key ? (
+              <div className="space-y-2">
+                <pre className="overflow-x-auto whitespace-pre-wrap break-all rounded-[8px] border border-[#ebebeb] bg-[#fafafa] p-3 font-mono text-[11.5px] text-[#171717]">
+                  {keyModal.public_key}
+                </pre>
+                <Button
+                  size="sm"
+                  onClick={() => { navigator.clipboard.writeText(keyModal.public_key).catch(() => {}); toast('Public key copied'); }}
+                >
+                  Copy Public Key
+                </Button>
+              </div>
+            ) : (
+              <div className="rounded-[8px] border border-dashed border-[#d4d4d4] p-4 text-center text-[#8f8f8f]">
+                No deploy key generated for this project yet.
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      <ConfirmDialog
+        open={!!confirmState}
+        title={confirmState?.title || ''}
+        message={confirmState?.message || ''}
+        confirmLabel="Confirm"
+        onConfirm={async () => { if (confirmState) await confirmState.onConfirm(); }}
+        onClose={() => setConfirmState(null)}
+      />
     </div>
   );
 }
