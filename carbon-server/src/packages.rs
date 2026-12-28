@@ -21,14 +21,13 @@ pub struct PowerBody {
 }
 
 pub async fn list_updates() -> impl IntoResponse {
-    let out =
-        tokio::task::spawn_blocking(|| Command::new("apt").args(["list", "--upgradable"]).output())
-            .await;
+    let (prog, args) = crate::distro::list_upgradable_cmd();
+    let out = tokio::task::spawn_blocking(move || Command::new(prog).args(&args).output()).await;
 
     let Ok(Ok(o)) = out else {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "apt failed" })),
+            Json(serde_json::json!({ "error": format!("package manager '{prog}' failed") })),
         )
             .into_response();
     };
@@ -49,18 +48,14 @@ pub async fn list_updates() -> impl IntoResponse {
 pub async fn list_installed(Query(q): Query<PkgQuery>) -> impl IntoResponse {
     let filter = q.q.unwrap_or_default().to_ascii_lowercase();
     let limit = q.limit.unwrap_or(120).min(400);
+    let (prog, args) = crate::distro::list_installed_cmd();
 
-    let out = tokio::task::spawn_blocking(|| {
-        Command::new("dpkg-query")
-            .args(["-W", "-f=${Package}\t${Version}\t${Architecture}\n"])
-            .output()
-    })
-    .await;
+    let out = tokio::task::spawn_blocking(move || Command::new(prog).args(&args).output()).await;
 
     let Ok(Ok(o)) = out else {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "dpkg-query failed" })),
+            Json(serde_json::json!({ "error": format!("package listing via '{prog}' failed") })),
         )
             .into_response();
     };
@@ -93,15 +88,20 @@ pub async fn list_installed(Query(q): Query<PkgQuery>) -> impl IntoResponse {
 }
 
 pub async fn refresh_updates() -> impl IntoResponse {
-    let out =
-        tokio::task::spawn_blocking(|| Command::new("apt-get").args(["update"]).output()).await;
+    let (prog, args) = crate::distro::refresh_index_cmd();
+    let out = tokio::task::spawn_blocking(move || Command::new(prog).args(&args).output()).await;
     match out {
-        Ok(Ok(o)) if o.status.success() => {
-            crate::activity::record("packages", "refreshed apt index", "ok");
+        // dnf/yum `check-update` exits 100 when updates are available —
+        // that is success for a refresh, not failure.
+        Ok(Ok(o))
+            if o.status.success()
+                || ((prog == "dnf" || prog == "yum") && o.status.code() == Some(100)) =>
+        {
+            crate::activity::record("packages", &format!("refreshed {prog} index"), "ok");
             (StatusCode::OK, Json(serde_json::json!({ "status": "ok", "output": String::from_utf8_lossy(&o.stdout).to_string() }))).into_response()
         }
         Ok(Ok(o)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim().to_string() }))).into_response(),
-        _ => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "apt-get update failed" }))).into_response(),
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": format!("{prog} index refresh failed") }))).into_response(),
     }
 }
 
@@ -123,7 +123,7 @@ pub fn is_valid_package_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.' | ':' | '~'))
 }
 
-async fn apt_action(verb: &str, name: &str) -> impl IntoResponse {
+async fn pkg_action(verb: &str, name: &str) -> impl IntoResponse {
     if !is_valid_package_name(name) {
         return (
             StatusCode::BAD_REQUEST,
@@ -132,30 +132,36 @@ async fn apt_action(verb: &str, name: &str) -> impl IntoResponse {
             .into_response();
     }
     let pkg = name.trim().to_string();
-    let verb_owned = verb.to_string();
-    let pkg_for_cmd = pkg.clone();
-    let out = tokio::task::spawn_blocking(move || {
-        Command::new("apt-get")
-            .args([&verb_owned, "-y", "--no-install-recommends", &pkg_for_cmd])
-            .output()
-    })
-    .await;
+    // install/remove per detected manager (ARC-02). `--no-install-recommends`
+    // is apt-only; dnf/yum/apk don't need an equivalent flag for our use.
+    let (prog, mut args) = if verb == "install" {
+        crate::distro::install_cmd(&pkg)
+    } else {
+        crate::distro::remove_cmd(&pkg)
+    };
+    if prog == "apt-get" {
+        // keep recommendation-slim installs on Debian/Ubuntu
+        let pos = args.iter().position(|a| a == "-y").unwrap_or(0);
+        args.insert(pos + 1, "--no-install-recommends".to_string());
+    }
+    let label = format!("{verb} {pkg} ({prog})");
+    let out = tokio::task::spawn_blocking(move || Command::new(prog).args(&args).output()).await;
     match out {
         Ok(Ok(o)) if o.status.success() => {
-            crate::activity::record("packages", &format!("apt {verb} {pkg}"), "ok");
+            crate::activity::record("packages", &label, "ok");
             (StatusCode::OK, Json(serde_json::json!({ "status": "ok", "output": String::from_utf8_lossy(&o.stdout).to_string() }))).into_response()
         }
         Ok(Ok(o)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim().to_string() }))).into_response(),
-        _ => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "apt-get failed to run" }))).into_response(),
+        _ => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": format!("{prog} failed to run") }))).into_response(),
     }
 }
 
 pub async fn install_package(Json(body): Json<PackageActionBody>) -> impl IntoResponse {
-    apt_action("install", &body.name).await
+    pkg_action("install", &body.name).await
 }
 
 pub async fn remove_package(Json(body): Json<PackageActionBody>) -> impl IntoResponse {
-    apt_action("remove", &body.name).await
+    pkg_action("remove", &body.name).await
 }
 
 // ---------- Host settings (SYS-07) ----------

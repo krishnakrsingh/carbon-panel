@@ -78,6 +78,10 @@ pub struct PanelConfig {
     /// SHA-256 hashes of single-use recovery codes (plaintext is shown once).
     #[serde(default)]
     pub totp_recovery_hashes: Vec<String>,
+    /// Highest accepted TOTP time-step so far; codes at or below it are
+    /// rejected as replays even inside the ±1 step acceptance window.
+    #[serde(default)]
+    pub totp_last_used_step: Option<u64>,
     /// Panel IP allowlist: exact IPs or CIDR ranges. Empty = allow all.
     /// Loopback is always allowed (local health checks + Cloudflare Tunnel
     /// both arrive via 127.0.0.1).
@@ -144,7 +148,12 @@ impl AuthState {
             .map(|v| v.trim() == "1")
             .unwrap_or(false);
         let mut generated_setup_token: Option<String> = None;
-        let cfg = if path.exists() {
+        // ARC-01: the state DB is authoritative when present; the JSON file
+        // is the pre-migration fallback (and a best-effort mirror on save).
+        let from_db = crate::state_db::load::<PanelConfig>("config", &path);
+        let cfg = if let Some(c) = from_db {
+            c
+        } else if path.exists() {
             match fs::read_to_string(&path)
                 .ok()
                 .and_then(|s| serde_json::from_str::<PanelConfig>(&s).ok())
@@ -278,15 +287,18 @@ impl AuthState {
         if self.is_token_revoked(token) {
             return None;
         }
-        let mut parts = token.splitn(3, '.');
-        let user = parts.next()?;
-        let exp: u64 = parts.next()?.parse().ok()?;
+        // Parse from the right (`{user}.{exp}.{sig}`): new usernames may not
+        // contain '.', but configs created before that rule was enforced can
+        // — a naive left split would permanently lock those operators out.
+        let mut parts = token.rsplitn(3, '.');
         let sig = parts.next()?;
-        if exp < now_secs() {
+        let exp: u64 = parts.next()?.parse().ok()?;
+        let user = parts.next()?;
+        if user.is_empty() || exp < now_secs() {
             return None;
         }
         let expected = self.sign_token(user, exp);
-        let exp_sig = expected.splitn(3, '.').nth(2)?;
+        let exp_sig = expected.rsplit('.').next()?;
         if constant_time_eq(sig.as_bytes(), exp_sig.as_bytes()) {
             Some(user.to_string())
         } else {
@@ -365,6 +377,7 @@ pub fn default_config(user: &str, password: &str) -> PanelConfig {
         totp_secret: None,
         totp_pending_secret: None,
         totp_recovery_hashes: Vec::new(),
+        totp_last_used_step: None,
         ip_allowlist: Vec::new(),
         session_version: 0,
         exposure_mode: ExposureMode::Direct,
@@ -376,18 +389,9 @@ pub fn default_config(user: &str, password: &str) -> PanelConfig {
 }
 
 pub fn save_config(cfg: &PanelConfig) -> Result<(), String> {
-    let path = config_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    crate::paths::atomic_write(&path, json).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    // DB-authoritative (ARC-01): state_db::save writes state.redb first
+    // (error propagates) and mirrors to config.json best-effort.
+    crate::state_db::save("config", &config_path(), cfg)
 }
 
 fn extract_cookie(req: &Request<Body>) -> Option<String> {
@@ -618,6 +622,9 @@ pub struct ChangePasswordRequest {
 /// `/api/auth/me` use this; in setup mode every protected route stays locked
 /// because no token can be minted against the placeholder config.
 pub fn is_initialized() -> bool {
+    if crate::state_db::has("config") {
+        return true;
+    }
     let path = config_path();
     path.exists()
         && fs::read_to_string(&path)
@@ -639,22 +646,41 @@ pub struct SetupRequest {
     pub cloudflare_enabled: Option<bool>,
 }
 
+/// Validate a panel username. Session tokens are dot-delimited
+/// (`{user}.{exp}.{sig}`), so '.' is rejected — a dotted username would
+/// otherwise be unusable for authentication.
+pub fn validate_username(username: &str) -> Result<String, String> {
+    let user = username.trim().to_string();
+    if user.is_empty()
+        || user.len() > 64
+        || !user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return Err("username must be 1-64 chars of letters, digits, - _".to_string());
+    }
+    Ok(user)
+}
+
+/// Read the persisted config without generating a setup token or aborting.
+/// Background loops use this instead of `AuthState::load_or_default()` —
+/// the latter mints (and logs) a fresh one-time setup token on every call
+/// while uninitialized, and only the startup state's token is accepted.
+pub fn read_config_snapshot() -> Option<PanelConfig> {
+    crate::state_db::load("config", &config_path())
+}
+
 /// Pure setup-input validation. Returns `(username, bind)`.
 pub fn validate_setup_input(
     username: &str,
     password: &str,
     bind: Option<&str>,
 ) -> Result<(String, String), String> {
-    let user = username.trim().to_string();
-    if user.is_empty()
-        || user.len() > 64
-        || !user
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    {
-        return Err("username must be 1-64 chars of letters, digits, - _ .".to_string());
-    }
+    let user = validate_username(username)?;
     validate_password(password)?;
+    if password.eq_ignore_ascii_case(&user) {
+        return Err("password must differ from the username".to_string());
+    }
     let bind = bind
         .map(|b| b.trim())
         .filter(|b| !b.is_empty())
@@ -827,34 +853,46 @@ pub async fn login(
             )
                 .into_response();
         };
-        if !verify_second_factor(&cfg_snapshot, code, now_secs()) {
-            // Recovery-code path consumes the code (single-use); TOTP codes are not consumed.
-            let consumed = {
+        match verify_second_factor_fresh(&cfg_snapshot, code, now_secs()) {
+            Some(step) => {
+                // Consume the code (replay protection): remember this step
+                // so the same code cannot be reused within its window.
                 let mut cfg = auth.config.lock().unwrap_or_else(|e| e.into_inner());
-                consume_recovery(&mut cfg, code)
-            };
-            if consumed {
-                if let Err(e) = save_config(
-                    &auth
-                        .config
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clone(),
-                ) {
-                    eprintln!("warning: failed to persist recovery-code consumption: {e}");
+                cfg.totp_last_used_step = Some(step);
+                let snapshot = cfg.clone();
+                drop(cfg);
+                if let Err(e) = save_config(&snapshot) {
+                    eprintln!("warning: failed to persist TOTP replay state: {e}");
                 }
-            } else {
-                auth.record_failure(&rate_key);
-                crate::activity::record(
-                    "auth.login_failed",
-                    &format!("{user} (second factor)"),
-                    "err",
-                );
-                return (
-                    StatusCode::UNAUTHORIZED,
-                    Json(serde_json::json!({ "error": "invalid authentication code" })),
-                )
-                    .into_response();
+            }
+            None => {
+                let consumed = {
+                    let mut cfg = auth.config.lock().unwrap_or_else(|e| e.into_inner());
+                    consume_recovery(&mut cfg, code)
+                };
+                if consumed {
+                    if let Err(e) = save_config(
+                        &auth
+                            .config
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone(),
+                    ) {
+                        eprintln!("warning: failed to persist recovery-code consumption: {e}");
+                    }
+                } else {
+                    auth.record_failure(&rate_key);
+                    crate::activity::record(
+                        "auth.login_failed",
+                        &format!("{user} (second factor)"),
+                        "err",
+                    );
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        Json(serde_json::json!({ "error": "invalid authentication code" })),
+                    )
+                        .into_response();
+                }
             }
         }
     }
@@ -913,10 +951,15 @@ pub async fn logout(
             .clone();
         cfg.session_version = cfg.session_version.wrapping_add(1);
         if let Err(e) = save_config(&cfg) {
-            eprintln!("warning: failed to persist session revocation on logout: {e}");
-        } else {
-            *auth.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
+            // Do not pretend "sign out everywhere" succeeded when the
+            // revocation was not persisted — other sessions stay valid.
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                [(header::SET_COOKIE, String::new())],
+                Json(serde_json::json!({ "error": format!("failed to revoke sessions: {e}") })),
+            );
         }
+        *auth.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
     } else if let Some(tok) = raw_tok {
         auth.revoke_single_token(&tok);
     }
@@ -990,6 +1033,19 @@ pub async fn change_password(
         )
             .into_response();
     }
+    let new_name = body
+        .new_username
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&cfg.username);
+    if body.new_password.eq_ignore_ascii_case(new_name) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "password must differ from the username" })),
+        )
+            .into_response();
+    }
     match hash_password(&body.new_password) {
         Ok(h) => cfg.password_hash = h,
         Err(e) => {
@@ -1002,7 +1058,16 @@ pub async fn change_password(
     }
     if let Some(u) = body.new_username {
         if !u.trim().is_empty() {
-            cfg.username = u.trim().to_string();
+            match validate_username(&u) {
+                Ok(v) => cfg.username = v,
+                Err(e) => {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({ "error": e })),
+                    )
+                        .into_response()
+                }
+            }
         }
     }
     cfg.session_secret = random_hex(32);
@@ -1145,6 +1210,8 @@ pub async fn save_access(
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let mut restart_required = false;
+    // Clear any legacy secret_path persisted by older builds (never enforced).
+    cfg.secret_path = None;
     if let Some(bind) = body
         .bind
         .as_deref()
@@ -1167,15 +1234,14 @@ pub async fn save_access(
         let trimmed = sp.trim().trim_matches('/');
         if trimmed.is_empty() {
             cfg.secret_path = None;
-        } else if trimmed
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-        {
-            cfg.secret_path = Some(format!("/{trimmed}"));
         } else {
+            // The secret-entrance setting was stored but never enforced by
+            // any middleware — a fake security control is worse than none.
+            // Removed: use the IP allowlist above or Cloudflare Access on
+            // the tunnel for entrance control.
             return (
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "secret_path may only contain letters, digits, - and _" })),
+                Json(serde_json::json!({ "error": "secret entrance path is not supported; restrict access with the IP allowlist or Cloudflare Access instead" })),
             )
                 .into_response();
         }
@@ -1209,11 +1275,12 @@ pub async fn save_access(
 // disable, or read the operator's second factor.
 
 /// True if `code` is a currently valid TOTP code for the config's secret.
-fn verify_second_factor(cfg: &PanelConfig, code: &str, now: u64) -> bool {
+/// Replay-safe second-factor check: returns the matched TOTP step (to be
+/// persisted as `totp_last_used_step`) or `None` for invalid/replayed codes.
+fn verify_second_factor_fresh(cfg: &PanelConfig, code: &str, now: u64) -> Option<u64> {
     cfg.totp_secret
         .as_deref()
-        .map(|s| crate::totp::verify_code(s, code, now))
-        .unwrap_or(false)
+        .and_then(|s| crate::totp::verify_code_fresh(s, code, now, cfg.totp_last_used_step))
 }
 
 /// If `code` matches a stored recovery-code hash, remove it (single-use).
@@ -1334,6 +1401,7 @@ pub struct TotpEnableRequest {
 
 pub async fn totp_enable(
     State(auth): State<AuthState>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
     Json(body): Json<TotpEnableRequest>,
 ) -> impl IntoResponse {
@@ -1349,13 +1417,14 @@ pub async fn totp_enable(
         )
             .into_response();
     };
-    if !crate::totp::verify_code(&pending, &body.code, now_secs()) {
+    let matched_step = crate::totp::verify_code_fresh(&pending, &body.code, now_secs(), None);
+    let Some(matched_step) = matched_step else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "invalid code; check your authenticator and try again" })),
         )
             .into_response();
-    }
+    };
     let codes: Vec<String> = (0..8)
         .map(|_| crate::totp::generate_recovery_code())
         .collect();
@@ -1365,6 +1434,7 @@ pub async fn totp_enable(
         .collect();
     cfg.totp_secret = Some(pending);
     cfg.totp_pending_secret = None;
+    cfg.totp_last_used_step = Some(matched_step);
     // Rotating the session secret signs out every other existing session.
     cfg.session_secret = random_hex(32);
     let username = cfg.username.clone();
@@ -1376,7 +1446,11 @@ pub async fn totp_enable(
             .into_response();
     }
     crate::activity::record("auth.totp_enabled", &username, "ok");
-    let cookie = session_cookie(&auth, &username, request_is_secure(&headers, None));
+    let cookie = session_cookie(
+        &auth,
+        &username,
+        request_is_secure(&headers, Some(addr.ip())),
+    );
     (
         StatusCode::OK,
         [(header::SET_COOKIE, cookie)],
@@ -1394,6 +1468,7 @@ pub struct TotpDisableRequest {
 
 pub async fn totp_disable(
     State(auth): State<AuthState>,
+    ConnectInfo(addr): ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
     Json(body): Json<TotpDisableRequest>,
 ) -> impl IntoResponse {
@@ -1411,7 +1486,7 @@ pub async fn totp_disable(
     }
     if cfg.totp_secret.is_some() {
         let code = body.code.as_deref().unwrap_or("");
-        let totp_ok = verify_second_factor(&cfg, code, now_secs());
+        let totp_ok = verify_second_factor_fresh(&cfg, code, now_secs()).is_some();
         let recovery_ok = !totp_ok && consume_recovery(&mut cfg, code);
         if !totp_ok && !recovery_ok {
             return (
@@ -1423,6 +1498,7 @@ pub async fn totp_disable(
     }
     cfg.totp_secret = None;
     cfg.totp_pending_secret = None;
+    cfg.totp_last_used_step = None;
     cfg.totp_recovery_hashes.clear();
     cfg.session_secret = random_hex(32);
     let username = cfg.username.clone();
@@ -1434,7 +1510,11 @@ pub async fn totp_disable(
             .into_response();
     }
     crate::activity::record("auth.totp_disabled", &username, "ok");
-    let cookie = session_cookie(&auth, &username, request_is_secure(&headers, None));
+    let cookie = session_cookie(
+        &auth,
+        &username,
+        request_is_secure(&headers, Some(addr.ip())),
+    );
     (
         StatusCode::OK,
         [(header::SET_COOKIE, cookie)],
@@ -1471,7 +1551,12 @@ mod tests {
             ("admin".to_string(), "127.0.0.1:18080".to_string())
         );
         assert!(validate_setup_input("bad user!", "long-enough-password", None).is_err());
+        // Dotted usernames break the dot-delimited session token — reject them.
+        assert!(validate_setup_input("admin.evil", "long-enough-password", None).is_err());
+        assert!(validate_username("admin.evil").is_err());
+        assert!(validate_username("ok-user_1").is_ok());
         assert!(validate_setup_input("admin", "short", None).is_err());
+        assert!(validate_setup_input("longusername1", "LongUsername1", None).is_err());
         assert!(validate_setup_input("admin", "long-enough-password", Some("nonsense")).is_err());
         assert_eq!(
             validate_setup_input(" ops ", "long-enough-password", Some("0.0.0.0:18080"))
@@ -1479,6 +1564,18 @@ mod tests {
                 .1,
             "0.0.0.0:18080"
         );
+    }
+
+    #[test]
+    fn test_totp_replay_rejected_after_consumption() {
+        let mut cfg = default_config("admin", "long-enough-password");
+        // RFC 4226 ASCII secret "12345678901234567890" in Base32.
+        cfg.totp_secret = Some("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".to_string());
+        let step = verify_second_factor_fresh(&cfg, "287082", 59).expect("first use accepted");
+        assert_eq!(step, 1);
+        cfg.totp_last_used_step = Some(step);
+        assert!(verify_second_factor_fresh(&cfg, "287082", 59).is_none());
+        assert!(verify_second_factor_fresh(&cfg, "287082", 89).is_none());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { Check, Copy, Download, ExternalLink, Plus, Server, Trash2 } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink, Plus, RotateCcw, Server, Trash2 } from 'lucide-react';
 import { api, fmtTime } from '../lib/api';
 import { Badge, Button, ConfirmDialog, PageHeader, Panel } from '../components/UI';
 import { BrandLogo } from '../components/AppLogo';
@@ -14,6 +14,7 @@ export function SettingsPage({
 }) {
   const [pwOld, setPwOld] = useState('');
   const [pwNew, setPwNew] = useState('');
+  const [logRot, setLogRot] = useState<{ max_size: string; max_file: number } | null>(null);
   const [cf, setCf] = useState({ account_id: '', zone_id: '', zone_name: '', tunnel_id: '', api_token: '', has_token: false });
   const [profile, setProfile] = useState({ exposure_mode: 'direct' as 'direct' | 'tunnel', cloudflare_enabled: false, public_url: '' });
   const [totpEnabled, setTotpEnabled] = useState<boolean | null>(null);
@@ -32,7 +33,7 @@ export function SettingsPage({
   const [access, setAccess] = useState<any>(null);
   const [allowText, setAllowText] = useState('');
   const [bindText, setBindText] = useState('');
-  const [secretPath, setSecretPath] = useState('');
+
   const [sessions, setSessions] = useState<any[]>([]);
   const [notifCfg, setNotifCfg] = useState({
     webhook_url: '',
@@ -62,7 +63,7 @@ export function SettingsPage({
   const loadSessions = () => api<any>('/api/auth/sessions').then((d) => setSessions(Array.isArray(d?.sessions) ? d.sessions : [])).catch(() => {});
 
   useEffect(() => {
-    api<any>('/api/auth/access').then((d) => { setAccess(d); setAllowText((d.ip_allowlist || []).join('\n')); setBindText(d.bind || ''); setSecretPath(d.secret_path || ''); }).catch(() => {});
+    api<any>('/api/auth/access').then((d) => { setAccess(d); setAllowText((d.ip_allowlist || []).join('\n')); setBindText(d.bind || ''); }).catch(() => {});
     loadSessions();
     api<any>('/api/notifications/settings').then((d) => setNotifCfg((p) => ({ ...p, ...d }))).catch(() => {});
     loadNotifs();
@@ -94,6 +95,7 @@ export function SettingsPage({
       public_url: d.public_url || '',
     })).catch(() => {});
     api('/api/tunnels/config').then((d) => setCf((p) => ({ ...p, ...d, api_token: '' }))).catch(() => {});
+    api<any>('/api/docker/log-rotation').then((d) => setLogRot(d.policy || null)).catch(() => {});
     api<any>('/api/auth/totp').then((d) => setTotpEnabled(!!d.enabled)).catch(() => setTotpEnabled(false));
   }, []);
 
@@ -165,6 +167,38 @@ export function SettingsPage({
             <Button variant="primary" onClick={async () => {
               try { await api('/api/tunnels/config', { method: 'POST', body: cf as any }); toast('Cloudflare settings saved'); } catch (e: any) { toast(e.message, 'err'); }
             }}>Save Cloudflare Config</Button>
+          </div>
+        </Panel>
+        <Panel title="Docker Log Rotation" actions={<RotateCcw className="h-4 w-4 text-[#8f8f8f]" />}>
+          <div className="space-y-3">
+            <p className="text-[12.5px] leading-relaxed text-[#666]">
+              Applies to containers created by the panel (and the deploy pipeline). Prevents unbounded
+              JSON file logs from silently filling the disk. Existing containers keep their logging
+              config until recreated.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                value={logRot?.max_size ?? ''}
+                onChange={(e) => setLogRot((p) => ({ ...(p ?? { max_size: '10m', max_file: 3 }), max_size: e.target.value }))}
+                placeholder="max-size e.g. 10m"
+                className="h-8 w-36 rounded-[6px] border border-[#ebebeb] px-2.5 font-mono text-[12.5px]"
+              />
+              <input
+                type="number"
+                min={1}
+                max={100}
+                value={logRot?.max_file ?? 3}
+                onChange={(e) => setLogRot((p) => ({ ...(p ?? { max_size: '10m', max_file: 3 }), max_file: Number(e.target.value) }))}
+                className="h-8 w-24 rounded-[6px] border border-[#ebebeb] px-2.5 font-mono text-[12.5px]"
+              />
+              <Button variant="primary" onClick={async () => {
+                if (!logRot) return;
+                try {
+                  const r = await api<any>('/api/docker/log-rotation', { method: 'POST', body: { max_size: logRot.max_size.trim(), max_file: Number(logRot.max_file) } as any });
+                  setLogRot(r.policy); toast('Log rotation policy saved');
+                } catch (e: any) { toast(e.message, 'err'); }
+              }}>Save Log Rotation</Button>
+            </div>
           </div>
         </Panel>
         <Panel title="Two-Factor Authentication" actions={
@@ -253,11 +287,10 @@ export function SettingsPage({
               Empty allowlist = allow all. Loopback is always allowed (tunnel/local tools). Changing the bind needs a panel restart.
             </p>
             <input value={bindText} onChange={(e) => setBindText(e.target.value)} placeholder="Bind e.g. 0.0.0.0:18080 or 127.0.0.1:18080" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
-            <input value={secretPath} onChange={(e) => setSecretPath(e.target.value)} placeholder="Optional secret entrance path (e.g. /ops-gate-94)" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
             <textarea value={allowText} onChange={(e) => setAllowText(e.target.value)} rows={4} placeholder={"Allowlist (optional)\n192.168.1.0/24\n203.0.113.10"} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
             <Button variant="primary" onClick={async () => {
               try {
-                const r = await api<any>('/api/auth/access', { method: 'POST', body: { ip_allowlist: allowText.split('\n').map((s) => s.trim()).filter(Boolean), bind: bindText.trim(), secret_path: secretPath.trim() } as any });
+                const r = await api<any>('/api/auth/access', { method: 'POST', body: { ip_allowlist: allowText.split('\n').map((s) => s.trim()).filter(Boolean), bind: bindText.trim() } as any });
                 toast(r.restart_required ? 'Access saved — restart the panel to apply the new bind' : 'Panel access updated');
               } catch (e: any) { toast(e.message, 'err'); }
             }}>Save Access Rules</Button>

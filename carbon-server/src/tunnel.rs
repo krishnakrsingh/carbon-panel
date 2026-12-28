@@ -113,28 +113,11 @@ fn cf_token_request(
 }
 
 pub(crate) fn load_cf_config() -> Option<CloudflareConfig> {
-    let path = cf_config_path();
-    if !path.exists() {
-        return None;
-    }
-    fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
+    crate::state_db::load("cloudflare", &cf_config_path())
 }
 
 fn save_cf_config(cfg: &CloudflareConfig) -> Result<(), String> {
-    let path = cf_config_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let json = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    crate::paths::atomic_write(&path, json).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    crate::state_db::save("cloudflare", &cf_config_path(), cfg)
 }
 
 pub(crate) fn cf_request(
@@ -146,7 +129,14 @@ pub(crate) fn cf_request(
     use std::io::Write;
     use std::process::Stdio;
 
-    let url = format!("https://api.cloudflare.com/client/v4{path}");
+    // Overridable for local/mock testing (mirrors CARBON_ACME_DIRECTORY);
+    // production default is the real Cloudflare API.
+    let base = std::env::var("CARBON_CLOUDFLARE_API_BASE")
+        .ok()
+        .map(|v| v.trim().trim_end_matches('/').to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| "https://api.cloudflare.com/client/v4".to_string());
+    let url = format!("{base}{path}");
     let mut args = vec![
         "-sS".to_string(),
         "--max-time".to_string(),
@@ -224,7 +214,14 @@ pub async fn get_config_status() -> Json<serde_json::Value> {
     }
 }
 
-pub async fn save_config(Json(cfg): Json<CloudflareConfig>) -> impl IntoResponse {
+pub async fn save_config(Json(mut cfg): Json<CloudflareConfig>) -> impl IntoResponse {
+    // Empty token means "keep the stored one": the status endpoint never
+    // returns the secret, so the Settings form always submits it blank.
+    if cfg.api_token.is_empty() {
+        if let Some(old) = load_cf_config() {
+            cfg.api_token = old.api_token;
+        }
+    }
     if cfg.account_id.is_empty()
         || cfg.zone_id.is_empty()
         || cfg.zone_name.is_empty()

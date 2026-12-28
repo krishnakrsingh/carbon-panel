@@ -39,11 +39,27 @@ pub async fn export_migration_bundle() -> impl IntoResponse {
     let backup_dir = crate::paths::backup_dir();
     let _ = fs::create_dir_all(&backup_dir);
 
+    // Stage the bundle from the state DB (authoritative since ARC-01),
+    // falling back to the JSON mirror files for non-migrated registries
+    // (tamper watches). Manifest checksums cover exactly what is archived.
+    let stage_dir = backup_dir.join(format!(".export-{ts}"));
+    let _ = fs::remove_dir_all(&stage_dir);
+    if let Err(e) = fs::create_dir_all(&stage_dir) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+            .into_response();
+    }
     let mut members = Vec::new();
     let mut present_files = Vec::new();
     for name in MIGRATION_FILES {
+        let stem = name.trim_end_matches(".json");
         let p = cfg_dir.join(name);
-        if let Ok(bytes) = fs::read(&p) {
+        if let Some(bytes) = crate::state_db::registry_bytes(stem, &p) {
+            if fs::write(stage_dir.join(name), &bytes).is_err() {
+                continue;
+            }
             let mut h = Sha256::new();
             h.update(&bytes);
             members.push(MigrationMember {
@@ -54,7 +70,7 @@ pub async fn export_migration_bundle() -> impl IntoResponse {
             present_files.push((*name).to_string());
         }
     }
-    let manifest_path = cfg_dir.join("migration-manifest.json");
+    let manifest_path = stage_dir.join("migration-manifest.json");
     let manifest = serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "created_epoch": ts,
@@ -64,6 +80,7 @@ pub async fn export_migration_bundle() -> impl IntoResponse {
         &manifest_path,
         serde_json::to_string_pretty(&manifest).unwrap_or_default(),
     ) {
+        let _ = fs::remove_dir_all(&stage_dir);
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
@@ -75,7 +92,8 @@ pub async fn export_migration_bundle() -> impl IntoResponse {
     let archive_name = format!("carbon-migration-{ts}.tar.gz");
     let archive_path = backup_dir.join(&archive_name);
     let out_str = archive_path.to_string_lossy().to_string();
-    let dir_str = cfg_dir.to_string_lossy().to_string();
+    let dir_str = stage_dir.to_string_lossy().to_string();
+    let stage_for_cleanup = stage_dir.clone();
     let res = tokio::task::spawn_blocking(move || {
         let mut cmd = Command::new("tar");
         cmd.args(["-czf", &out_str, "-C", &dir_str]);
@@ -85,7 +103,7 @@ pub async fn export_migration_bundle() -> impl IntoResponse {
         cmd.output()
     })
     .await;
-    let _ = fs::remove_file(&manifest_path);
+    let _ = fs::remove_dir_all(&stage_for_cleanup);
 
     match res {
         Ok(Ok(o)) if o.status.success() => {
@@ -215,6 +233,31 @@ pub async fn import_migration_bundle(body: Bytes) -> impl IntoResponse {
                 .into_iter()
                 .filter(|m| m != "migration-manifest.json")
                 .collect();
+            // ARC-01: sync imported registries into the state DB so this
+            // panel serves the imported state, not its previous DB contents.
+            // (tamper.json is not DB-backed yet; its file is already in place.)
+            for name in &imported {
+                if name == "tamper.json" {
+                    continue;
+                }
+                let stem = name.trim_end_matches(".json");
+                let path = cfg_dir.join(name);
+                match fs::read(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|b| crate::state_db::import_bytes(stem, &path, &b))
+                {
+                    Ok(()) => {}
+                    Err(e) => {
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(serde_json::json!({
+                                "error": format!("imported files but failed to sync '{name}' into state store: {e}")
+                            })),
+                        )
+                            .into_response();
+                    }
+                }
+            }
             crate::activity::record(
                 "backup.migration",
                 &format!(

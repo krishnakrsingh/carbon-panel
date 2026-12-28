@@ -103,31 +103,40 @@ pub fn totp_code(secret_b32: &str, at_secs: u64) -> Option<String> {
 }
 
 /// Verify a user-supplied code (spaces ignored) within a ±1 step window.
+#[allow(dead_code)]
 pub fn verify_code(secret_b32: &str, code: &str, at_secs: u64) -> bool {
-    let Some(secret) = base32_decode(secret_b32) else {
-        return false;
-    };
+    verify_code_fresh(secret_b32, code, at_secs, None).is_some()
+}
+
+/// Like [`verify_code`], but returns the matched time-step counter and
+/// rejects any step `<= last_used_step`. Persisting the returned step makes
+/// each code single-use: a code observed (shoulder-surfed, logged, phished
+/// in real time) cannot be replayed within its 90-second acceptance window.
+pub fn verify_code_fresh(
+    secret_b32: &str,
+    code: &str,
+    at_secs: u64,
+    last_used_step: Option<u64>,
+) -> Option<u64> {
+    let secret = base32_decode(secret_b32)?;
     let supplied: String = code.chars().filter(|c| !c.is_whitespace()).collect();
     if supplied.len() != 6 || !supplied.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
+        return None;
     }
     let step = at_secs / 30;
-    for delta in [0u64, 1, u64::MAX] {
-        // iteration order: current, previous (step-1 wraps via checked), next
-        let counter = match delta {
-            0 => step,
-            1 => step.wrapping_sub(1),
-            _ => step.wrapping_add(1),
-        };
-        if delta == 1 && step == 0 {
+    for counter in [Some(step), step.checked_sub(1), step.checked_add(1)]
+        .into_iter()
+        .flatten()
+    {
+        if last_used_step.map(|l| counter <= l).unwrap_or(false) {
             continue;
         }
         if crate::auth::constant_time_eq(hotp(&secret, counter, 6).as_bytes(), supplied.as_bytes())
         {
-            return true;
+            return Some(counter);
         }
     }
-    false
+    None
 }
 
 // ---------- Base32 (RFC 4648, no padding) ----------
@@ -312,6 +321,21 @@ mod tests {
         assert!(!verify_code(secret, "28708", 59)); // wrong length
         assert!(!verify_code("!!!", "287082", 59)); // bad secret
         assert!(verify_code(secret, "755224", 0)); // counter 0 valid at epoch
+    }
+
+    #[test]
+    fn verify_fresh_rejects_replayed_steps() {
+        let secret = RFC_SECRET_B32;
+        // Code for step 1 accepted fresh, returns its step.
+        assert_eq!(verify_code_fresh(secret, "287082", 59, None), Some(1));
+        // Same code replayed at step 2 (still inside ±1 window) is rejected
+        // once step 1 has been consumed.
+        assert_eq!(verify_code_fresh(secret, "287082", 89, Some(1)), None);
+        assert_eq!(verify_code_fresh(secret, "287082", 59, Some(1)), None);
+        // A newer step's code still works after consuming step 1.
+        assert!(verify_code_fresh(secret, "359152", 119, Some(1)).is_some());
+        // Garbage never matches.
+        assert_eq!(verify_code_fresh(secret, "000000", 59, None), None);
     }
 
     #[test]

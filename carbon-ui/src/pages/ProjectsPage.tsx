@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { GitBranch, History, Play, Plus, RefreshCw, RotateCcw, Sparkles, Square, Trash2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { GitBranch, History, Play, Plus, RefreshCw, RotateCcw, Sparkles, Square, TestTube, Trash2 } from 'lucide-react';
 import { api, fmtTime } from '../lib/api';
 import { Badge, Button, ConfirmDialog, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
 import { BrandLogo } from '../components/AppLogo';
@@ -21,6 +21,10 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
   const [envVars, setEnvVars] = useState('');
   const [genDf, setGenDf] = useState('');
   const [autoPublish, setAutoPublish] = useState(false);
+  const [blueGreen, setBlueGreen] = useState(false);
+  const [previewEnabled, setPreviewEnabled] = useState(false);
+  const [previewBaseDomain, setPreviewBaseDomain] = useState('');
+  const [previewModal, setPreviewModal] = useState<{ id: string; name: string; pr: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [detectBusy, setDetectBusy] = useState(false);
   const [runningId, setRunningId] = useState('');
@@ -28,6 +32,12 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
   const [editItem, setEditItem] = useState<any>(null);
   const [keyModal, setKeyModal] = useState<{ id: string; name: string; has_key: boolean; public_key: string } | null>(null);
   const [liveLog, setLiveLog] = useState<{ id: string; name: string; lines: string[]; status: 'running' | 'done' } | null>(null);
+  const esRef = useRef<EventSource | null>(null);
+  const closeLive = () => {
+    esRef.current?.close();
+    esRef.current = null;
+    setLiveLog(null);
+  };
   const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => Promise<void> } | null>(null);
 
   const load = () =>
@@ -54,6 +64,9 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
     setEnvVars('');
     setGenDf('');
     setAutoPublish(false);
+    setBlueGreen(false);
+    setPreviewEnabled(false);
+    setPreviewBaseDomain('');
   };
 
   const fetchBranches = async () => {
@@ -85,8 +98,13 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
       setGenDf(d.generated_dockerfile || '');
       toast(`Detected: ${d.framework}`);
       setStep(2);
+      return true;
     } catch (e: any) {
       toast(e.message, 'err');
+      // Detection is best-effort: still let the operator configure manually
+      // (for example a private repo detectable only after a deploy key).
+      setStep(2);
+      return false;
     } finally {
       setDetectBusy(false);
     }
@@ -112,6 +130,9 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
           health_path: healthPath.trim() || '/',
           env_vars: envVars.trim() || undefined,
           auto_publish: autoPublish,
+          blue_green: blueGreen,
+          preview_enabled: previewEnabled,
+          preview_base_domain: previewBaseDomain.trim() || undefined,
           generated_dockerfile: genDf.trim() || undefined,
         } as any,
       });
@@ -127,22 +148,24 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
   };
 
   const openLiveStream = (id: string, name: string) => {
+    esRef.current?.close();
     setLiveLog({ id, name, lines: [], status: 'running' });
     const es = new EventSource(`/api/deploys/${encodeURIComponent(id)}/logs/stream`, { withCredentials: true });
+    esRef.current = es;
     es.onmessage = (ev) => {
       setLiveLog((prev) => (prev && prev.id === id ? { ...prev, lines: [...prev.lines, ev.data] } : prev));
     };
     es.addEventListener('done', () => {
       es.close();
+      if (esRef.current === es) esRef.current = null;
       setLiveLog((prev) => (prev && prev.id === id ? { ...prev, status: 'done' } : prev));
       setRunningId('');
       load();
     });
     es.onerror = () => {
-      es.close();
-      setLiveLog((prev) => (prev && prev.id === id ? { ...prev, status: 'done' } : prev));
-      setRunningId('');
-      load();
+      // Transient drops are handled by EventSource's native reconnect
+      // (the server replays buffered lines + a done event). Closing here
+      // used to fake-finish builds that were still running.
     };
   };
 
@@ -264,6 +287,11 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
                   </Button>
                 )}
                 <Button size="sm" onClick={() => openLiveStream(p.id, p.name)}>Live Logs</Button>
+                {p.preview_enabled && (
+                  <Button size="sm" onClick={() => setPreviewModal({ id: p.id, name: p.name, pr: '' })} title="Deploy or tear down a PR preview">
+                    <TestTube className="h-3.5 w-3.5" /> Preview
+                  </Button>
+                )}
                 {p.prev_image_tag && (
                   <Button size="sm" disabled={runningId === p.id} onClick={() => rollback(p.id)}>
                     <RotateCcw className="h-3.5 w-3.5" /> Rollback
@@ -302,7 +330,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
             {step > 1 && <Button onClick={() => setStep(step - 1)}>Back</Button>}
             <Button onClick={() => setOpen(false)}>Cancel</Button>
             {step < 3 ? (
-              <Button variant="primary" onClick={() => setStep(step + 1)}>Next</Button>
+              <Button variant="primary" disabled={detectBusy} onClick={() => (step === 1 ? void runDetect() : setStep(step + 1))}>{step === 1 && detectBusy ? 'Detecting…' : 'Next'}</Button>
             ) : (
               <Button variant="primary" onClick={create} disabled={busy}>{busy ? 'Creating…' : 'Create Project'}</Button>
             )}
@@ -317,7 +345,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
             </label>
             <label className="block">
               <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Git repository URL</span>
-              <input value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} placeholder="https://github.com/you/repo.git" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
+              <input value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} onBlur={fetchBranches} placeholder="https://github.com/you/repo.git" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
             </label>
             <div className="flex items-end gap-2">
               <label className="flex-1">
@@ -340,6 +368,11 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
 
         {step === 2 && (
           <div className="space-y-3">
+            {!detected && (
+              <div className="rounded-[8px] border border-[#fef3c7] bg-[#fffbeb] px-3 py-2 text-[12.5px] text-[#92400e]">
+                Auto-detection didn't run or failed — configure the target manually below. If this is a private repo, create the project, add a deploy key, then deploy.
+              </div>
+            )}
             {detected && (
               <div className="rounded-[8px] border border-[#ebebeb] bg-[#fafafa] px-3 py-2 text-[12.5px]">
                 <span className="font-medium">Detected: {detected.framework}</span>
@@ -396,6 +429,20 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
               <input type="checkbox" checked={autoPublish} onChange={(e) => setAutoPublish(e.target.checked)} />
               <span>Auto-publish via active exposure mode after deploy</span>
             </label>
+            <label className="flex cursor-pointer items-start gap-2 text-[12.5px]">
+              <input type="checkbox" checked={blueGreen} onChange={(e) => setBlueGreen(e.target.checked)} className="mt-0.5" />
+              <span>Zero-downtime blue/green deploys (Dockerfile target + domain required): build beside the live release, health-check, flip the upstream, then drain the old container.</span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2 text-[12.5px]">
+              <input type="checkbox" checked={previewEnabled} onChange={(e) => setPreviewEnabled(e.target.checked)} className="mt-0.5" />
+              <span>PR preview deployments (Dockerfile target): ephemeral preview per pull request at <span className="font-mono">pr-&lt;n&gt;.&lt;base&gt;</span>, torn down when the PR closes. Configure the pipeline webhook URL in GitHub repo settings.</span>
+            </label>
+            {previewEnabled && (
+              <label className="block">
+                <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Preview base domain (optional; defaults to the app domain)</span>
+                <input value={previewBaseDomain} onChange={(e) => setPreviewBaseDomain(e.target.value)} placeholder="app.example.com" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
+              </label>
+            )}
           </div>
         )}
       </Modal>
@@ -433,7 +480,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
         open={!!liveLog}
         title={liveLog ? `${liveLog.name} · Live Build Logs` : 'Live Build Logs'}
         wide
-        onClose={() => setLiveLog(null)}
+        onClose={closeLive}
         footer={
           <>
             {liveLog && (
@@ -441,7 +488,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
                 Copy Logs
               </Button>
             )}
-            <Button variant="primary" onClick={() => setLiveLog(null)}>Close</Button>
+            <Button variant="primary" onClick={closeLive}>Close</Button>
           </>
         }
       >
@@ -488,6 +535,9 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
                       health_path: editItem.health_path || '/',
                       env_vars: editItem.env_vars || '',
                       auto_publish: !!editItem.auto_publish,
+                      blue_green: !!editItem.blue_green,
+                      preview_enabled: !!editItem.preview_enabled,
+                      preview_base_domain: editItem.preview_base_domain || '',
                     } as any,
                   });
                   toast('Project updated');
@@ -512,12 +562,68 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
               <label className="block sm:col-span-2"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Domain</span><input value={editItem.domain || ''} onChange={(e) => setEditItem({ ...editItem, domain: e.target.value })} placeholder="app.example.com" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" /></label>
             </div>
             <label className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Health check path</span><input value={editItem.health_path || '/'} onChange={(e) => setEditItem({ ...editItem, health_path: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" /></label>
-            <label className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Environment variables (KEY=VALUE per line)</span><textarea rows={4} value={editItem.env_vars || ''} onChange={(e) => setEditItem({ ...editItem, env_vars: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] bg-[#fafafa] p-2.5 font-mono text-[12px]" /></label>
+            <label className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Environment variables (KEY=VALUE per line; values are hidden — a blank value keeps the stored secret)</span><textarea rows={4} value={editItem.env_vars || ''} onChange={(e) => setEditItem({ ...editItem, env_vars: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] bg-[#fafafa] p-2.5 font-mono text-[12px]" /></label>
             <label className="flex items-center gap-2 text-[12.5px] text-[#4d4d4d]">
               <input type="checkbox" checked={!!editItem.auto_publish} onChange={(e) => setEditItem({ ...editItem, auto_publish: e.target.checked })} />
               Auto-publish domain after deploy
             </label>
+            <label className="flex items-center gap-2 text-[12.5px] text-[#4d4d4d]">
+              <input type="checkbox" checked={!!editItem.blue_green} onChange={(e) => setEditItem({ ...editItem, blue_green: e.target.checked })} />
+              Zero-downtime blue/green deploys (Dockerfile target + domain required)
+            </label>
+            <label className="flex items-center gap-2 text-[12.5px] text-[#4d4d4d]">
+              <input type="checkbox" checked={!!editItem.preview_enabled} onChange={(e) => setEditItem({ ...editItem, preview_enabled: e.target.checked })} />
+              PR preview deployments (Dockerfile target)
+            </label>
+            {!!editItem.preview_enabled && (
+              <label className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Preview base domain (optional)</span><input value={editItem.preview_base_domain || ''} onChange={(e) => setEditItem({ ...editItem, preview_base_domain: e.target.value })} placeholder="app.example.com" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" /></label>
+            )}
           </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={!!previewModal}
+        title={previewModal ? `PR Preview - ${previewModal.name}` : 'PR Preview'}
+        onClose={() => setPreviewModal(null)}
+        footer={
+          <>
+            <Button onClick={() => setPreviewModal(null)}>Close</Button>
+            <Button variant="danger" disabled={!previewModal?.pr} onClick={async () => {
+              if (!previewModal) return;
+              try {
+                await api(`/api/deploys/${encodeURIComponent(previewModal.id)}/preview`, { method: 'POST', body: { pr_number: Number(previewModal.pr), action: 'down' } as any });
+                toast(`Preview for PR #${previewModal.pr} torn down`);
+                setPreviewModal(null);
+                load();
+              } catch (e: any) { toast(e.message, 'err'); }
+            }}>Tear Down</Button>
+            <Button variant="primary" disabled={!previewModal?.pr} onClick={async () => {
+              if (!previewModal) return;
+              try {
+                const r = await api<any>(`/api/deploys/${encodeURIComponent(previewModal.id)}/preview`, { method: 'POST', body: { pr_number: Number(previewModal.pr) } as any });
+                toast(`Preview live at https://${r.domain}`);
+                setPreviewModal(null);
+                load();
+              } catch (e: any) { toast(e.message, 'err'); }
+            }}>Deploy Preview</Button>
+          </>
+        }
+      >
+        {previewModal && (
+          <label className="block">
+            <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Pull request number</span>
+            <input
+              autoFocus
+              type="number"
+              min={1}
+              value={previewModal.pr}
+              onChange={(e) => setPreviewModal({ ...previewModal, pr: e.target.value })}
+              placeholder="7"
+              className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13px] outline-none focus:border-[#171717]"
+            />
+            <span className="mt-1.5 block text-[11.5px] text-[#8f8f8f]">Builds the PR branch into an ephemeral container at pr-&lt;n&gt;.&lt;base-domain&gt;. Webhook events drive the same lifecycle automatically when previews are enabled.</span>
+          </label>
         )}
       </Modal>
 

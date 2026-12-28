@@ -88,7 +88,7 @@ fn detect_node(dir: &Path) -> Option<StackDetection> {
                 "dockerfile",
                 80,
                 format!(
-                    "FROM node:22-alpine AS build\nWORKDIR /app\nCOPY package*.json ./\nRUN {pm} install\nCOPY . .\nRUN {pm} run build\nFROM nginx:1.27-alpine\nCOPY --from=build /app/dist /usr/share/nginx/html\nEXPOSE 80\n"
+                    "FROM node:22-alpine AS build\nWORKDIR /app\nCOPY package*.json ./\nRUN corepack enable && {pm} install\nCOPY . .\nRUN {pm} run build\nFROM nginx:1.27-alpine\nCOPY --from=build /app/dist /usr/share/nginx/html\nEXPOSE 80\n"
                 ),
                 vec!["Assumes Vite outputs static files to dist/.".to_string()],
             )

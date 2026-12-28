@@ -38,7 +38,12 @@ src/
     ├── Sites.tsx         # Site manager, TLS and certificates
     ├── Agents.tsx        # MCP tokens and client snippets
     ├── SystemPages.tsx   # Processes, logs, firewall, services, packages
-    └── ToolsPages.tsx    # Files, backups, terminal, cron, deploys, tunnels
+    ├── FilesPage.tsx     # File manager, upload, trash, permissions
+    ├── BackupsPage.tsx   # Snapshots, policies, cloud destinations, migration
+    ├── TerminalPage.tsx  # PTY web terminal (xterm.js)
+    ├── CronPage.tsx      # Cron jobs
+    ├── ProjectsPage.tsx  # Git auto-deploy pipelines
+    └── DomainsPage.tsx   # DNS checks, publishing, tunnels
 ```
 
 ## Design notes

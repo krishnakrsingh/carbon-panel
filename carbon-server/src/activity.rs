@@ -61,6 +61,11 @@ pub fn record(action: &str, detail: &str, status: &str) {
     use std::io::Write;
     let append = |p: &std::path::Path| -> std::io::Result<()> {
         let mut f = fs::OpenOptions::new().create(true).append(true).open(p)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+        }
         writeln!(f, "{line}")
     };
     if append(&path).is_err() {

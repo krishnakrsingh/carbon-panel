@@ -4,7 +4,6 @@
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    fs,
     net::IpAddr,
     path::PathBuf,
     sync::{Mutex, OnceLock},
@@ -130,33 +129,15 @@ fn settings_path() -> PathBuf {
 }
 
 pub fn load_settings() -> McpGlobalSettings {
-    fs::read_to_string(settings_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(McpGlobalSettings {
-            paused_all: false,
-            wait_for_approval_secs: 60,
-        })
+    crate::state_db::load("mcp-settings", &settings_path()).unwrap_or(McpGlobalSettings {
+        paused_all: false,
+        wait_for_approval_secs: 60,
+    })
 }
 
 pub fn save_settings(s: &McpGlobalSettings) -> Result<(), String> {
     let path = settings_path();
-    crate::paths::with_file_lock(&path, || {
-        if let Some(p) = path.parent() {
-            fs::create_dir_all(p).map_err(|e| e.to_string())?;
-        }
-        crate::paths::atomic_write(
-            &path,
-            serde_json::to_string_pretty(s).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
-    })
+    crate::paths::with_file_lock(&path, || crate::state_db::save("mcp-settings", &path, s))
 }
 
 pub fn is_globally_paused() -> bool {

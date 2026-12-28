@@ -1710,6 +1710,9 @@ impl CarbonMcp {
                 dockerfile: input.dockerfile,
                 health_path: None,
                 auto_publish: None,
+                blue_green: None,
+                preview_enabled: None,
+                preview_base_domain: None,
                 generated_dockerfile: None,
             },
         )))

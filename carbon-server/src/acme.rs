@@ -796,6 +796,9 @@ pub fn issue_certificate(body: IssueBody) -> Result<serde_json::Value, String> {
         .filter(|d| !d.is_empty())
         .collect();
     domains.dedup();
+    if domains.len() > 100 {
+        return Err("at most 100 domains per certificate".into());
+    }
     for d in &domains {
         if !crate::sites::is_valid_domain(d) {
             return Err(format!("invalid domain: {d}"));
@@ -811,27 +814,54 @@ pub fn issue_certificate(body: IssueBody) -> Result<serde_json::Value, String> {
         return Err("set an ACME account email first (Settings / TLS)".into());
     }
     let key_path = ensure_account_key()?;
-    let (acct, dir, kid, mut nonce) =
+    let (mut acct, mut dir, mut kid, mut nonce) =
         find_or_register_account(&key_path, &acct.email, body.staging)?;
 
     // newOrder
-    let new_order_url = dir
-        .get("newOrder")
-        .and_then(|v| v.as_str())
-        .ok_or("directory missing newOrder")?;
     let identifiers: Vec<serde_json::Value> = domains
         .iter()
         .map(|d| serde_json::json!({"type":"dns","value":d}))
         .collect();
     let order_payload = serde_json::json!({"identifiers": identifiers});
-    let r = acme_post(
-        &key_path,
-        &serde_json::json!({}),
-        Some(&kid),
-        new_order_url,
-        &mut nonce,
-        Some(&order_payload),
-    )?;
+    let mut r = {
+        let new_order_url = dir
+            .get("newOrder")
+            .and_then(|v| v.as_str())
+            .ok_or("directory missing newOrder")?;
+        acme_post(
+            &key_path,
+            &serde_json::json!({}),
+            Some(&kid),
+            new_order_url,
+            &mut nonce,
+            Some(&order_payload),
+        )?
+    };
+    if r.status >= 400 && r.body.contains("accountDoesNotExist") {
+        // The CA no longer knows our stored account (CA reset/rekey, or a
+        // test CA restart): forget the stale kid, re-register, retry once.
+        let mut stored = load_account();
+        stored.account_url = None;
+        let _ = save_account(&stored);
+        let (acct2, dir2, kid2, nonce2) =
+            find_or_register_account(&key_path, &acct.email, body.staging)?;
+        acct = acct2;
+        dir = dir2;
+        kid = kid2;
+        nonce = nonce2;
+        let new_order_url = dir
+            .get("newOrder")
+            .and_then(|v| v.as_str())
+            .ok_or("directory missing newOrder")?;
+        r = acme_post(
+            &key_path,
+            &serde_json::json!({}),
+            Some(&kid),
+            new_order_url,
+            &mut nonce,
+            Some(&order_payload),
+        )?;
+    }
     if r.status >= 400 {
         return Err(format!("newOrder failed: HTTP {}: {}", r.status, r.body));
     }
@@ -852,11 +882,7 @@ pub fn issue_certificate(body: IssueBody) -> Result<serde_json::Value, String> {
     }
 
     // figure docroot for http-01 (from site or default)
-    let known_sites: Vec<crate::sites::Site> =
-        fs::read_to_string(crate::paths::config_file("sites.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+    let known_sites: Vec<crate::sites::Site> = crate::sites::load_sites();
     let site_docroot = body
         .site_id
         .as_deref()
@@ -1046,11 +1072,7 @@ pub fn issue_certificate(body: IssueBody) -> Result<serde_json::Value, String> {
     // Remember a site match for renewals: if not supplied, apply to the site
     // whose domains include the primary domain (if any).
     let resolved_site = body.site_id.clone().or_else(|| {
-        let sites: Vec<crate::sites::Site> =
-            fs::read_to_string(crate::paths::config_file("sites.json"))
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_default();
+        let sites: Vec<crate::sites::Site> = crate::sites::load_sites();
         sites
             .into_iter()
             .find(|s| {

@@ -1,41 +1,41 @@
 # Carbon Panel — Gap Tracker
 
-> **Active backlog:** **26 remaining items**
+> **Active backlog:** **20 remaining items**
 > Rule: delete completed items immediately so only remaining work stays listed.
 
 **Legend:** `P1` = major competitive gap · `P2` = strong differentiator / polish · `P3` = future scale | `S` ≤ 1 day · `M` 2–4 days · `L` 1–2 weeks
 
+## Verification coverage (live-verified in Linux containers)
+
+Auth/TOTP, deploys (streaming/concurrency/rollback), **blue/green swaps (DEP-05)**, **PR preview deployments (DEP-04)**, Docker + Compose lifecycle, MySQL/Postgres/MariaDB (dump/compressed/users/grants/rotation/restore), WAF/Fail2ban/nginx, rclone local + S3-compatible, encrypted backups, **pre-action safety backups (BKP-02)**, **log-rotation policy (DKR-12)**, migration export/import, monitors, notifications, packages **on apt + dnf**, **firewall editors on iptables/nftables/ufw/firewalld (ARC-02)**, cron, PTY caps, file-manager path guards, collection caps, ACME HTTP-01 + DNS-01 (Pebble + mock Cloudflare), nginx reload, **embedded redb state store (ARC-01)** — all registries + panel config are DB-authoritative in `state.redb` with JSON mirrors written best-effort for rollback; legacy JSON-only installs auto-migrate on first load. Deliberately not migrated: MCP token store (own locked cache), MCP approvals (fail-closed file semantics), activity/metrics append-only logs, and live sessions (memory-only by design).
+
+Externally blocked (cannot be completed without real credentials/infrastructure):
+- **Tunnel publish to real Cloudflare** — needs a Cloudflare account + zone + API token with Tunnel Edit; mock-verified up to the API boundary.
+- **Real S3/R2/MinIO** — MinIO removed its public images/binaries (401/410); verified against SeaweedFS speaking the same S3 API.
+- **systemd service control** — verified error paths + allowlist; real `systemctl` requires a systemd host (systemd-in-Docker is blocked by Docker Desktop nested cgroups v2).
+- **Tailscale up/down** — needs a Tailscale account + `tailscaled` on the host.
+- **Real Let's Encrypt issuance** — needs a publicly resolvable domain on :80 (HTTP-01) / zone control (DNS-01); fully exercised against Pebble instead.
+
+
 ---
 
-## P1 · Major Gaps (10 items)
+## P1 · Major Gaps (4 items)
 
 ### Quick & Medium (`S` / `M`)
-- [ ] **`DEP-05` [P1 · M]** **Zero-Downtime Blue/Green Container Swap** — Build new container on temp port, wait for healthcheck HTTP 200, switch Nginx upstream atomically, drain & remove old container.
-  - *Files:* `carbon-server/src/deploys.rs`, `carbon-server/src/sites.rs`
 - [ ] **`DB-U04` [P1 · M]** **Per-Database Scheduled Automated Backups** — Quick **Schedule Backup** button on each database row (wires straight into Backup Policies with retention + optional cloud upload).
   - *Files:* `carbon-ui/src/pages/Databases.tsx`, `carbon-server/src/backups.rs`
-- [ ] **`BKP-02` [P1 · M]** **1-Click "Auto-Backup Before Risky Action"** — Automatically snapshot a stack/database/site right before upgrading an image, restoring a dump, or editing critical config.
-  - *Files:* `carbon-server/src/backups.rs`, `carbon-server/src/docker.rs`, `carbon-server/src/databases.rs`
-- [ ] **`BKP-03` [P1 · M]** **Backup Verify / Dry-Run Restore Check** — Verify archive integrity, checksum, and decryption automatically after backup creation; alert immediately if corrupted or 0 bytes.
-  - *Files:* `carbon-server/src/backups.rs`, `carbon-server/src/cloud_backup.rs`
 - [ ] **`MON-04` [P1 · M]** **Unified Log Search (`SYS-05`)** — Single search page spanning `journalctl` + Docker container logs + Nginx access/error logs + Carbon audit log with severity chips & time range.
   - *Files:* `carbon-server/src/journal.rs`, `carbon-ui/src/pages/SystemPages.tsx`
 - [ ] **`UX-02` [P1 · S]** **Consistent Dark Mode Audit Across Every Page** — Visually audit all pages in light & dark modes (contrast, borders, Recharts axes, xterm theme, drawer shadows, code blocks).
   - *Files:* `carbon-ui/src/index.css`, `carbon-ui/src/pages/*.tsx`
 
 ### Large (`L`)
-- [ ] **`DEP-04` [P1 · L]** **PR / Branch Preview Deployments (`AUTO-05`)** — Spin up ephemeral preview containers + auto-subdomains (`pr-42.app.example.com`) on GitHub PR webhooks and tear them down when closed/merged.
-  - *Files:* `carbon-server/src/deploys.rs`, `carbon-server/src/sites.rs`, `carbon-server/src/tunnel.rs`
 - [ ] **`WEB-U06` [P1 · L]** **Managed WordPress Experience (`WEB-06`)** — 1-click WordPress + DB + SSL + WP-CLI dashboard (login-as-admin link, plugin/theme updates, backup/clone/staging, maintenance mode toggle).
   - *Files:* `carbon-server/src/sites.rs`, `carbon-ui/src/pages/Sites.tsx`
-- [ ] **`ARC-01` [P1 · L]** **SQLite State Store Migration (`ADR-02`)** — Move mutable registries (sites, deploys, backups, monitors, crons, notifications, activity, sessions) from flat JSON files to embedded SQLite (`WAL` mode) with automatic migration on startup.
-  - *Files:* `carbon-server/Cargo.toml`, new `carbon-server/src/db.rs`, all state modules
-- [ ] **`ARC-02` [P1 · L]** **Distro & Firewall Abstraction (`ADR-03`)** — Support `dnf`/`yum` (AlmaLinux, Rocky, Fedora) alongside `apt`/`dpkg` (Debian, Ubuntu), plus `nftables`/`ufw`/`firewalld` alongside `iptables`.
-  - *Files:* `carbon-server/src/packages.rs`, `carbon-server/src/network.rs`
 
 ---
 
-## P2 · Polish & Differentiators (14 items)
+## P2 · Polish & Differentiators (13 items)
 
 ### Quick (`S`)
 - [ ] **`MON-06` [P2 · S]** **Web Push Notifications (`MOB-02`)** — Browser/PWA push alerts for critical incidents when installed on mobile.
@@ -46,8 +46,6 @@
 ### Medium (`M`)
 - [ ] **`DKR-09` [P2 · M]** **Container Clone / Duplicate & Export as Compose YAML** — Turn any manually run container into a clean, editable `docker-compose.yml` stack in one click.
   - *Files:* `carbon-server/src/docker.rs`, `carbon-ui/src/pages/Containers.tsx`
-- [ ] **`DKR-12` [P2 · M]** **Log Rotation Policy Default & Editor** — Prevent Docker JSON logs from filling VPS disks silently; allow setting `max-size` / `max-file` defaults.
-  - *Files:* `carbon-server/src/docker.rs`, `carbon-ui/src/pages/SettingsPage.tsx`
 - [ ] **`DEP-07` [P2 · M]** **GitHub / GitLab OAuth Repo Picker** — Optional connected Git account so users pick repos from a dropdown instead of pasting URLs.
   - *Files:* `carbon-server/src/deploys.rs`, `carbon-ui/src/pages/ProjectsPage.tsx`
 - [ ] **`DEP-08` [P2 · M]** **Multi-Service Monorepo Root Directory & Watch Paths** — Allow setting a root subdirectory (`apps/web`) and trigger rebuilds only when matching paths change.

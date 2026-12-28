@@ -97,28 +97,11 @@ fn now_secs() -> u64 {
 }
 
 fn load() -> Store {
-    fs::read_to_string(store_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    crate::state_db::load("notifications", &store_path()).unwrap_or_default()
 }
 
 fn save(store: &Store) -> Result<(), String> {
-    let path = store_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    crate::paths::atomic_write(
-        &path,
-        serde_json::to_string_pretty(store).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    crate::state_db::save("notifications", &store_path(), store)
 }
 
 // ---------- pure alert logic ----------
@@ -230,6 +213,15 @@ fn dispatch(settings: &NotifySettings, n: &Notification) -> Vec<String> {
     if !event_allowed(settings, &n.key) {
         return Vec::new();
     }
+    dispatch_channels(settings, n)
+}
+
+/// Deliver to every configured channel without the event filter — used by
+/// `POST /api/notifications/test`: the operator explicitly asked to test
+/// channel connectivity, so a narrow `events` list must not silently
+/// swallow it (previously a test with `events: ["alert"]` sent nothing and
+/// reported success with `sent_via: []`).
+fn dispatch_channels(settings: &NotifySettings, n: &Notification) -> Vec<String> {
     let mut sent = Vec::new();
     let text = alert_text(n);
     if !settings.webhook_url.trim().is_empty() {
@@ -350,16 +342,15 @@ fn collect_inputs() -> AlertInputs {
         })
         .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
         .unwrap_or((0.0, "/".to_string()));
-    let (bind_all, totp_enabled) = {
-        let cfg = crate::auth::AuthState::load_or_default()
-            .config
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        (
+    // Never `AuthState::load_or_default()` here: while uninitialized it mints
+    // and logs a fresh setup token on every call, and only the startup
+    // state's token is accepted by the setup wizard.
+    let (bind_all, totp_enabled) = match crate::auth::read_config_snapshot() {
+        Some(cfg) => (
             cfg.bind.starts_with("0.0.0.0") || cfg.bind.starts_with("::"),
             cfg.totp_secret.is_some(),
-        )
+        ),
+        None => (false, false),
     };
     AlertInputs {
         mem_pct,
@@ -577,7 +568,7 @@ pub async fn test_send() -> impl IntoResponse {
         detail: "Carbon Panel notification channels are wired correctly.".into(),
         read: true,
     };
-    let sent = tokio::task::spawn_blocking(move || dispatch(&settings, &n))
+    let sent = tokio::task::spawn_blocking(move || dispatch_channels(&settings, &n))
         .await
         .unwrap_or_default();
     Json(serde_json::json!({ "status": "ok", "sent_via": sent }))

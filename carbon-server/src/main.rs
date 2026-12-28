@@ -10,6 +10,7 @@ mod databases;
 mod db_ops;
 mod deploys;
 mod detect;
+mod distro;
 mod dns_check;
 mod docker;
 mod doctor;
@@ -36,6 +37,7 @@ mod site_analytics;
 mod sites;
 mod ssh_hardening;
 mod sshkeys;
+mod state_db;
 mod tamper;
 mod telemetry;
 mod terminal;
@@ -45,10 +47,11 @@ mod ui;
 mod updater;
 mod vpn;
 mod waf;
+mod wordpress;
 
 use axum::{
     body::Body,
-    extract::{Request, State},
+    extract::{DefaultBodyLimit, Request, State},
     http::{header, HeaderValue},
     middleware,
     response::{IntoResponse, Response},
@@ -79,11 +82,9 @@ async fn livez() -> Json<serde_json::Value> {
 /// uptime probes don't send traffic at a half-broken panel. Docker absence
 /// alone only degrades `status` — the panel core still serves.
 async fn healthz(State(_auth): State<auth::AuthState>) -> impl IntoResponse {
-    let cfg_path = auth::config_path();
-    let config_ready = cfg_path.exists()
-        && std::fs::read_to_string(&cfg_path)
-            .map(|s| serde_json::from_str::<auth::PanelConfig>(&s).is_ok())
-            .unwrap_or(false);
+    // DB-aware (ARC-01): ready when the config exists in state.redb or as
+    // a parseable legacy JSON file.
+    let config_ready = auth::is_initialized();
     #[cfg(unix)]
     let docker_ready = std::path::Path::new("/var/run/docker.sock").exists();
     #[cfg(not(unix))]
@@ -211,6 +212,24 @@ fn run_cli() -> Option<i32> {
             }
             if let Err(e) = auth::validate_password(&password) {
                 eprintln!("error: --password {e}");
+                return Some(1);
+            }
+            match auth::validate_username(&user) {
+                Ok(v) => user = v,
+                Err(e) => {
+                    eprintln!("error: --user {e}");
+                    return Some(1);
+                }
+            }
+            if bind.parse::<std::net::SocketAddr>().is_err() {
+                eprintln!("error: --bind '{bind}' is not a valid host:port address");
+                return Some(1);
+            }
+            if auth::is_initialized() {
+                eprintln!(
+                    "error: panel is already initialized ({}); refusing to overwrite it with `init` — use `reset-password` to change the admin password",
+                    auth::config_path().display()
+                );
                 return Some(1);
             }
             let mut cfg = auth::default_config(&user, &password);
@@ -577,7 +596,13 @@ async fn main() {
             "/api/sites/{id}/options",
             axum::routing::put(sites::update_site_options),
         )
-        .route("/api/sites/{id}/upload-zip", post(sites::upload_static_zip))
+        .route(
+            "/api/sites/{id}/upload-zip",
+            // Axum's default 2 MiB body limit would reject real site zips
+            // before the handler's own 100 MiB cap ever runs; raise it only
+            // on this route, not globally for JSON endpoints.
+            post(sites::upload_static_zip).layer(DefaultBodyLimit::max(100 * 1024 * 1024)),
+        )
         .route("/api/sites/{id}/{action}", post(sites::site_action))
         .route(
             "/api/sites/{name}/analytics",
@@ -684,12 +709,20 @@ async fn main() {
             post(cloud_backup::encrypt_backup),
         )
         .route(
+            "/api/backups/{name}/decrypt",
+            post(cloud_backup::decrypt_backup),
+        )
+        .route(
             "/api/backups/cloud/{id}/files",
             get(cloud_backup::list_remote_files),
         )
         .route(
             "/api/backups/cloud/{id}/download",
             post(cloud_backup::download_remote_file),
+        )
+        .route(
+            "/api/backups/cloud/{id}/upload",
+            post(cloud_backup::upload_backup_to_destination),
         )
         .route(
             "/api/backups/migration/export",
@@ -813,6 +846,10 @@ async fn main() {
             "/api/docker/registries/{id}",
             delete(docker::delete_registry),
         )
+        .route(
+            "/api/docker/log-rotation",
+            get(docker::get_log_rotation).post(docker::save_log_rotation),
+        )
         .route("/api/docker/system/df", get(docker::system_df))
         .route("/api/docker/images", get(docker::list_images))
         .route("/api/docker/images/pull", post(docker::pull_image))
@@ -842,6 +879,24 @@ async fn main() {
         .route(
             "/api/deploys/{id}",
             axum::routing::put(deploys::update_deploy).delete(deploys::delete_deploy),
+        )
+        .route("/api/deploys/{id}/preview", post(deploys::upsert_preview))
+        .route(
+            "/api/wordpress/provision",
+            post(wordpress::provision_wordpress),
+        )
+        .route("/api/wordpress", get(wordpress::list_wordpress))
+        .route(
+            "/api/wordpress/{domain}",
+            axum::routing::delete(wordpress::teardown_wordpress),
+        )
+        .route(
+            "/api/wordpress/{domain}/maintenance",
+            post(wordpress::set_maintenance),
+        )
+        .route(
+            "/api/wordpress/{domain}/update-core",
+            post(wordpress::update_core),
         )
         .route("/api/deploys/{id}/trigger", post(deploys::trigger_deploy))
         .route("/api/deploys/{id}/cancel", post(deploys::cancel_deploy))

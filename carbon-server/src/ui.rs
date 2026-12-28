@@ -10,6 +10,21 @@ struct Assets;
 
 pub async fn static_handler(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
+    // Never answer unknown API/MCP/WebSocket paths with the SPA shell:
+    // clients would try to parse index.html as JSON and hide the real 404.
+    if path == "api"
+        || path.starts_with("api/")
+        || path == "mcp"
+        || path.starts_with("mcp/")
+        || path.starts_with("ws/")
+    {
+        return (
+            StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, "application/json")],
+            r#"{"error":"endpoint not found"}"#,
+        )
+            .into_response();
+    }
     if !path.is_empty() {
         if let Some(content) = Assets::get(path) {
             let mime = mime_guess::from_path(path).first_or_octet_stream();

@@ -92,25 +92,44 @@ pub async fn publish_app(
                 )
                     .into_response();
             }
-            let site_body = crate::sites::CreateSiteBody {
-                name: Some(crate::sites::slugify(&req.name)),
-                domains: vec![domain.to_string()],
-                docroot: None,
-                proxy_to: Some(upstream),
-                ssl_cert: None,
-                ssl_key: None,
-            };
-            let resp = crate::sites::create_site(Json(site_body))
-                .await
-                .into_response();
-            if resp.status().is_success() {
-                crate::activity::record(
-                    "publish.direct",
-                    &format!("published {domain} via nginx"),
-                    "ok",
-                );
+            // Upsert (not create-only): re-publishing the same domain —
+            // every blue/green upstream flip and every redeploy with
+            // auto-publish — must update the existing site's upstream
+            // instead of failing with "site already exists".
+            let site_name = crate::sites::slugify(&req.name);
+            let domain_owned = domain.to_string();
+            let result = tokio::task::spawn_blocking(move || {
+                crate::sites::upsert_proxy_site(&site_name, vec![domain_owned], &upstream)
+            })
+            .await;
+            match result {
+                Ok(Ok(site)) => {
+                    crate::activity::record(
+                        "publish.direct",
+                        &format!("published {domain} via nginx"),
+                        "ok",
+                    );
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "site": site,
+                            "note": "published via nginx",
+                            "url": format!("https://{domain}"),
+                        })),
+                    )
+                        .into_response()
+                }
+                Ok(Err(e)) => (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": e })),
+                )
+                    .into_response(),
+                Err(_) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": "publish task failed" })),
+                )
+                    .into_response(),
             }
-            resp
         }
         ExposureMode::Tunnel => {
             if !cloudflare_enabled {

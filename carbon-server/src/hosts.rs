@@ -5,7 +5,6 @@
 use axum::{extract::Path as AxumPath, http::StatusCode, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs,
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -26,29 +25,13 @@ fn hosts_path() -> PathBuf {
 }
 
 fn load_hosts() -> Vec<RemoteHost> {
-    fs::read_to_string(hosts_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    crate::state_db::load("hosts", &hosts_path()).unwrap_or_default()
 }
 
 fn save_hosts(list: &[RemoteHost]) -> Result<(), String> {
     let path = hosts_path();
     crate::paths::with_file_lock(&path, || {
-        if let Some(p) = path.parent() {
-            fs::create_dir_all(p).map_err(|e| e.to_string())?;
-        }
-        crate::paths::atomic_write(
-            &path,
-            serde_json::to_string_pretty(list).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
+        crate::state_db::save("hosts", &path, &list.to_vec())
     })
 }
 
@@ -106,6 +89,13 @@ pub async fn add_host(Json(body): Json<AddHostBody>) -> impl IntoResponse {
         tags: body.tags,
     };
     let mut list = load_hosts();
+    if list.len() >= 50 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "host limit reached (50)" })),
+        )
+            .into_response();
+    }
     list.push(h);
     let _ = save_hosts(&list);
     Json(serde_json::json!({ "status": "added", "id": id })).into_response()

@@ -37,6 +37,123 @@ pub struct CreateContainerRequest {
 
 pub use crate::catalog::list_templates;
 
+// ---------- Docker log-rotation policy (`DKR-12`) ----------
+
+/// Defaults that stop unbounded JSON-file logs from silently filling the
+/// VPS disk (the classic 10 GiB `container.log` failure mode).
+pub const LOG_ROTATION_DEFAULT_MAX_SIZE: &str = "10m";
+pub const LOG_ROTATION_DEFAULT_MAX_FILE: &str = "3";
+
+fn log_rotation_path() -> std::path::PathBuf {
+    crate::paths::config_file("log-rotation.json")
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct LogRotationPolicy {
+    /// `max-size` per log file, docker format ("10m", "50mb", "1g").
+    pub max_size: String,
+    /// Number of rotated files to retain.
+    pub max_file: u32,
+}
+
+impl Default for LogRotationPolicy {
+    fn default() -> Self {
+        Self {
+            max_size: LOG_ROTATION_DEFAULT_MAX_SIZE.to_string(),
+            max_file: LOG_ROTATION_DEFAULT_MAX_FILE.parse().unwrap_or(3),
+        }
+    }
+}
+
+pub fn load_log_rotation_policy() -> LogRotationPolicy {
+    crate::state_db::load("log-rotation", &log_rotation_path()).unwrap_or_default()
+}
+
+fn save_log_rotation_policy(policy: &LogRotationPolicy) -> Result<(), String> {
+    let path = log_rotation_path();
+    crate::paths::with_file_lock(&path, || {
+        crate::state_db::save("log-rotation", &path, policy)
+    })
+}
+
+/// Validate a docker `max-size` value: number + (b|k|m|g) suffix.
+pub fn valid_log_size(s: &str) -> bool {
+    let s = s.trim().to_ascii_lowercase();
+    let (num, unit) = s.split_at(s.len().saturating_sub(1));
+    match unit {
+        "b" | "k" | "m" | "g" => num.parse::<u64>().map(|n| n > 0).unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// `--log-driver`/`--log-opt` args for `docker run` from the stored policy.
+pub fn log_rotation_args() -> Vec<String> {
+    let p = load_log_rotation_policy();
+    vec![
+        "--log-driver".to_string(),
+        "json-file".to_string(),
+        "--log-opt".to_string(),
+        format!("max-size={}", p.max_size),
+        "--log-opt".to_string(),
+        format!("max-file={}", p.max_file),
+    ]
+}
+
+pub async fn get_log_rotation() -> impl IntoResponse {
+    Json(serde_json::json!({
+        "policy": load_log_rotation_policy(),
+        "defaults": {
+            "max_size": LOG_ROTATION_DEFAULT_MAX_SIZE,
+            "max_file": LOG_ROTATION_DEFAULT_MAX_FILE,
+        },
+        "note": "Applied to containers created by the panel. Existing containers keep their logging config until recreated.",
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct SaveLogRotationBody {
+    pub max_size: String,
+    pub max_file: u32,
+}
+
+pub async fn save_log_rotation(Json(body): Json<SaveLogRotationBody>) -> impl IntoResponse {
+    let max_size = body.max_size.trim().to_string();
+    if !valid_log_size(&max_size) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "max_size must look like '10m', '50mb', or '1g'" })),
+        )
+            .into_response();
+    }
+    if body.max_file == 0 || body.max_file > 100 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "max_file must be 1..100" })),
+        )
+            .into_response();
+    }
+    let policy = LogRotationPolicy {
+        max_size,
+        max_file: body.max_file,
+    };
+    if let Err(e) = save_log_rotation_policy(&policy) {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response();
+    }
+    crate::activity::record(
+        "docker",
+        &format!(
+            "log rotation policy set: max-size={} max-file={}",
+            policy.max_size, policy.max_file
+        ),
+        "ok",
+    );
+    Json(serde_json::json!({ "status": "ok", "policy": policy })).into_response()
+}
+
 /// Strip Docker's 8-byte multiplexed stream header ([stream_type,0,0,0,len_be32]) if present.
 pub fn strip_docker_stream_headers(raw: &[u8]) -> String {
     let mut out = Vec::with_capacity(raw.len());
@@ -346,6 +463,23 @@ pub async fn create_container(Json(req): Json<CreateContainerRequest>) -> impl I
             .into_response();
     }
     let restart = req.restart.unwrap_or_else(|| "unless-stopped".to_string());
+    if !valid_restart_policy(&restart) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid restart policy (no|always|unless-stopped|on-failure)" })),
+        )
+            .into_response();
+    }
+    for v in req.volumes.iter().flatten() {
+        let vv = v.trim();
+        if !vv.is_empty() && !valid_volume_mount(vv) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("volume mount '{vv}' targets a protected host path") })),
+            )
+                .into_response();
+        }
+    }
     let mut args = vec![
         "run".to_string(),
         "-d".to_string(),
@@ -354,12 +488,23 @@ pub async fn create_container(Json(req): Json<CreateContainerRequest>) -> impl I
         "--restart".to_string(),
         restart,
     ];
+    // DKR-12: apply the stored log-rotation policy to every panel-created
+    // container so unbounded JSON logs can't fill the disk.
+    args.extend(log_rotation_args());
     for p in req.ports.unwrap_or_default() {
         let pt = p.trim();
-        if !pt.is_empty() {
-            args.push("-p".to_string());
-            args.push(pt.to_string());
+        if pt.is_empty() {
+            continue;
         }
+        if !valid_port_mapping(pt) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("invalid port mapping '{pt}' (expected [ip:]host:container[/tcp|udp])") })),
+            )
+                .into_response();
+        }
+        args.push("-p".to_string());
+        args.push(pt.to_string());
     }
     for e in req.env.unwrap_or_default() {
         let ev = e.trim();
@@ -701,6 +846,93 @@ pub fn valid_restart_policy(policy: &str) -> bool {
     )
 }
 
+/// Host paths a user-created container must never bind-mount (exact roots
+/// plus anything beneath them): full host filesystem (`/`), credentials and
+/// config (`/etc`, `/root`), kernel interfaces, and the Docker socket
+/// (mounting it is equivalent to host root).
+const BLOCKED_MOUNT_ROOTS: &[&str] = &[
+    "/",
+    "/etc",
+    "/root",
+    "/boot",
+    "/sys",
+    "/proc",
+    "/dev",
+    "/run/docker.sock",
+    "/var/run/docker.sock",
+];
+
+/// Validate a `-v src:dst[:opts]` mount for `create_container`: named
+/// volumes are fine; bind mounts may not target sensitive host trees.
+pub fn valid_volume_mount(spec: &str) -> bool {
+    let spec = spec.trim();
+    if spec.is_empty() || spec.starts_with('-') {
+        return false;
+    }
+    let Some((src, _rest)) = spec.split_once(':') else {
+        return false; // anonymous volume: docker manages it, but require explicit form
+    };
+    if src.is_empty() {
+        return false;
+    }
+    if !src.starts_with('/') {
+        // Named volume (letters/digits/._-).
+        return src
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    }
+    let trimmed = src.trim_end_matches('/');
+    let trimmed = if trimmed.is_empty() { "/" } else { trimmed };
+    !BLOCKED_MOUNT_ROOTS
+        .iter()
+        .any(|r| trimmed == *r || trimmed.starts_with(&format!("{r}/")))
+}
+
+/// Validate a `-p` port mapping for `create_container`:
+/// `[ip:]hostPort:containerPort[/tcp|udp|sctp]` or a bare `containerPort`.
+/// Rejects flag-like values and non-numeric/out-of-range ports so a bad
+/// spec fails with a clear 400 instead of a cryptic docker error.
+pub fn valid_port_mapping(spec: &str) -> bool {
+    let spec = spec.trim();
+    if spec.is_empty() || spec.starts_with('-') || spec.chars().any(|c| c.is_whitespace()) {
+        return false;
+    }
+    let (main, proto_ok) = match spec.rsplit_once('/') {
+        Some((m, p)) => (m, matches!(p, "tcp" | "udp" | "sctp")),
+        None => (spec, true),
+    };
+    if !proto_ok || main.is_empty() {
+        return false;
+    }
+    let valid_port = |s: &str| s.parse::<u16>().map(|n| n > 0).unwrap_or(false);
+    // Bracketed IPv6 bind: [::1]:host:container
+    let main_no_brackets;
+    let main_ref: &str = if let Some(rest) = main.strip_prefix('[') {
+        let Some((ip, tail)) = rest.split_once(']') else {
+            return false;
+        };
+        if ip.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        let Some(stripped) = tail.strip_prefix(':') else {
+            return false;
+        };
+        main_no_brackets = stripped.to_string();
+        &main_no_brackets
+    } else {
+        main
+    };
+    let parts: Vec<&str> = main_ref.split(':').collect();
+    match parts.as_slice() {
+        [container] => valid_port(container),
+        [host, container] => valid_port(host) && valid_port(container),
+        [ip, host, container] => {
+            ip.parse::<std::net::IpAddr>().is_ok() && valid_port(host) && valid_port(container)
+        }
+        _ => false,
+    }
+}
+
 /// Live-updates CPU cap, memory limit, and restart policy without recreating (`DKR-06`).
 pub async fn update_container_resources(
     AxumPath(id): AxumPath<String>,
@@ -931,6 +1163,36 @@ pub async fn upgrade_container_image(AxumPath(id): AxumPath<String>) -> impl Int
         )
             .into_response();
     }
+    // BKP-02: tag the current image as the rollback point before pulling a
+    // newer one (the existing image is what the container can be recreated
+    // from if the upgrade goes wrong).
+    let pre_backup_note = {
+        let prev_tag = format!("carbon-pre-upgrade-{id}:latest");
+        match run_bounded(
+            "docker",
+            &["tag".to_string(), image.clone(), prev_tag.clone()],
+            60,
+        )
+        .await
+        {
+            Ok((true, _, _)) => {
+                crate::activity::record(
+                    "backup.pre_action",
+                    &format!("tagged {image} -> {prev_tag} before upgrade of {id}"),
+                    "ok",
+                );
+                Some(prev_tag)
+            }
+            _ => {
+                crate::activity::record(
+                    "backup.pre_action",
+                    &format!("could not tag {image} before upgrade of {id}"),
+                    "error",
+                );
+                None
+            }
+        }
+    };
     let pull = run_bounded("docker", &["pull".to_string(), image.clone()], 300).await;
     match pull {
         Ok((true, _, _)) => {}
@@ -973,7 +1235,10 @@ pub async fn upgrade_container_image(AxumPath(id): AxumPath<String>) -> impl Int
                 );
                 return (
                     StatusCode::OK,
-                    Json(serde_json::json!({ "ok": true, "recreated": true, "image": image })),
+                    Json(serde_json::json!({
+                        "ok": true, "recreated": true, "image": image,
+                        "rollback_tag": pre_backup_note,
+                    })),
                 )
                     .into_response();
             }
@@ -1004,6 +1269,7 @@ pub async fn upgrade_container_image(AxumPath(id): AxumPath<String>) -> impl Int
             "ok": true,
             "recreated": false,
             "image": image,
+            "rollback_tag": pre_backup_note,
             "note": "Image pulled. Recreate standalone container to switch to the new image."
         })),
     )
@@ -1031,25 +1297,11 @@ fn registries_path() -> std::path::PathBuf {
 }
 
 fn load_registries() -> Vec<RegistryEntry> {
-    std::fs::read_to_string(registries_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    crate::state_db::load("registries", &registries_path()).unwrap_or_default()
 }
 
 fn save_registries(list: &[RegistryEntry]) -> Result<(), String> {
-    let p = registries_path();
-    crate::paths::atomic_write(
-        &p,
-        serde_json::to_string_pretty(list).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    crate::state_db::save("registries", &registries_path(), &list.to_vec())
 }
 
 pub fn valid_registry_server(s: &str) -> bool {
@@ -1530,11 +1782,16 @@ pub async fn set_stack_env(
         )
             .into_response();
     }
-    let dir = crate::paths::compose_dir().join(&name);
-    if !dir.join("compose.yml").exists() && !dir.join("docker-compose.yml").exists() {
+    // Deliberately no "stack must exist" check: the App Store saves the
+    // write-only .env *before* `compose/deploy` writes compose.yml (the
+    // YAML's `${VAR:?}` interpolation needs the env present at `up` time).
+    // `atomic_write` below creates the stack directory; `compose_deploy`
+    // preserves the .env. An env-only directory is not listed as a stack
+    // until its compose file lands.
+    if body.env.trim().is_empty() {
         return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "stack not found" })),
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "env content is empty; refusing to erase existing stack env (type KEY=value lines to replace)" })),
         )
             .into_response();
     }
@@ -1695,6 +1952,24 @@ pub async fn update_stack_yaml(
         )
             .into_response();
     };
+    // BKP-02: the previous YAML is the rollback point for a critical config
+    // edit — keep a timestamped copy in the backup dir before overwriting.
+    let previous_copy = std::fs::read(&file)
+        .ok()
+        .map(|prev| {
+            let ts = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let copy = crate::paths::backup_dir().join(format!(
+                "carbon-pre-yaml-{}-{}.compose.yml",
+                crate::backups::sanitise_label(&name),
+                ts
+            ));
+            let _ = crate::paths::atomic_write(&copy, prev);
+            copy
+        })
+        .filter(|p| p.exists());
     if body.yaml.trim().is_empty() || body.yaml.len() > 256 * 1024 {
         return (
             StatusCode::BAD_REQUEST,
@@ -1748,7 +2023,14 @@ pub async fn update_stack_yaml(
         }
     }
     crate::activity::record("compose", &format!("updated yaml for stack {name}"), "ok");
-    Json(serde_json::json!({ "status": "ok", "name": name, "output": output })).into_response()
+    Json(serde_json::json!({
+        "status": "ok",
+        "name": name,
+        "output": output,
+        "previous_yaml_backup": previous_copy
+            .map(|p| p.to_string_lossy().into_owned()),
+    }))
+    .into_response()
 }
 
 /// `POST /api/docker/stacks/{name}/{action}` — lifecycle actions for Compose
@@ -1847,6 +2129,56 @@ mod tests {
         assert!(valid_stack_name("my-stack_1"));
         assert!(!valid_stack_name("deploys"));
         assert!(!valid_stack_name("../etc"));
+    }
+
+    #[test]
+    fn test_volume_mount_validation() {
+        assert!(valid_volume_mount("mydata:/data"));
+        assert!(valid_volume_mount("/var/www/app:/srv:ro"));
+        assert!(valid_volume_mount("/home/user/files:/files"));
+        assert!(!valid_volume_mount("/:/host"));
+        assert!(!valid_volume_mount("/etc:/host-etc"));
+        assert!(!valid_volume_mount("/root/.ssh:/ssh"));
+        assert!(!valid_volume_mount(
+            "/var/run/docker.sock:/var/run/docker.sock"
+        ));
+        assert!(!valid_volume_mount("-v:/oops"));
+        assert!(valid_restart_policy("unless-stopped"));
+        assert!(!valid_restart_policy("sometimes"));
+    }
+
+    #[test]
+    fn test_log_rotation_policy_validation() {
+        assert!(valid_log_size("10m"));
+        // '50mb' → unit 'b', numeric part '50m' is not a number → rejected
+        // (docker itself only accepts single-letter suffixes here).
+        assert!(!valid_log_size("50mb"));
+        assert!(!valid_log_size("10"));
+        assert!(!valid_log_size("m"));
+        assert!(!valid_log_size("0m"));
+        assert!(!valid_log_size("-5m"));
+        assert!(valid_log_size("1g"));
+        let args = log_rotation_args();
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "--log-driver" && w[1] == "json-file"));
+        assert!(args.iter().any(|a| a.starts_with("max-size=")));
+        assert!(args.iter().any(|a| a.starts_with("max-file=")));
+    }
+
+    #[test]
+    fn test_port_mapping_validation() {
+        assert!(valid_port_mapping("8080:80"));
+        assert!(valid_port_mapping("127.0.0.1:8080:80"));
+        assert!(valid_port_mapping("[::1]:8080:80"));
+        assert!(valid_port_mapping("3000"));
+        assert!(valid_port_mapping("8080:80/udp"));
+        assert!(!valid_port_mapping("-v"));
+        assert!(!valid_port_mapping("8080:99999"));
+        assert!(!valid_port_mapping("abc:80"));
+        assert!(!valid_port_mapping("8080:80/http"));
+        assert!(!valid_port_mapping("8080:80:90:100"));
+        assert!(!valid_port_mapping(""));
     }
 
     #[test]

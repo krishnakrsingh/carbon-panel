@@ -5,8 +5,6 @@
 
 use axum::{extract::Path as AxumPath, http::StatusCode, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
-use std::fs;
-
 #[derive(Clone, Serialize)]
 pub struct EnvField {
     pub key: &'static str,
@@ -49,20 +47,11 @@ fn custom_templates_path() -> std::path::PathBuf {
 }
 
 fn load_custom_templates() -> Vec<CustomTemplate> {
-    let p = custom_templates_path();
-    fs::read_to_string(p)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    crate::state_db::load("custom-templates", &custom_templates_path()).unwrap_or_default()
 }
 
 fn save_custom_templates(list: &[CustomTemplate]) -> Result<(), String> {
-    let p = custom_templates_path();
-    if let Some(parent) = p.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let body = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-    fs::write(p, body).map_err(|e| e.to_string())
+    crate::state_db::save("custom-templates", &custom_templates_path(), &list.to_vec())
 }
 
 fn slugify(s: &str) -> String {
@@ -179,7 +168,10 @@ pub fn all_templates() -> Vec<StackTemplate> {
             "#0284c7",
             "Lightweight browser GUI for inspecting local SQLite database files.",
             "8089",
-            "services:\n  sqlite-web:\n    image: coleifer/sqlite-web:latest\n    container_name: sqlite-web\n    restart: unless-stopped\n    ports:\n      - \"127.0.0.1:8089:8080\"\n    volumes:\n      - /home/arduino/server-data:/data\n",
+            // Named volume, not a host path: the data dir is operator-configurable
+            // (CARBON_DATA_DIR), so a hardcoded board-specific path would mount
+            // the wrong (or a nonexistent) directory on most hosts.
+            "services:\n  sqlite-web:\n    image: coleifer/sqlite-web:latest\n    container_name: sqlite-web\n    restart: unless-stopped\n    ports:\n      - \"127.0.0.1:8089:8080\"\n    volumes:\n      - sqlite_data:/data\nvolumes:\n  sqlite_data:\n",
             vec![],
         ),
         // ==================== DATABASES: IN-MEMORY / KV ====================

@@ -54,9 +54,14 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
   const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => Promise<void> } | null>(null);
 
   const loadCerts = () => api<any[]>('/api/certs').then((d) => setCerts(Array.isArray(d) ? d : [])).catch(() => {});
+  const [wpSites, setWpSites] = useState<any[]>([]);
+  const [wpOpen, setWpOpen] = useState(false);
+  const [wpBusy, setWpBusy] = useState(false);
+  const [wpForm, setWpForm] = useState({ domain: '', title: '', admin_user: 'admin', admin_password: '', admin_email: '', with_ssl: false });
+  const loadWp = () => api<any>('/api/wordpress').then((d) => setWpSites(d.sites || [])).catch(() => {});
   const load = () => api<any>('/api/sites').then((d) => setData(d)).catch(() => {});
   const loadAcme = () => api<any>('/api/certs/acme/account').then(setAcmeAccount).catch(() => {});
-  useEffect(() => { load(); loadCerts(); loadAcme(); }, []);
+  useEffect(() => { load(); loadCerts(); loadAcme(); loadWp(); }, []);
 
   const renew = async (id?: string) => {
     setRenewing(id || 'due');
@@ -175,6 +180,47 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
           </div>
         }
       />
+      <Panel title="Managed WordPress" className="mb-4" actions={<Button size="sm" variant="primary" disabled={wpBusy} onClick={() => setWpOpen(true)}><Plus className="h-3.5 w-3.5" /> Provision WordPress</Button>}>
+        {wpSites.length === 0 ? (
+          <EmptyState icon={<Globe className="h-5 w-5" />} title="No WordPress sites" desc="Provision a one-click WordPress + MariaDB install with optional SSL." />
+        ) : (
+          <div className="divide-y divide-[#ebebeb]">
+            {wpSites.map((w) => (
+              <div key={w.domain} className="flex flex-wrap items-center gap-3 px-4 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium text-[13px]">{w.domain} {w.ssl && <Badge tone="ok">SSL</Badge>} {!w.site_present && <Badge tone="warn">site missing</Badge>}</div>
+                  <div className="font-mono text-[11px] text-[#8f8f8f]">stack {w.stack} · port {w.port} · admin {w.admin_user} · since {fmtTime(w.created_epoch)}</div>
+                </div>
+                <a className="text-[12.5px] text-blue-600 hover:underline" href={w.wp_admin_url} target="_blank" rel="noreferrer">WP Admin</a>
+                <Button size="sm" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await api(`/api/wordpress/${encodeURIComponent(w.domain)}/maintenance`, { method: 'POST', body: { enabled: true } as any }); toast(`Maintenance on for ${w.domain}`); } catch (e: any) { toast(e.message, 'err'); } finally { setWpBusy(false); } }}>Maintenance On</Button>
+                <Button size="sm" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await api(`/api/wordpress/${encodeURIComponent(w.domain)}/maintenance`, { method: 'POST', body: { enabled: false } as any }); toast(`Maintenance off for ${w.domain}`); } catch (e: any) { toast(e.message, 'err'); } finally { setWpBusy(false); } }}>Off</Button>
+                <Button size="sm" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await api(`/api/wordpress/${encodeURIComponent(w.domain)}/update-core`, { method: 'POST' }); toast(`WordPress core updated for ${w.domain}`); } catch (e: any) { toast(e.message, 'err'); } finally { setWpBusy(false); } }}>Update Core</Button>
+                <Button size="sm" variant="danger" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await api(`/api/wordpress/${encodeURIComponent(w.domain)}`, { method: 'DELETE' }); toast(`WordPress torn down for ${w.domain} (data volumes kept)`); loadWp(); load(); } catch (e: any) { toast(e.message, 'err'); } finally { setWpBusy(false); } }}>Tear Down</Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </Panel>
+      <Modal open={wpOpen} title="Provision WordPress" onClose={() => setWpOpen(false)} footer={<>
+        <Button onClick={() => setWpOpen(false)}>Cancel</Button>
+        <Button variant="primary" disabled={wpBusy} onClick={async () => {
+          setWpBusy(true);
+          try {
+            const r = await api<any>('/api/wordpress/provision', { method: 'POST', body: { ...wpForm, title: wpForm.title.trim() || undefined } as any });
+            toast(r.warning ? `WordPress live at ${r.url} — ${r.warning}` : `WordPress live at ${r.url}`, r.warning ? 'err' : 'ok');
+            setWpOpen(false); loadWp(); load();
+          } catch (e: any) { toast(e.message, 'err'); } finally { setWpBusy(false); }
+        }}>{wpBusy ? 'Provisioning…' : 'Provision'}</Button>
+      </>}>
+        <div className="space-y-3">
+          {([['domain', 'Domain (e.g. blog.example.com)'], ['title', 'Site title (optional)'], ['admin_user', 'Admin username'], ['admin_password', 'Admin password'], ['admin_email', 'Admin email']] as const).map(([k, label]) => (
+            <label key={k} className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">{label}</span>
+              <input type={k === 'admin_password' ? 'password' : 'text'} value={wpForm[k]} onChange={(e) => setWpForm({ ...wpForm, [k]: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" /></label>
+          ))}
+          <label className="flex cursor-pointer items-center gap-2 text-[12.5px]"><input type="checkbox" checked={wpForm.with_ssl} onChange={(e) => setWpForm({ ...wpForm, with_ssl: e.target.checked })} /> Issue HTTPS certificate via ACME (HTTP-01) right after provisioning</label>
+          <p className="text-[11.5px] text-[#8f8f8f]">Creates a WordPress + MariaDB compose stack on a loopback port, installs via WP-CLI, and publishes the domain in nginx. Database passwords are generated and stored only in the stack .env.</p>
+        </div>
+      </Modal>
       <Panel bodyClass="p-0">
         {sites.length === 0 ? (
           <EmptyState icon={<Globe className="h-5 w-5" />} title="No sites yet" desc="Create a site to serve a folder or proxy a local port on a domain." />

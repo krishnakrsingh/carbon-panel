@@ -68,23 +68,13 @@ pub fn render_rclone_section(
 }
 
 fn load_dests() -> Vec<CloudDestination> {
-    fs::read_to_string(dests_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    crate::state_db::load("cloud-destinations", &dests_path()).unwrap_or_default()
 }
 
 fn save_dests(list: &[CloudDestination]) -> Result<(), String> {
     let path = dests_path();
     crate::paths::with_file_lock(&path, || {
-        if let Some(p) = path.parent() {
-            fs::create_dir_all(p).map_err(|e| e.to_string())?;
-        }
-        crate::paths::atomic_write(
-            &path,
-            serde_json::to_string_pretty(list).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())
+        crate::state_db::save("cloud-destinations", &path, &list.to_vec())
     })
 }
 
@@ -198,6 +188,15 @@ pub async fn add_destination(Json(body): Json<AddDestinationBody>) -> impl IntoR
                 opts.insert("key".into(), body.secret_key.trim().to_string());
             }
         }
+        "local" => {
+            // type = local; the remote target `name:/absolute/path` from
+            // bucket_or_path is all rclone needs. Create the directory up
+            // front so connection tests (`lsd`) pass before the first upload.
+            let p = body.bucket_or_path.trim();
+            if p.starts_with('/') {
+                let _ = fs::create_dir_all(p);
+            }
+        }
         "sftp" | "ftp" => {
             if !body.endpoint.trim().is_empty() {
                 opts.insert("host".into(), body.endpoint.trim().to_string());
@@ -212,7 +211,7 @@ pub async fn add_destination(Json(body): Json<AddDestinationBody>) -> impl IntoR
         _ => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "unsupported provider (use s3, r2, minio, b2, webdav, sftp, ftp)" })),
+                Json(serde_json::json!({ "error": "unsupported provider (use s3, r2, minio, b2, webdav, sftp, ftp, local)" })),
             )
                 .into_response()
         }
@@ -311,6 +310,109 @@ pub struct EncryptBackupBody {
     pub passphrase: String,
 }
 
+/// Decrypts a `.enc` backup produced by `encrypt_backup` back to a plain
+/// archive (verified before being kept), so encrypted backups are actually
+/// restorable through the normal restore flow instead of being dead ends.
+pub async fn decrypt_backup(
+    AxumPath(name): AxumPath<String>,
+    Json(body): Json<EncryptBackupBody>,
+) -> impl IntoResponse {
+    let Some(base) = name.strip_suffix(".enc") else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "only .enc backups can be decrypted here" })),
+        )
+            .into_response();
+    };
+    if !crate::backups::is_valid_backup_name(base) || !crate::backups::is_valid_backup_name(&name) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid backup name" })),
+        )
+            .into_response();
+    }
+    let pass = body.passphrase.trim();
+    if pass.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "passphrase is required" })),
+        )
+            .into_response();
+    }
+    let src = crate::paths::backup_dir().join(&name);
+    if !src.exists() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "backup not found" })),
+        )
+            .into_response();
+    }
+    let dst = crate::paths::backup_dir().join(base);
+    // Decrypt to a temp name first, verify, then atomically replace dst.
+    // (The plaintext original usually still sits next to the .enc copy —
+    // a hard refuse-if-exists made decrypt unusable in the normal flow,
+    // and a wrong passphrase must never clobber the existing archive.)
+    let tmp_dst = crate::paths::backup_dir().join(format!("{base}.decrypting"));
+    let pass_owned = pass.to_string();
+    let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let out = Command::new("openssl")
+            .args([
+                "enc",
+                "-d",
+                "-aes-256-cbc",
+                "-salt",
+                "-pbkdf2",
+                "-in",
+                src.to_string_lossy().as_ref(),
+                "-out",
+                tmp_dst.to_string_lossy().as_ref(),
+                "-pass",
+                "env:CARBON_BACKUP_KEY",
+            ])
+            .env("CARBON_BACKUP_KEY", &pass_owned)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .map_err(|e| format!("openssl unavailable: {e}"))?;
+        if !out.status.success() {
+            let _ = fs::remove_file(&tmp_dst);
+            return Err(format!(
+                "decryption failed (wrong passphrase?): {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        crate::backups::verify_backup_archive(&tmp_dst).map_err(|e| {
+            let _ = fs::remove_file(&tmp_dst);
+            format!("decrypted archive failed verification: {e}")
+        })?;
+        fs::rename(&tmp_dst, &dst).map_err(|e| {
+            let _ = fs::remove_file(&tmp_dst);
+            format!("failed to install decrypted archive: {e}")
+        })
+    })
+    .await;
+    match res {
+        Ok(Ok(())) => {
+            crate::activity::record(
+                "backup.decrypt",
+                &format!("decrypted {name} -> {base}"),
+                "ok",
+            );
+            Json(serde_json::json!({ "status": "decrypted", "name": base })).into_response()
+        }
+        Ok(Err(e)) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "decryption task failed" })),
+        )
+            .into_response(),
+    }
+}
+
 pub async fn test_destination(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     if !rclone_installed() {
         return (
@@ -400,6 +502,103 @@ pub async fn list_remote_files(AxumPath(id): AxumPath<String>) -> impl IntoRespo
         _ => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": "rclone listing failed" })),
+        )
+            .into_response(),
+    }
+}
+
+/// Find a configured destination by id or remote name.
+pub fn find_destination(id_or_name: &str) -> Option<CloudDestination> {
+    load_dests()
+        .into_iter()
+        .find(|d| d.id == id_or_name || d.name == id_or_name)
+}
+
+/// Upload one local file to a destination with `rclone copyto`
+/// (`<remote>:<bucket_or_path>/<filename>`). Shared by the upload endpoint
+/// and backup policies whose destination names a cloud remote.
+pub async fn upload_local_file(
+    dest: &CloudDestination,
+    local_path: &std::path::Path,
+    file_name: &str,
+) -> Result<(), String> {
+    if !rclone_installed() {
+        return Err("rclone is not installed on this host".to_string());
+    }
+    let remote_file = format!(
+        "{}:{}/{}",
+        dest.name,
+        dest.bucket_or_path.trim_end_matches('/'),
+        file_name
+    );
+    let conf = rclone_conf_path();
+    let local_str = local_path.to_string_lossy().to_string();
+    let res = tokio::task::spawn_blocking(move || {
+        Command::new("rclone")
+            .args([
+                "--config",
+                conf.to_string_lossy().as_ref(),
+                "copyto",
+                &local_str,
+                &remote_file,
+            ])
+            .output()
+    })
+    .await
+    .map_err(|_| "rclone upload task panicked".to_string())?;
+    match res {
+        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+        Err(e) => Err(format!("rclone upload failed to run: {e}")),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UploadRemoteBody {
+    pub name: String,
+}
+
+/// Uploads a local backup archive to a configured cloud destination.
+pub async fn upload_backup_to_destination(
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<UploadRemoteBody>,
+) -> impl IntoResponse {
+    let file = body.name.trim();
+    if !crate::backups::is_valid_backup_name(file) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid backup name" })),
+        )
+            .into_response();
+    }
+    let local_path = crate::paths::backup_dir().join(file);
+    if !local_path.is_file() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "local backup not found" })),
+        )
+            .into_response();
+    }
+    let Some(dest) = find_destination(&id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "destination not found" })),
+        )
+            .into_response();
+    };
+    match upload_local_file(&dest, &local_path, file).await {
+        Ok(()) => {
+            crate::activity::record(
+                "backup.cloud",
+                &format!("uploaded {file} to {}", dest.name),
+                "ok",
+            );
+            Json(serde_json::json!({ "ok": true, "name": file, "destination": dest.name }))
+                .into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e })),
         )
             .into_response(),
     }

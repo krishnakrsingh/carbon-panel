@@ -149,7 +149,19 @@ pub async fn set_panel_domain(
         .bind
         .clone();
     let port = bind.rsplit(':').next().unwrap_or("18080");
-    let upstream = format!("http://127.0.0.1:{port}");
+    // Reach the panel via its bind IP when bound to a specific interface;
+    // wildcard/loopback binds are reached through loopback.
+    let upstream_host = match bind.parse::<std::net::SocketAddr>() {
+        Ok(addr) if !addr.ip().is_unspecified() && !addr.ip().is_loopback() => {
+            if addr.ip().is_ipv6() {
+                format!("[{}]", addr.ip())
+            } else {
+                addr.ip().to_string()
+            }
+        }
+        _ => "127.0.0.1".to_string(),
+    };
+    let upstream = format!("http://{upstream_host}:{port}");
 
     let site_body = crate::sites::CreateSiteBody {
         name: Some("carbon-panel".to_string()),
@@ -195,19 +207,29 @@ pub async fn set_panel_domain(
         if dns_matches {
             let domain_for_acme = domain.clone();
             let issue_res = tokio::task::spawn_blocking(move || {
+                // site_id: None — `create_site` generates a suffixed ID
+                // (`carbon-panel-<n>`), so a hardcoded "carbon-panel" never
+                // matches. Omitting it lets ACME resolve the site by domain.
                 crate::acme::issue_certificate(crate::acme::IssueBody {
                     domains: vec![domain_for_acme],
                     challenge: "http-01".to_string(),
-                    site_id: Some("carbon-panel".to_string()),
+                    site_id: None,
                     staging: false,
                 })
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
             match issue_res {
-                Ok(_) => {
+                Ok(v) if v.pointer("/applied/ok").and_then(|x| x.as_bool()) == Some(true) => {
                     acme_issued = true;
                     format!("HTTPS certificate issued via Let's Encrypt for {domain}.")
+                }
+                Ok(v) => {
+                    let why = v
+                        .pointer("/applied/error")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("certificate could not be attached to the site");
+                    format!("Certificate issued for {domain}, but attaching it to the Nginx site failed ({why}). Retry from Websites → Issue TLS.")
                 }
                 Err(e) => format!(
                     "Nginx site created for {domain}, but auto-ACME failed ({e}). Retry from Websites → Issue TLS with {email}."

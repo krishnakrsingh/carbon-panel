@@ -31,39 +31,52 @@ pub fn is_newer(current: &str, latest: &str) -> bool {
     false
 }
 
-/// Picks the release binary asset matching `arch` (`x86_64` / `aarch64`) and the
-/// checksum manifest URL (`SHA256SUMS` or `checksums.txt`) when present.
+/// Picks the release binary asset matching `arch` (`x86_64` / `aarch64`, also
+/// accepting `amd64` / `arm64` as used by the CI-published assets) and its
+/// checksum manifest URL (per-asset `<name>.sha256` or combined `SHA256SUMS`).
 pub fn select_release_asset<'a>(
     assets: &'a [serde_json::Value],
     arch: &str,
 ) -> Option<(&'a str, &'a str, Option<&'a str>)> {
-    let arch_needle = match arch {
-        "x86_64" | "amd64" => "x86_64",
-        "aarch64" | "arm64" => "aarch64",
-        other => other,
+    let arch_needles: &[&str] = match arch {
+        "x86_64" | "amd64" => &["x86_64", "amd64"],
+        "aarch64" | "arm64" => &["aarch64", "arm64"],
+        other => &[other],
     };
     let mut bin: Option<(&'a str, &'a str)> = None;
-    let mut sums: Option<&'a str> = None;
+    let mut combined_sums: Option<&'a str> = None;
+    let mut per_asset_sums: Vec<(&'a str, &'a str)> = Vec::new();
 
     for a in assets {
-        let name = a["name"].as_str()?;
-        let url = a["browser_download_url"].as_str()?;
+        let (Some(name), Some(url)) = (a["name"].as_str(), a["browser_download_url"].as_str())
+        else {
+            continue;
+        };
         let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".sha256") {
+            per_asset_sums.push((name, url));
+            continue;
+        }
         if lower.contains("sha256") || lower == "checksums.txt" {
-            sums = Some(url);
+            combined_sums = Some(url);
             continue;
         }
         if bin.is_none()
-            && lower.contains(arch_needle)
+            && arch_needles.iter().any(|n| lower.contains(n))
             && !lower.ends_with(".sig")
             && !lower.ends_with(".minisig")
-            && !lower.ends_with(".sha256")
             && (lower.contains("linux") || lower.contains("carbon"))
         {
             bin = Some((name, url));
         }
     }
     let (name, url) = bin?;
+    let expected_sums = format!("{name}.sha256");
+    let sums = per_asset_sums
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(&expected_sums))
+        .map(|(_, u)| *u)
+        .or(combined_sums);
     Some((name, url, sums))
 }
 
@@ -318,6 +331,40 @@ mod tests {
         assert_eq!(name, "carbon-linux-x86_64");
         assert_eq!(url, "https://example.com/amd64");
         assert_eq!(sums, Some("https://example.com/SHA256SUMS"));
+    }
+
+    #[test]
+    fn selects_ci_named_assets_and_matching_checksum() {
+        let assets = vec![
+            serde_json::json!({
+                "name": "carbon-linux-arm64",
+                "browser_download_url": "https://example.com/arm64"
+            }),
+            serde_json::json!({
+                "name": "carbon-linux-arm64.sha256",
+                "browser_download_url": "https://example.com/arm64.sha256"
+            }),
+            serde_json::json!({
+                "name": "carbon-linux-amd64",
+                "browser_download_url": "https://example.com/amd64"
+            }),
+            serde_json::json!({
+                "name": "carbon-linux-amd64.sha256",
+                "browser_download_url": "https://example.com/amd64.sha256"
+            }),
+            serde_json::json!({
+                "name": "carbon-linux-amd64.minisig",
+                "browser_download_url": "https://example.com/amd64.minisig"
+            }),
+        ];
+        let (name, url, sums) = select_release_asset(&assets, "x86_64").unwrap();
+        assert_eq!(name, "carbon-linux-amd64");
+        assert_eq!(url, "https://example.com/amd64");
+        assert_eq!(sums, Some("https://example.com/amd64.sha256"));
+
+        let (name, _, sums) = select_release_asset(&assets, "aarch64").unwrap();
+        assert_eq!(name, "carbon-linux-arm64");
+        assert_eq!(sums, Some("https://example.com/arm64.sha256"));
     }
 
     #[test]

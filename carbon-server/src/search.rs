@@ -30,7 +30,13 @@ fn json_array_from_file(name: &str) -> Vec<serde_json::Value> {
 }
 
 pub fn search_hits(query: &str, max_hits: usize) -> Vec<SearchHit> {
-    let q = query.trim().to_ascii_lowercase();
+    // Bound the work a single keystroke search can cause.
+    let q: String = query
+        .trim()
+        .chars()
+        .take(256)
+        .collect::<String>()
+        .to_ascii_lowercase();
     if q.is_empty() {
         return Vec::new();
     }

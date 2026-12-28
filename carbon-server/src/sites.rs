@@ -124,29 +124,12 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-fn load_sites() -> Vec<Site> {
-    fs::read_to_string(sites_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+pub(crate) fn load_sites() -> Vec<Site> {
+    crate::state_db::load("sites", &sites_path()).unwrap_or_default()
 }
 
 fn save_sites(sites: &[Site]) -> Result<(), String> {
-    let path = sites_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    crate::paths::atomic_write(
-        &path,
-        serde_json::to_string_pretty(sites).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    crate::state_db::save("sites", &sites_path(), &sites.to_vec())
 }
 
 // ---------- validation (pure) ----------
@@ -192,6 +175,9 @@ pub fn is_valid_proxy_target(target: &str) -> bool {
     }
     if rest.is_empty()
         || rest.contains(char::is_whitespace)
+        || rest
+            .chars()
+            .any(|c| matches!(c, ';' | '{' | '}' | '"' | '\'' | '\\' | '#'))
         || rest.contains('/') && !rest.ends_with('/')
     {
         return false;
@@ -200,10 +186,30 @@ pub fn is_valid_proxy_target(target: &str) -> bool {
     if authority.is_empty() {
         return false;
     }
-    // host[:port]
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) if !h.contains(':') => (h, Some(p)),
-        _ => (authority, None),
+    // host[:port], or [ipv6][:port]. Bracketed hosts must be a real IPv6
+    // literal — a blanket `starts_with('[')` bypass let `http://[x;}#]`
+    // inject arbitrary nginx config through `proxy_pass`.
+    let (host, port): (&str, Option<&str>) = if let Some(stripped) = authority.strip_prefix('[') {
+        let Some(close) = stripped.find(']') else {
+            return false;
+        };
+        let inside = &stripped[..close];
+        if inside.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        let after = &stripped[close + 1..];
+        if after.is_empty() {
+            (inside, None)
+        } else if let Some(p) = after.strip_prefix(':') {
+            (inside, Some(p))
+        } else {
+            return false;
+        }
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) if !h.contains(':') => (h, Some(p)),
+            _ => (authority, None),
+        }
     };
     if host.is_empty() {
         return false;
@@ -213,9 +219,12 @@ pub fn is_valid_proxy_target(target: &str) -> bool {
             return false;
         }
     }
+    if authority.starts_with('[') {
+        // Already validated as an IPv6 literal above.
+        return true;
+    }
     host.chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
-        || host.starts_with('[')
 }
 
 pub fn slugify(name: &str) -> String {
@@ -262,6 +271,14 @@ const PROTECTED_ROOTS: &[&str] = &[
 /// Generic absolute-path policy for any path we read/write (cert files too).
 fn is_valid_dir_path(path: &str) -> bool {
     let trimmed = path.trim();
+    // Paths are interpolated unescaped into nginx `root`/`ssl_certificate`
+    // lines, so whitespace and nginx metacharacters are config injection.
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || matches!(c, ';' | '{' | '}' | '"' | '\'' | '#' | '\\'))
+    {
+        return false;
+    }
     // Note: `Path::is_absolute()` is false for "/x" on Windows, so use the
     // same leading-slash policy as the files module.
     let p = Path::new(trimmed);
@@ -290,7 +307,16 @@ fn render_server_block(out: &mut String, site: &Site, ssl: bool) {
     let _ = writeln!(out, "    listen [::]:{listen};");
     let _ = writeln!(out, "    server_name {domains};");
     let _ = writeln!(out, "    root {};", site.docroot);
-    out.push_str("    index index.html index.htm;\n\n");
+    out.push_str("    index index.html index.htm;\n");
+    // WAF rules (rate limits, bad-bot/SQLi blocks) live in a server-context
+    // include; `write_site_config` guarantees the file exists before any
+    // vhost that references it is written.
+    let _ = writeln!(
+        out,
+        "    include {};",
+        crate::waf::rules_inc_path().to_string_lossy()
+    );
+    out.push('\n');
     let _ = writeln!(out, "    access_log {log_base}.access.log;");
     let _ = writeln!(out, "    error_log {log_base}.error.log;");
     if site.max_body_mb > 0 {
@@ -438,6 +464,29 @@ fn nginx_installed() -> bool {
         .unwrap_or(false)
 }
 
+/// Reload nginx, trying every mechanism available on this host. `nginx -s
+/// reload` works wherever a master process is running (systemd hosts and
+/// containers alike); `systemctl reload` covers hosts where the pid file
+/// moved. The previous order (systemctl first, spawn-failure fallback)
+/// never reached `nginx -s reload` on systemd-less containers because
+/// systemctl *runs* and exits non-zero with a bus error.
+pub(crate) fn reload_nginx() -> Result<(), String> {
+    let direct = Command::new("nginx").args(["-s", "reload"]).output();
+    match direct {
+        Ok(o) if o.status.success() => return Ok(()),
+        _ => {}
+    }
+    let sysd = Command::new("systemctl").args(["reload", "nginx"]).output();
+    match sysd {
+        Ok(o) if o.status.success() => Ok(()),
+        Ok(o) => Err(format!(
+            "nginx reload failed: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        )),
+        Err(e) => Err(format!("nginx reload failed to run: {e}")),
+    }
+}
+
 fn test_and_reload() -> Result<String, String> {
     if !nginx_installed() {
         return Err("nginx not installed; config written only".to_string());
@@ -452,30 +501,131 @@ fn test_and_reload() -> Result<String, String> {
             String::from_utf8_lossy(&test.stderr).trim()
         ));
     }
-    let reload = Command::new("systemctl")
-        .args(["reload", "nginx"])
-        .output()
-        .or_else(|_| Command::new("nginx").args(["-s", "reload"]).output())
-        .map_err(|e| e.to_string())?;
-    if !reload.status.success() {
-        return Err(format!(
-            "nginx reload failed: {}",
-            String::from_utf8_lossy(&reload.stderr).trim()
-        ));
-    }
+    reload_nginx()?;
     Ok("nginx reloaded".to_string())
 }
 
 fn write_site_config(site: &Site) -> Result<(), String> {
     let dir = nginx_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    // Vhosts include the WAF rules file; guarantee both WAF files exist
+    // (rendered from the current WAF config) before any vhost referencing
+    // them is written, otherwise `nginx -t` fails on the missing include
+    // or on undefined WAF variables.
+    crate::waf::ensure_waf_files();
     let path = dir.join(config_file_name(&site.name));
     crate::paths::atomic_write(&path, render_nginx_config(site)).map_err(|e| e.to_string())?;
     Ok(())
 }
 
+/// Rewrite every enabled site's vhost file (used after WAF changes so
+/// existing sites pick up the rules include). Returns how many were written.
+pub fn refresh_all_site_configs() -> usize {
+    let sites = load_sites();
+    let mut count = 0;
+    for site in sites.iter().filter(|s| s.enabled) {
+        if write_site_config(site).is_ok() {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Create a proxy site, or update the existing one's upstream in place.
+/// Used by the unified publisher (direct mode) and blue/green upstream
+/// flips, which must be idempotent — previously every re-publish failed
+/// with "site already exists". Returns the stored site.
+pub fn upsert_proxy_site(name: &str, domains: Vec<String>, proxy_to: &str) -> Result<Site, String> {
+    let _guard = SITES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let slug = slugify(name);
+    let mut sites = load_sites();
+    if let Some(pos) = sites
+        .iter()
+        .position(|s| s.name == slug || s.domains.iter().any(|d| domains.contains(d)))
+    {
+        sites[pos].proxy_to = Some(proxy_to.to_string());
+        for d in &domains {
+            if !sites[pos].domains.contains(d) {
+                sites[pos].domains.push(d.clone());
+            }
+        }
+        sites[pos].enabled = true;
+        write_site_config(&sites[pos])?;
+        match test_and_reload() {
+            Ok(_) => {}
+            Err(e) if e.contains("not installed") => {}
+            Err(e) => return Err(e),
+        }
+        save_sites(&sites)?;
+        return Ok(sites[pos].clone());
+    }
+    let docroot = sites_root().join(&slug).to_string_lossy().into_owned();
+    let _ = fs::create_dir_all(&docroot);
+    let site = Site {
+        id: format!("{}-{}", slug, now_secs() % 100_000),
+        name: slug.clone(),
+        domains,
+        docroot: docroot.clone(),
+        proxy_to: Some(proxy_to.to_string()),
+        proxy_rules: Vec::new(),
+        redirects: Vec::new(),
+        websocket: false,
+        max_body_mb: 0,
+        proxy_timeout_secs: 0,
+        force_https: true,
+        hsts: false,
+        cors_origin: None,
+        gzip: false,
+        spa_fallback: false,
+        basic_auth_user: None,
+        basic_auth_file: None,
+        enabled: true,
+        ssl: None,
+        created_epoch: now_secs(),
+    };
+    write_site_config(&site)?;
+    match test_and_reload() {
+        Ok(_) => {}
+        Err(e) if e.contains("not installed") => {}
+        Err(e) => {
+            remove_site_config(&site.name);
+            return Err(e);
+        }
+    }
+    sites.push(site.clone());
+    save_sites(&sites)?;
+    Ok(site)
+}
+
 fn remove_site_config(name: &str) {
     let _ = fs::remove_file(nginx_dir().join(config_file_name(name)));
+}
+
+/// Delete a site by id (registry + vhost file + reload). Used by preview
+/// teardown (DEP-04) where the site is ephemeral.
+pub fn delete_site_by_id(id: &str) -> Result<String, String> {
+    let _guard = SITES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sites = load_sites();
+    let Some(pos) = sites.iter().position(|s| s.id == id) else {
+        return Err("site not found".to_string());
+    };
+    let removed = sites.remove(pos);
+    remove_site_config(&removed.name);
+    save_sites(&sites)?;
+    let _ = test_and_reload();
+    Ok(removed.name)
+}
+
+/// Delete the site serving `domain` (preview teardown).
+pub fn delete_site_by_domain(domain: &str) -> bool {
+    let id = load_sites()
+        .iter()
+        .find(|s| s.domains.iter().any(|d| d.eq_ignore_ascii_case(domain)))
+        .map(|s| s.id.clone());
+    match id {
+        Some(id) => delete_site_by_id(&id).is_ok(),
+        None => false,
+    }
 }
 
 // ---------- handlers ----------
@@ -515,6 +665,13 @@ pub async fn create_site(Json(body): Json<CreateSiteBody>) -> impl IntoResponse 
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "at least one domain is required" })),
+        )
+            .into_response();
+    }
+    if domains.len() > 32 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "at most 32 domains per site" })),
         )
             .into_response();
     }
@@ -1022,6 +1179,13 @@ pub async fn update_site_options(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<UpdateSiteOptionsBody>,
 ) -> impl IntoResponse {
+    if body.redirects.len() > 100 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "at most 100 redirects per site" })),
+        )
+            .into_response();
+    }
     for rd in &body.redirects {
         if !valid_proxy_path(&rd.from) {
             return (
@@ -1310,6 +1474,33 @@ pub async fn upload_static_zip(
                 .into_response();
         }
     }
+    // Reject symlink entries (`zipinfo` prints `l...` permission strings):
+    // extracting a link then a file beneath it escapes the docroot.
+    {
+        let probe = tmp_zip.to_string_lossy().to_string();
+        let has_links = tokio::task::spawn_blocking(move || {
+            Command::new("zipinfo")
+                .args([&probe])
+                .output()
+                .map(|o| {
+                    o.status.success()
+                        && String::from_utf8_lossy(&o.stdout)
+                            .lines()
+                            .any(|l| l.starts_with('l'))
+                })
+                .unwrap_or(false)
+        })
+        .await
+        .unwrap_or(false);
+        if has_links {
+            let _ = fs::remove_file(&tmp_zip);
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "zip archive contains symlink entries; refusing to extract" })),
+            )
+                .into_response();
+        }
+    }
     let _ = fs::create_dir_all(&docroot);
     let tmp_str2 = tmp_zip.to_string_lossy().to_string();
     let doc_str = docroot.to_string_lossy().to_string();
@@ -1333,6 +1524,11 @@ pub async fn upload_static_zip(
                     if wrapper.is_dir() && !docroot.join("index.html").exists() {
                         if let Ok(rd) = fs::read_dir(&wrapper) {
                             for item in rd.flatten() {
+                                // Never promote a symlink into the docroot:
+                                // nginx would follow it outside the site tree.
+                                if item.file_type().map(|t| t.is_symlink()).unwrap_or(false) {
+                                    continue;
+                                }
                                 let dst = docroot.join(item.file_name());
                                 let _ = fs::rename(item.path(), dst);
                             }

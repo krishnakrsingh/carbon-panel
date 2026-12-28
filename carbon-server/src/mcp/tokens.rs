@@ -236,6 +236,12 @@ impl TokenStore {
 
         crate::paths::with_file_lock(&tokens_path(), || {
             let mut list = read_tokens()?;
+            if list.iter().filter(|t| !t.revoked).count() >= 100 {
+                return Err(
+                    "active MCP token limit reached (100); revoke an existing token first"
+                        .to_string(),
+                );
+            }
             list.push(record.clone());
             self.persist(&list)?;
             *self.inner.lock().unwrap_or_else(|e| e.into_inner()) = list;

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Archive, Download, FolderOpen, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { Archive, Download, FolderOpen, Lock, LockOpen, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { api, fmtBytes, fmtTime } from '../lib/api';
 import { Badge, Button, ConfirmDialog, EmptyState, Modal, PageHeader, Panel, TableSkeleton } from '../components/UI';
 import { BrandLogo } from '../components/AppLogo';
@@ -14,6 +14,7 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
   const [rcloneOk, setRcloneOk] = useState(false);
   const [cloudForm, setCloudForm] = useState({ name: '', provider: 'r2', bucket_or_path: '', endpoint: '', access_key: '', secret_key: '', region: '' });
   const [restoreModal, setRestoreModal] = useState<{ name: string; targetDir: string } | null>(null);
+  const [passModal, setPassModal] = useState<{ name: string; mode: 'encrypt' | 'decrypt'; passphrase: string } | null>(null);
   const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => Promise<void> } | null>(null);
   const [cloudBrowser, setCloudBrowser] = useState<{ id: string; name: string; files: any[]; loading: boolean } | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
@@ -99,6 +100,11 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
                     <div className="inline-flex gap-1.5">
                       <a href={`/api/backups/${encodeURIComponent(b.name)}/download`} className="inline-flex h-7 items-center gap-1 rounded-[6px] border border-[#ebebeb] bg-white px-2.5 text-xs hover:bg-[#f2f2f2]"><Download className="h-3 w-3" /> Download</a>
                       <Button size="sm" onClick={() => restore(b.name)}>Restore</Button>
+                      {b.name.endsWith('.enc') ? (
+                        <Button size="sm" title="Decrypt backup" onClick={() => setPassModal({ name: b.name, mode: 'decrypt', passphrase: '' })}><LockOpen className="h-3 w-3" /></Button>
+                      ) : (
+                        <Button size="sm" title="Encrypt backup (AES-256)" onClick={() => setPassModal({ name: b.name, mode: 'encrypt', passphrase: '' })}><Lock className="h-3 w-3" /></Button>
+                      )}
                       <Button size="sm" variant="danger" onClick={() => setConfirmState({
                         title: 'Delete backup snapshot',
                         message: `Delete backup "${b.name}" permanently?`,
@@ -129,7 +135,7 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
               <option value="weekly">Weekly</option>
             </select>
             <input value={policyForm.retention} onChange={(e) => setPolicyForm({ ...policyForm, retention: e.target.value })} placeholder="Keep" className="h-8 w-16 rounded-[6px] border border-[#ebebeb] px-2.5 text-[12.5px]" />
-            <input value={policyForm.destination} onChange={(e) => setPolicyForm({ ...policyForm, destination: e.target.value })} placeholder="Remote copy (optional) user@host:/backups/" className="h-8 w-64 rounded-[6px] border border-[#ebebeb] px-2.5 font-mono text-[12px]" />
+            <input value={policyForm.destination} onChange={(e) => setPolicyForm({ ...policyForm, destination: e.target.value })} placeholder="Remote copy (optional) user@host:/backups/ or cloud destination name" className="h-8 w-64 rounded-[6px] border border-[#ebebeb] px-2.5 font-mono text-[12px]" />
             <Button size="sm" variant="primary" onClick={async () => {
               try {
                 await api('/api/backups/policies', { method: 'POST', body: { name: policyForm.name, target: policyForm.target, interval: policyForm.interval, retention: parseInt(policyForm.retention || '7', 10), destination: policyForm.destination } as any });
@@ -235,6 +241,14 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
                     }
                   }}><FolderOpen className="h-3 w-3" /> Browse</Button>
                   <Button size="sm" onClick={async () => { try { await api(`/api/backups/cloud/${d.id}/test`, { method: 'POST' }); toast('Connection OK'); } catch (e: any) { toast(e.message, 'err'); } }}>Test</Button>
+                  <Button size="sm" disabled={list.length === 0} title={list.length === 0 ? 'Create a local backup first' : 'Upload the most recent local backup'} onClick={async () => {
+                    const latest = [...list].sort((a, b) => (b.modified_epoch || 0) - (a.modified_epoch || 0))[0];
+                    if (!latest) { toast('No local backups to upload', 'err'); return; }
+                    try {
+                      await api(`/api/backups/cloud/${encodeURIComponent(d.id)}/upload`, { method: 'POST', body: { name: latest.name } as any });
+                      toast(`Uploaded ${latest.name} to ${d.name}`);
+                    } catch (e: any) { toast(e.message, 'err'); }
+                  }}><Upload className="h-3 w-3" /> Upload latest</Button>
                   <Button size="sm" variant="danger" onClick={async () => { await api(`/api/backups/cloud/${d.id}`, { method: 'DELETE' }); loadCloud(); }}><Trash2 className="h-3 w-3" /></Button>
                 </div>
               </div>
@@ -264,6 +278,43 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
               className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13px] outline-none focus:border-[#171717]"
             />
             <span className="mt-1.5 block text-[11.5px] text-[#8f8f8f]">Archive entries are safety-validated against path traversal before extraction.</span>
+          </label>
+        )}
+      </Modal>
+
+      <Modal
+        open={!!passModal}
+        title={passModal ? `${passModal.mode === 'encrypt' ? 'Encrypt' : 'Decrypt'} ${passModal.name}` : ''}
+        onClose={() => setPassModal(null)}
+        footer={
+          <>
+            <Button onClick={() => setPassModal(null)}>Cancel</Button>
+            <Button variant="primary" disabled={!passModal?.passphrase || passModal.passphrase.length < 8} onClick={async () => {
+              if (!passModal) return;
+              try {
+                const r = await api<any>(`/api/backups/${encodeURIComponent(passModal.name)}/${passModal.mode}`, { method: 'POST', body: { passphrase: passModal.passphrase } as any });
+                toast(passModal.mode === 'encrypt' ? `Encrypted backup created: ${r.name}` : `Decrypted backup ready: ${r.name}`);
+                setPassModal(null);
+                load();
+              } catch (e: any) { toast(e.message, 'err'); }
+            }}>{passModal?.mode === 'encrypt' ? 'Encrypt' : 'Decrypt'}</Button>
+          </>
+        }
+      >
+        {passModal && (
+          <label className="block">
+            <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">
+              {passModal.mode === 'encrypt'
+                ? 'Passphrase (min 8 chars; encrypts a `.enc` copy with AES-256-CBC + PBKDF2 — the original is kept)'
+                : 'Passphrase used at encryption time (the decrypted archive is verified before it is kept)'}
+            </span>
+            <input
+              autoFocus
+              type="password"
+              value={passModal.passphrase}
+              onChange={(e) => setPassModal({ ...passModal, passphrase: e.target.value })}
+              className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13px] outline-none focus:border-[#171717]"
+            />
           </label>
         )}
       </Modal>

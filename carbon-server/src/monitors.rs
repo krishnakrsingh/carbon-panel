@@ -86,23 +86,13 @@ pub fn uptime_pct(up: u64, total: u64) -> f64 {
 }
 
 pub fn load_monitors() -> Vec<Monitor> {
-    fs::read_to_string(monitors_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    crate::state_db::load("monitors", &monitors_path()).unwrap_or_default()
 }
 
 fn save_monitors(list: &[Monitor]) -> Result<(), String> {
     let path = monitors_path();
     crate::paths::with_file_lock(&path, || {
-        if let Some(p) = path.parent() {
-            fs::create_dir_all(p).map_err(|e| e.to_string())?;
-        }
-        crate::paths::atomic_write(
-            &path,
-            serde_json::to_string_pretty(list).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())
+        crate::state_db::save("monitors", &path, &list.to_vec())
     })
 }
 
@@ -283,10 +273,7 @@ fn status_config_path() -> PathBuf {
 }
 
 pub fn load_status_config() -> StatusPageConfig {
-    fs::read_to_string(status_config_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    crate::state_db::load("status-page", &status_config_path()).unwrap_or_default()
 }
 
 pub async fn get_status_config() -> impl IntoResponse {
@@ -308,10 +295,7 @@ pub async fn update_status_config(Json(cfg): Json<StatusPageConfig>) -> impl Int
         banner: cfg.banner.trim().chars().take(280).collect(),
     };
     let path = status_config_path();
-    match crate::paths::atomic_write(
-        &path,
-        serde_json::to_string_pretty(&clean).unwrap_or_default(),
-    ) {
+    match crate::state_db::save("status-page", &path, &clean) {
         Ok(_) => (StatusCode::OK, Json(serde_json::json!(clean))).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -438,6 +422,13 @@ pub async fn create_monitor(Json(body): Json<CreateMonitorBody>) -> impl IntoRes
         recent_ok: Vec::new(),
     };
     let mut list = load_monitors();
+    if list.len() >= 500 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "monitor limit reached (500)" })),
+        )
+            .into_response();
+    }
     list.push(m.clone());
     if let Err(e) = save_monitors(&list) {
         return (

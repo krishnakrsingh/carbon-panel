@@ -38,7 +38,7 @@ Carbon Panel manages Docker stacks, databases, Nginx sites, SSL certificates, se
 curl -fsSL https://raw.githubusercontent.com/krishnakrsingh/carbon-panel/main/packaging/install.sh | sudo bash
 ```
 
-The installer verifies the release binary's SHA-256 checksum (and optional `minisign` signature when `CARBON_MINISIGN_PUBKEY` is set), backs up any previous binary to `/usr/local/bin/carbon.bak`, and installs the `systemd` unit.
+The installer verifies the release binary's SHA-256 checksum (and optional `minisign` signature when `CARBON_MINISIGN_PUBKEY` is set), backs up any previous binary to `/usr/local/bin/carbon.bak`, and installs the `systemd` unit. If no GitHub release has been published yet, it automatically falls back to building from the matching source checkout (`CARBON_INSTALL_MODE=release` disables this). See [Deployment Guide](docs/DEPLOYMENT.md).
 
 Without `CARBON_ADMIN_PASSWORD`, Carbon Panel starts in **loopback-only** first-run setup mode:
 

@@ -5,15 +5,44 @@ use axum::{
 #[cfg(unix)]
 use futures_util::{SinkExt, StreamExt};
 
+/// Cap on concurrent PTY sessions: each session forks a root shell, so an
+/// unbounded number is a trivial fork/DoS surface even for one operator.
+#[cfg(unix)]
+const MAX_TERMINAL_SESSIONS: usize = 4;
+
+#[cfg(unix)]
+fn terminal_slots() -> std::sync::Arc<tokio::sync::Semaphore> {
+    static SLOTS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
+        std::sync::OnceLock::new();
+    SLOTS
+        .get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_TERMINAL_SESSIONS)))
+        .clone()
+}
+
 pub async fn terminal_ws(ws: WebSocketUpgrade) -> impl IntoResponse {
     ws.on_upgrade(handle_terminal)
 }
 
 #[cfg(unix)]
-async fn handle_terminal(socket: WebSocket) {
+async fn handle_terminal(mut socket: WebSocket) {
     use std::io::{Read, Write};
     use std::os::unix::io::FromRawFd;
     use tokio::sync::mpsc;
+
+    let _permit = match terminal_slots().try_acquire_owned() {
+        Ok(p) => p,
+        Err(_) => {
+            let _ = socket
+                .send(Message::Text(
+                    format!(
+                        "terminal session limit ({MAX_TERMINAL_SESSIONS}) reached; close another terminal first"
+                    )
+                    .into(),
+                ))
+                .await;
+            return;
+        }
+    };
 
     let mut master_fd: libc::c_int = -1;
     let mut slave_fd: libc::c_int = -1;
@@ -75,9 +104,12 @@ async fn handle_terminal(socket: WebSocket) {
         Err(_) => {
             unsafe {
                 libc::close(master_fd);
+            }
+            let _ = tokio::task::spawn_blocking(move || unsafe {
                 libc::kill(pid, libc::SIGHUP);
                 libc::waitpid(pid, std::ptr::null_mut(), 0);
-            }
+            })
+            .await;
             return;
         }
     };
@@ -140,12 +172,18 @@ async fn handle_terminal(socket: WebSocket) {
         }
     }
 
-    unsafe {
+    // Reap the child off the async runtime (blocking waitpid), then let the
+    // reader thread finish naturally: killing the session leader closes the
+    // slave side, so its blocking `read` returns. `abort()` cannot cancel a
+    // thread parked in `read()` and would leak it per session.
+    drop(master_write);
+    let _ = tokio::task::spawn_blocking(move || unsafe {
         libc::kill(pid, libc::SIGHUP);
         libc::waitpid(pid, std::ptr::null_mut(), 0);
-    }
+    })
+    .await;
     send_task.abort();
-    reader_task.abort();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), reader_task).await;
 }
 
 #[cfg(not(unix))]

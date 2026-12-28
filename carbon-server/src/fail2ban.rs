@@ -3,7 +3,6 @@
 use axum::{extract::Path as AxumPath, http::StatusCode, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs,
     net::IpAddr,
     path::PathBuf,
     process::Command,
@@ -32,10 +31,8 @@ fn now_secs() -> u64 {
 
 pub fn load_bans() -> Vec<BannedIp> {
     let now = now_secs();
-    let mut list: Vec<BannedIp> = fs::read_to_string(bans_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
+    let mut list: Vec<BannedIp> =
+        crate::state_db::load("banned-ips", &bans_path()).unwrap_or_default();
     list.retain(|b| b.expires_epoch.map(|e| e > now).unwrap_or(true));
     list
 }
@@ -43,20 +40,7 @@ pub fn load_bans() -> Vec<BannedIp> {
 fn save_bans(list: &[BannedIp]) -> Result<(), String> {
     let path = bans_path();
     crate::paths::with_file_lock(&path, || {
-        if let Some(p) = path.parent() {
-            fs::create_dir_all(p).map_err(|e| e.to_string())?;
-        }
-        crate::paths::atomic_write(
-            &path,
-            serde_json::to_string_pretty(list).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
+        crate::state_db::save("banned-ips", &path, &list.to_vec())
     })
 }
 

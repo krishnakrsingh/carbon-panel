@@ -76,30 +76,12 @@ pub fn valid_ip_or_cidr(s: &str) -> bool {
 }
 
 pub fn load_config() -> WafConfig {
-    fs::read_to_string(waf_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    crate::state_db::load("waf", &waf_path()).unwrap_or_default()
 }
 
 pub fn save_config(cfg: &WafConfig) -> Result<(), String> {
     let path = waf_path();
-    crate::paths::with_file_lock(&path, || {
-        if let Some(p) = path.parent() {
-            fs::create_dir_all(p).map_err(|e| e.to_string())?;
-        }
-        crate::paths::atomic_write(
-            &path,
-            serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
-    })
+    crate::paths::with_file_lock(&path, || crate::state_db::save("waf", &path, cfg))
 }
 
 /// Pure renderer for `carbon-waf-global.conf` (`http {}` context).
@@ -181,15 +163,53 @@ pub fn render_waf_rules_inc(cfg: &WafConfig) -> String {
     out
 }
 
+/// Per-site rules include. Deliberately NOT in the nginx `conf.d` include
+/// path: the rules are server-context directives (`location`, `if`), which
+/// nginx rejects at http level — previously this file sat in conf.d and
+/// broke `nginx -t` (and no vhost included it, so rules never applied).
+pub fn rules_inc_path() -> PathBuf {
+    nginx_dir().join("snippets").join("carbon-waf-rules.inc")
+}
+
+/// Guarantee both WAF files exist, rendered from the persisted config.
+/// Called before writing any site vhost: vhosts include the rules file,
+/// which references variables (`$carbon_waf_bad_bot`, …) defined only in
+/// the global file — recreating just the include (e.g. after a restart
+/// cleared the conf.d directory) made `nginx -t` fail with
+/// "unknown variable" and broke site creation.
+pub fn ensure_waf_files() {
+    let dir = nginx_dir();
+    let _ = fs::create_dir_all(&dir);
+    let global_path = dir.join("carbon-waf-global.conf");
+    let inc_path = rules_inc_path();
+    if let Some(parent) = inc_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let cfg = load_config();
+    if !global_path.exists() {
+        let _ = crate::paths::atomic_write(&global_path, render_waf_global(&cfg));
+    }
+    if !inc_path.exists() {
+        let _ = crate::paths::atomic_write(&inc_path, render_waf_rules_inc(&cfg));
+    }
+}
+
 pub fn apply_waf_files(cfg: &WafConfig) -> Result<String, String> {
     let dir = nginx_dir();
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let global_path = dir.join("carbon-waf-global.conf");
-    let inc_path = dir.join("carbon-waf-rules.inc");
+    let inc_path = rules_inc_path();
+    if let Some(parent) = inc_path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
     let prev_global = fs::read_to_string(&global_path).ok();
     let prev_inc = fs::read_to_string(&inc_path).ok();
     crate::paths::atomic_write(&global_path, render_waf_global(cfg)).map_err(|e| e.to_string())?;
     crate::paths::atomic_write(&inc_path, render_waf_rules_inc(cfg)).map_err(|e| e.to_string())?;
+    // Existing vhosts must pick up the include (new sites get it from
+    // render_server_block); refresh them so toggling the WAF takes effect
+    // without recreating every site.
+    let _ = crate::sites::refresh_all_site_configs();
     let nginx_ok = Command::new("nginx")
         .arg("-v")
         .output()
@@ -220,15 +240,13 @@ pub fn apply_waf_files(cfg: &WafConfig) -> Result<String, String> {
                 let _ = fs::remove_file(&inc_path);
             }
         }
+        let _ = crate::sites::refresh_all_site_configs();
         return Err(format!(
             "nginx -t failed (rolled back): {}",
             String::from_utf8_lossy(&test.stderr).trim()
         ));
     }
-    let _ = Command::new("systemctl")
-        .args(["reload", "nginx"])
-        .output()
-        .or_else(|_| Command::new("nginx").args(["-s", "reload"]).output());
+    let _ = crate::sites::reload_nginx();
     Ok("waf rules applied and nginx reloaded".to_string())
 }
 
@@ -301,15 +319,18 @@ pub async fn save_waf(Json(mut cfg): Json<WafConfig>) -> impl IntoResponse {
     cfg.rate_limit_rps = cfg.rate_limit_rps.clamp(1, 1000);
     cfg.rate_limit_burst = cfg.rate_limit_burst.clamp(1, 2000);
     cfg.conn_limit_per_ip = cfg.conn_limit_per_ip.clamp(1, 1000);
-    if let Err(e) = save_config(&cfg) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
-    }
+    // Apply to nginx first, persist only on success — otherwise a config
+    // that fails `nginx -t` is saved while the live files are rolled back,
+    // and the panel shows a config that is not actually in effect.
     match apply_waf_files(&cfg) {
         Ok(msg) => {
+            if let Err(e) = save_config(&cfg) {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": e })),
+                )
+                    .into_response();
+            }
             crate::activity::record(
                 "security.waf",
                 &format!("updated WAF config (enabled={})", cfg.enabled),

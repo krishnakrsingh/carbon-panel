@@ -39,6 +39,98 @@ pub fn is_valid_backup_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+/// Best-effort safety snapshots before destructive actions (`BKP-02`):
+/// database restores dump the current state first ([`pre_action_db_backup`]),
+/// image upgrades tag the running image as a rollback point (docker.rs), and
+/// stack YAML edits copy the previous compose file into the backup dir
+/// (docker.rs). Every path records success/failure in the activity log and
+/// surfaces the rollback artifact in its API response; none blocks the
+/// explicitly requested action itself.
+/// Dump a SQL database to the backup dir before overwriting it (restore
+/// path of `BKP-02`). Returns the archive name on success.
+pub async fn pre_action_db_backup(container_id: &str, db_name: &str) -> Option<String> {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let safe_label = sanitise_label(db_name);
+    let archive_name = format!("carbon-pre-db-{}-{}.sql.gz", safe_label, ts);
+    let archive_path = backup_dir().join(&archive_name);
+    let _ = fs::create_dir_all(backup_dir());
+    match crate::databases::dump_database_to_file(container_id, db_name, &archive_path).await {
+        Ok(_) => {
+            if let Err(e) = verify_backup_archive_async(archive_path.clone()).await {
+                let _ = fs::remove_file(&archive_path);
+                crate::activity::record(
+                    "backup.pre_action",
+                    &format!("pre-restore dump of {db_name} FAILED verification: {e}"),
+                    "error",
+                );
+                return None;
+            }
+            crate::activity::record(
+                "backup.pre_action",
+                &format!("pre-restore snapshot of {db_name}: {archive_name}"),
+                "ok",
+            );
+            Some(archive_name)
+        }
+        Err(e) => {
+            crate::activity::record(
+                "backup.pre_action",
+                &format!("pre-restore dump of {db_name} FAILED: {e}"),
+                "error",
+            );
+            None
+        }
+    }
+}
+
+/// Post-create integrity check (`BKP-03`): the archive must be non-empty
+/// and readable end-to-end (tar listing for `.tar.gz`, `gzip -t` for
+/// `.sql.gz`). A backup that cannot be restored must fail loudly at
+/// creation time, not silently at disaster-recovery time.
+pub(crate) fn verify_backup_archive(path: &Path) -> Result<(), String> {
+    let meta = fs::metadata(path).map_err(|e| format!("backup archive missing: {e}"))?;
+    if meta.len() == 0 {
+        return Err("backup archive is empty (0 bytes)".to_string());
+    }
+    let name = path.to_string_lossy().to_ascii_lowercase();
+    if name.ends_with(".sql.gz") {
+        let out = Command::new("gzip")
+            .args(["-t", &path.to_string_lossy()])
+            .output()
+            .map_err(|e| format!("gzip verify unavailable: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "gzip integrity check failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        return Ok(());
+    }
+    let out = Command::new("tar")
+        .args(["-tzf", &path.to_string_lossy()])
+        .output()
+        .map_err(|e| format!("tar verify unavailable: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "tar integrity check failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    if out.stdout.is_empty() {
+        return Err("backup archive contains no entries".to_string());
+    }
+    Ok(())
+}
+
+async fn verify_backup_archive_async(path: PathBuf) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || verify_backup_archive(&path))
+        .await
+        .unwrap_or_else(|_| Err("backup verification task panicked".to_string()))
+}
+
 pub async fn list_backups() -> Json<Vec<BackupFile>> {
     let mut files = Vec::new();
     if let Ok(rd) = fs::read_dir(backup_dir()) {
@@ -64,7 +156,7 @@ pub async fn list_backups() -> Json<Vec<BackupFile>> {
     Json(files)
 }
 
-fn sanitise_label(label: &str) -> String {
+pub(crate) fn sanitise_label(label: &str) -> String {
     let cleaned: String = label
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
@@ -89,7 +181,16 @@ fn resolve_source(target: &str) -> Result<String, String> {
                 Err("DB backup target must look like db:<container_id>:<db_name>".to_string())
             }
         }
-        other if other.starts_with('/') && !other.contains("..") => Ok(other.to_string()),
+        other if other.starts_with('/') && !other.contains("..") => {
+            // Refuse targets that are an ancestor of the backup directory
+            // (including `/`): tar would try to archive the backup archive
+            // into itself and the whole filesystem into a disk-filling blob.
+            let target_path = Path::new(other);
+            if backup_dir().starts_with(target_path) {
+                return Err("backup target must not contain the backup directory".to_string());
+            }
+            Ok(other.to_string())
+        }
         _ => Err("invalid backup target".to_string()),
     }
 }
@@ -113,6 +214,13 @@ async fn create_archive(target: &str, label: &str) -> Result<BackupFile, (Status
         let size = crate::databases::dump_database_to_file(ct_id, db_name, &archive_path)
             .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        if let Err(e) = verify_backup_archive_async(archive_path.clone()).await {
+            let _ = fs::remove_file(&archive_path);
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("backup verification failed: {e}"),
+            ));
+        }
         return Ok(BackupFile {
             name: archive_name,
             size_bytes: size,
@@ -148,6 +256,13 @@ async fn create_archive(target: &str, label: &str) -> Result<BackupFile, (Status
     .await;
     match res {
         Ok(Ok(o)) if o.status.success() => {
+            if let Err(e) = verify_backup_archive_async(PathBuf::from(&archive_path)).await {
+                let _ = fs::remove_file(&archive_path);
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("backup verification failed: {e}"),
+                ));
+            }
             let size = fs::metadata(&archive_path).map(|m| m.len()).unwrap_or(0);
             let modified_epoch = fs::metadata(&archive_path)
                 .ok()
@@ -268,22 +383,11 @@ fn policies_path() -> PathBuf {
 }
 
 fn load_policies() -> Vec<BackupPolicy> {
-    fs::read_to_string(policies_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    crate::state_db::load("backup-policies", &policies_path()).unwrap_or_default()
 }
 
 fn save_policies(policies: &[BackupPolicy]) -> Result<(), String> {
-    let path = policies_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    crate::paths::atomic_write(
-        &path,
-        serde_json::to_string_pretty(policies).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())
+    crate::state_db::save("backup-policies", &policies_path(), &policies.to_vec())
 }
 
 /// A policy is due when it never ran, or its interval has elapsed. Pure.
@@ -353,6 +457,23 @@ async fn run_policy(policy: &BackupPolicy) -> Result<BackupFile, String> {
     if !policy.destination.trim().is_empty() {
         let archive_path = backup_dir().join(&file.name);
         let dest = policy.destination.trim().to_string();
+        // A destination matching a configured cloud remote uploads via
+        // rclone; anything else is treated as an scp-style target.
+        if let Some(cloud_dest) = crate::cloud_backup::find_destination(&dest) {
+            crate::cloud_backup::upload_local_file(&cloud_dest, &archive_path, &file.name)
+                .await
+                .map_err(|e| format!("cloud upload to {} failed: {e}", cloud_dest.name))?;
+            let pruned = prune_for_policy(&policy.label, policy.retention);
+            crate::activity::record(
+                "backup.policy",
+                &format!(
+                    "policy {} ran -> {} uploaded to {} (pruned {pruned})",
+                    policy.name, file.name, cloud_dest.name
+                ),
+                "ok",
+            );
+            return Ok(file);
+        }
         let res = tokio::task::spawn_blocking(move || {
             Command::new("scp")
                 .args([
@@ -472,16 +593,19 @@ pub async fn create_policy(Json(body): Json<PolicyBody>) -> impl IntoResponse {
             .into_response();
     }
     if let Some(dest) = &body.destination {
-        // scp-style `user@host:/path` or `host:/path` only — no shell metachars.
+        // Either an scp-style `user@host:/path` target or the name/id of a
+        // configured cloud destination (uploaded via rclone at run time).
         let d = dest.trim();
+        let is_cloud_dest = !d.is_empty() && crate::cloud_backup::find_destination(d).is_some();
         if !d.is_empty()
+            && !is_cloud_dest
             && (!d.contains(':')
                 || d.chars()
                     .any(|c| matches!(c, ';' | '|' | '&' | '`' | '$' | '\n')))
         {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "destination must look like user@host:/path" })),
+                Json(serde_json::json!({ "error": "destination must be a cloud destination name or look like user@host:/path" })),
             )
                 .into_response();
         }
@@ -619,6 +743,13 @@ pub async fn restore_backup(
             .into_response();
     }
     let target = PathBuf::from(body.target_dir.trim());
+    if crate::files::is_protected_canonical(&target) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "restore target is a protected system path" })),
+        )
+            .into_response();
+    }
     if !crate::files::is_safe_path(&target) {
         return (
             StatusCode::BAD_REQUEST,
@@ -648,6 +779,20 @@ pub async fn restore_backup(
             .collect();
         if !validate_tar_listing(&entries) {
             return Err("archive contains unsafe paths; refusing to restore".to_string());
+        }
+        // Name checks alone miss symlink/hardlink entries: a link entry plus
+        // a file written through it escapes the target directory.
+        let verbose = Command::new("tar")
+            .args(["-tvzf", archive.to_string_lossy().as_ref()])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !verbose.status.success() {
+            return Err("archive is not a readable tar.gz".to_string());
+        }
+        if crate::files::tar_listing_has_links(&String::from_utf8_lossy(&verbose.stdout)) {
+            return Err(
+                "archive contains symlink/hardlink entries; refusing to restore".to_string(),
+            );
         }
         fs::create_dir_all(&target).map_err(|e| e.to_string())?;
         let count = entries.iter().filter(|e| !e.trim().is_empty()).count();

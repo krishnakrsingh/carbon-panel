@@ -100,22 +100,74 @@ pub fn canonical_or_parent(p: &Path) -> PathBuf {
     }
 }
 
-const PROTECTED_PATHS: &[&str] = &[
-    "/", "/etc", "/bin", "/usr", "/var", "/home", "/boot", "/root",
+/// System roots that may never be deleted themselves. Contents of the
+/// larger ones (`/usr`, `/var`, `/home`) stay manageable — site docroots
+/// under `/var/www` and user files under `/home/<user>` are legitimate.
+const PROTECTED_EXACT: &[&str] = &[
+    "/", "/etc", "/bin", "/sbin", "/usr", "/var", "/home", "/boot", "/root", "/sys", "/proc",
+    "/dev",
 ];
 
-pub fn is_protected_canonical(p: &Path) -> bool {
-    let canonical = canonical_or_parent(p);
-    let s = canonical.to_string_lossy().into_owned();
-    let trimmed = s.trim_end_matches('/');
-    let trimmed = if trimmed.is_empty() { "/" } else { trimmed };
-    if PROTECTED_PATHS.contains(&trimmed) {
+/// Sensitive trees where *nothing* beneath may be written to, deleted, or
+/// chmodded through the file API — this is what stops `/etc/passwd`,
+/// `/etc/cron.d/*`, and `/root/.ssh/authorized_keys` from being reachable
+/// by a merely-exact-match check.
+const PROTECTED_PREFIX: &[&str] = &[
+    "/etc", "/boot", "/root", "/bin", "/sbin", "/sys", "/proc", "/dev",
+];
+
+fn path_is_or_under(trimmed: &str, root: &str) -> bool {
+    trimmed == root || trimmed.starts_with(&format!("{root}/"))
+}
+
+/// Normalize a path string for protected-root comparison: forward slashes,
+/// no trailing slash, and no Windows drive/UNC prefix (`C:/etc`, `//?/C:/etc`
+/// both become `/etc`). Production targets are Linux; this keeps the check
+/// (and its tests) correct on Windows dev machines too.
+fn normalize_for_protected(s: &str) -> String {
+    let mut s = s.replace('\\', "/");
+    if let Some(rest) = s.strip_prefix("//?/") {
+        s = rest.to_string();
+    }
+    if s.len() >= 2 && s.as_bytes()[1] == b':' {
+        s = s[2..].to_string();
+    }
+    if s.is_empty() {
+        "/".to_string()
+    } else {
+        s.trim_end_matches('/').to_string()
+    }
+}
+
+fn is_protected_str(trimmed: &str) -> bool {
+    if PROTECTED_EXACT.contains(&trimmed) {
+        return true;
+    }
+    if PROTECTED_PREFIX
+        .iter()
+        .any(|root| path_is_or_under(trimmed, root))
+    {
+        return true;
+    }
+    // The panel's own state directory must never be reachable either
+    // (it lives under /etc by default, but CARBON_CONFIG_DIR may move it).
+    let cfg_dir = crate::paths::config_dir().to_string_lossy().into_owned();
+    let cfg_trimmed = normalize_for_protected(&cfg_dir);
+    if path_is_or_under(trimmed, &cfg_trimmed) {
         return true;
     }
     // The operator's home root itself (legacy: /home/arduino) is protected
     // from deletion the same way /home is.
     let home = crate::paths::default_home_string();
-    trimmed == home.trim_end_matches('/')
+    trimmed == normalize_for_protected(&home)
+}
+
+pub fn is_protected_canonical(p: &Path) -> bool {
+    // Check both the canonicalized form (resolves symlinks/`..`) and the raw
+    // lexical form (canonicalize can fail or mangle Unix paths off-Linux).
+    let canonical = canonical_or_parent(p);
+    is_protected_str(&normalize_for_protected(&canonical.to_string_lossy()))
+        || is_protected_str(&normalize_for_protected(&p.to_string_lossy()))
 }
 
 /// Refuse archives with absolute/`..` entry names or link entries (zip/tar
@@ -189,9 +241,21 @@ fn validate_archive_before_extract(src: &str, is_zip: bool) -> Result<(), String
                 "archive contains symlink/hardlink entries; refusing to extract".to_string(),
             );
         }
-        let names: Vec<String> = text
+        // Use the plain listing for entry names: verbose `-tvzf` rows end
+        // with the name, and `split_whitespace().last()` would truncate
+        // names containing spaces (`../evil dir/file` -> `file`), letting
+        // traversal slip past `archive_names_safe`. `-tzf` prints one full
+        // name per line, spaces intact.
+        let names_out = Command::new("tar")
+            .args(["-tzf", src])
+            .output()
+            .map_err(|e| format!("cannot list archive: {e}"))?;
+        if !names_out.status.success() {
+            return Err("archive is not a readable tar.gz".to_string());
+        }
+        let names: Vec<String> = String::from_utf8_lossy(&names_out.stdout)
             .lines()
-            .filter_map(|l| l.split_whitespace().last().map(|s| s.to_string()))
+            .map(|s| s.to_string())
             .collect();
         if !archive_names_safe(&names) {
             return Err("archive contains unsafe paths; refusing to extract".to_string());
@@ -342,6 +406,13 @@ pub async fn upload_file(Query(q): Query<UploadQuery>, body: Body) -> impl IntoR
             .into_response();
     }
     let dir = PathBuf::from(&q.dir);
+    if is_protected_canonical(&dir) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "protected system path" })),
+        )
+            .into_response();
+    }
     if !is_safe_path(&dir) || !dir.is_dir() {
         return (
             StatusCode::BAD_REQUEST,
@@ -400,6 +471,13 @@ pub async fn upload_file(Query(q): Query<UploadQuery>, body: Body) -> impl IntoR
 
 pub async fn compress_files(Json(body): Json<CompressBody>) -> impl IntoResponse {
     let out_path = PathBuf::from(&body.output);
+    if is_protected_canonical(&out_path) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "protected system path" })),
+        )
+            .into_response();
+    }
     if body.paths.is_empty() || !is_safe_path(&out_path) {
         return (
             StatusCode::BAD_REQUEST,
@@ -451,6 +529,13 @@ pub async fn compress_files(Json(body): Json<CompressBody>) -> impl IntoResponse
 pub async fn extract_archive(Json(body): Json<ExtractBody>) -> impl IntoResponse {
     let src = PathBuf::from(&body.path);
     let dst = PathBuf::from(&body.dest);
+    if is_protected_canonical(&dst) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "protected system path" })),
+        )
+            .into_response();
+    }
     if !is_safe_path(&src) || !src.is_file() || !is_safe_path(&dst) {
         return (
             StatusCode::BAD_REQUEST,
@@ -505,6 +590,13 @@ pub async fn extract_archive(Json(body): Json<ExtractBody>) -> impl IntoResponse
 
 pub async fn mkdir(Json(body): Json<MkdirBody>) -> impl IntoResponse {
     let target = PathBuf::from(&body.path);
+    if is_protected_canonical(&target) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "protected system path" })),
+        )
+            .into_response();
+    }
     if !is_safe_path(&target) {
         return (
             StatusCode::BAD_REQUEST,
@@ -529,6 +621,13 @@ pub async fn mkdir(Json(body): Json<MkdirBody>) -> impl IntoResponse {
 pub async fn rename_path(Json(body): Json<RenameBody>) -> impl IntoResponse {
     let from = PathBuf::from(&body.from);
     let to = PathBuf::from(&body.to);
+    if is_protected_canonical(&from) || is_protected_canonical(&to) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "protected system path" })),
+        )
+            .into_response();
+    }
     if !is_safe_path(&from) || !is_safe_path(&to) {
         return (
             StatusCode::BAD_REQUEST,
@@ -605,6 +704,25 @@ pub async fn download_file(Query(q): Query<PathQuery>) -> impl IntoResponse {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| "download".to_string());
+            // Header safety: a filename containing `"`/CR/LF (legal on
+            // Linux) must never reach Content-Disposition verbatim —
+            // invalid header values panic in axum's response conversion,
+            // and the release profile uses panic=abort.
+            let name: String = name
+                .chars()
+                .map(|c| {
+                    if matches!(c, '"' | '\\' | '\r' | '\n') {
+                        '_'
+                    } else {
+                        c
+                    }
+                })
+                .collect();
+            let name = if name.is_empty() {
+                "download".to_string()
+            } else {
+                name
+            };
             let mime = mime_guess::from_path(&target).first_or_octet_stream();
             (
                 StatusCode::OK,
@@ -631,27 +749,8 @@ pub async fn delete_path(Query(q): Query<PathQuery>) -> impl IntoResponse {
         )
             .into_response();
     };
-    const BLOCKED: &[&str] = &[
-        "/",
-        "/etc",
-        "/bin",
-        "/usr",
-        "/var",
-        "/home",
-        "/home/arduino",
-        "/boot",
-        "/root",
-    ];
-    let trimmed = raw_path.trim_end_matches('/');
-    if trimmed.is_empty() || BLOCKED.contains(&trimmed) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "protected system path" })),
-        )
-            .into_response();
-    }
     let target = PathBuf::from(&raw_path);
-    if is_protected_canonical(&target) {
+    if raw_path.trim_end_matches('/').is_empty() || is_protected_canonical(&target) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "error": "protected system path" })),
@@ -756,27 +855,11 @@ pub async fn chmod_path(Json(body): Json<ChmodBody>) -> impl IntoResponse {
 }
 
 pub async fn bulk_delete(Json(body): Json<BulkDeleteBody>) -> impl IntoResponse {
-    const BLOCKED: &[&str] = &[
-        "/",
-        "/etc",
-        "/bin",
-        "/usr",
-        "/var",
-        "/home",
-        "/home/arduino",
-        "/boot",
-        "/root",
-    ];
     let mut deleted = 0usize;
     let mut errors = Vec::new();
     for raw_path in body.paths {
-        let trimmed = raw_path.trim_end_matches('/');
-        if trimmed.is_empty() || BLOCKED.contains(&trimmed) {
-            errors.push(format!("protected: {raw_path}"));
-            continue;
-        }
         let target = PathBuf::from(&raw_path);
-        if is_protected_canonical(&target) {
+        if raw_path.trim_end_matches('/').is_empty() || is_protected_canonical(&target) {
             errors.push(format!("protected: {raw_path}"));
             continue;
         }
@@ -827,23 +910,37 @@ fn trash_meta_path() -> PathBuf {
 }
 
 fn load_trash() -> Vec<TrashItem> {
-    std::fs::read_to_string(trash_meta_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    crate::state_db::load("trash", &trash_meta_path()).unwrap_or_default()
 }
 
 fn save_trash(items: &[TrashItem]) -> Result<(), String> {
-    let p = trash_meta_path();
-    if let Some(parent) = p.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let json = serde_json::to_string_pretty(items).map_err(|e| e.to_string())?;
-    crate::paths::atomic_write(&p, json).map_err(|e| e.to_string())
+    crate::state_db::save("trash", &trash_meta_path(), &items.to_vec())
 }
 
 fn safe_trash_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 32 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// Recursively copy a directory tree (used by the trash EXDEV fallback).
+async fn copy_tree(src: &std::path::Path, dest: &std::path::Path) -> Result<(), String> {
+    tokio::fs::create_dir_all(dest)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut entries = tokio::fs::read_dir(src).await.map_err(|e| e.to_string())?;
+    while let Some(entry) = entries.next_entry().await.map_err(|e| e.to_string())? {
+        let from = entry.path();
+        let to = dest.join(entry.file_name());
+        let ft = entry.metadata().await.map_err(|e| e.to_string())?;
+        if ft.is_dir() {
+            Box::pin(copy_tree(&from, &to)).await?;
+        } else if ft.is_file() {
+            tokio::fs::copy(&from, &to)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        // Symlinks and special files are skipped rather than followed.
+    }
+    Ok(())
 }
 
 async fn move_to_trash(target: &std::path::Path) -> Result<TrashItem, String> {
@@ -862,8 +959,10 @@ async fn move_to_trash(target: &std::path::Path) -> Result<TrashItem, String> {
     let is_dir = target.is_dir();
 
     if tokio::fs::rename(target, &dest).await.is_err() {
-        // Cross-device fallback for files/dirs
+        // Cross-device fallback (EXDEV): copy first, only then remove the
+        // original. Never delete a directory tree that was not copied.
         if is_dir {
+            copy_tree(target, &dest).await?;
             tokio::fs::remove_dir_all(target)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -1125,6 +1224,31 @@ mod tests {
         assert!(is_safe_path(Path::new("/home/arduino/test.txt")));
         assert!(!is_safe_path(Path::new("/home/arduino/../etc/shadow")));
         assert!(!is_safe_path(Path::new("relative/path")));
+    }
+
+    #[test]
+    fn test_protected_paths_cover_sensitive_trees() {
+        // Exact system roots
+        for p in ["/", "/etc", "/usr", "/var", "/home", "/boot", "/root"] {
+            assert!(is_protected_canonical(Path::new(p)), "{p}");
+        }
+        // Everything beneath sensitive trees, not just the roots themselves
+        for p in [
+            "/etc/passwd",
+            "/etc/cron.d/evil",
+            "/etc/carbon-panel/config.json",
+            "/root/.ssh/authorized_keys",
+            "/boot/vmlinuz",
+        ] {
+            assert!(is_protected_canonical(Path::new(p)), "{p}");
+        }
+        // Legitimate managed content stays reachable
+        assert!(!is_protected_canonical(Path::new(
+            "/var/www/site/index.html"
+        )));
+        assert!(!is_protected_canonical(Path::new(
+            "/home/someone/project/file.txt"
+        )));
     }
 
     #[test]

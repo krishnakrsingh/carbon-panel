@@ -82,9 +82,19 @@ pub fn is_reserved_user(engine: &str, name: &str) -> bool {
 /// Pure conservative check rejecting obvious mutating SQL statements when
 /// `allow_write` is false. Not a full SQL parser — always backed by DB-level
 /// read-only transactions on PostgreSQL.
+/// True if `sql` contains more than one statement (a `;` anywhere other
+/// than as the final terminator). Read-only mode rejects those outright:
+/// `SELECT 1; DROP TABLE users` must never reach the server behind a
+/// first-keyword check — especially on MySQL, where DDL implicitly commits
+/// past a read-only transaction.
+pub fn is_multi_statement(sql: &str) -> bool {
+    let trimmed = sql.trim().trim_end_matches(';').trim_end();
+    trimmed.contains(';')
+}
+
 pub fn is_read_only_sql(sql: &str) -> bool {
     let trimmed = sql.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || is_multi_statement(trimmed) {
         return false;
     }
     let first = trimmed
@@ -196,6 +206,8 @@ pub async fn list_users(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
             "psql".into(),
             "-U".into(),
             user,
+            "-d".into(),
+            "postgres".into(),
             "-tAc".into(),
             "SELECT rolname || '|' || rolcanlogin || '|' || rolsuper FROM pg_roles WHERE rolname NOT LIKE 'pg_%' ORDER BY 1;".into(),
         ],
@@ -357,74 +369,101 @@ pub async fn create_user(
 
     let user = pg_user(&info);
     // SQL passed over stdin so password NEVER appears in process argv.
-    let (owned, stdin_payload): (Vec<String>, Option<Vec<u8>>) =
-        match info.engine.as_str() {
-            "PostgreSQL" => {
-                let mut sql = format!(
-                    "CREATE ROLE \"{username}\" WITH LOGIN PASSWORD '{}';\n",
-                    pg_escape_single(&generated)
-                );
-                if !db_name.is_empty() {
-                    sql.push_str(&format!(
-                        "GRANT CONNECT ON DATABASE \"{db_name}\" TO \"{username}\";\n"
-                    ));
-                    if priv_preset == "admin" {
+    let (owned, stdin_payload): (Vec<String>, Option<Vec<u8>>) = match info.engine.as_str() {
+        "PostgreSQL" => {
+            let mut sql = format!(
+                "CREATE ROLE \"{username}\" WITH LOGIN PASSWORD '{}';\n",
+                pg_escape_single(&generated)
+            );
+            if !db_name.is_empty() {
+                sql.push_str(&format!(
+                    "GRANT CONNECT ON DATABASE \"{db_name}\" TO \"{username}\";\n"
+                ));
+                // Table-level grants in the target database (executed
+                // against that db below): CONNECT alone let a fresh
+                // "read" user not actually read anything.
+                match priv_preset {
+                    "read" => {
                         sql.push_str(&format!(
-                            "GRANT ALL PRIVILEGES ON DATABASE \"{db_name}\" TO \"{username}\";\n"
+                            "GRANT SELECT ON ALL TABLES IN SCHEMA public TO \"{username}\";\n"
                         ));
                     }
-                } else if priv_preset == "admin" {
-                    sql.push_str(&format!("ALTER ROLE \"{username}\" WITH SUPERUSER;\n"));
+                    "readwrite" => {
+                        sql.push_str(&format!(
+                                "GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO \"{username}\";\n\
+                                 GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO \"{username}\";\n"
+                            ));
+                    }
+                    _ => {}
                 }
-                (
-                    vec![
-                        "psql".into(),
-                        "-U".into(),
-                        user,
-                        "-v".into(),
-                        "ON_ERROR_STOP=1".into(),
-                    ],
-                    Some(sql.into_bytes()),
-                )
+                if priv_preset == "admin" {
+                    sql.push_str(&format!(
+                        "GRANT ALL PRIVILEGES ON DATABASE \"{db_name}\" TO \"{username}\";\n"
+                    ));
+                }
+            } else if priv_preset == "admin" {
+                sql.push_str(&format!("ALTER ROLE \"{username}\" WITH SUPERUSER;\n"));
             }
-            "MariaDB" | "MySQL" => {
-                let target_db = if db_name.is_empty() { "*" } else { &db_name };
-                let grants = match priv_preset {
-                    "read" => "SELECT, SHOW VIEW",
-                    "readwrite" => "SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP",
-                    _ => "ALL PRIVILEGES",
-                };
-                let db_expr = if target_db == "*" {
-                    "*.*".to_string()
-                } else {
-                    format!("`{target_db}`.*")
-                };
-                let sql = format!(
-                    "CREATE USER IF NOT EXISTS '{username}'@'{host}' IDENTIFIED BY '{}';\n\
+            // psql without -d defaults to a database named after the
+            // user, which usually doesn't exist — connect explicitly.
+            let connect_db: &str = if db_name.is_empty() {
+                "postgres"
+            } else {
+                &db_name
+            };
+            (
+                vec![
+                    "psql".into(),
+                    "-U".into(),
+                    user,
+                    "-d".into(),
+                    connect_db.to_string(),
+                    "-v".into(),
+                    "ON_ERROR_STOP=1".into(),
+                ],
+                Some(sql.into_bytes()),
+            )
+        }
+        "MariaDB" | "MySQL" => {
+            let target_db = if db_name.is_empty() { "*" } else { &db_name };
+            let grants = match priv_preset {
+                "read" => "SELECT, SHOW VIEW",
+                "readwrite" => "SELECT, INSERT, UPDATE, DELETE, CREATE, ALTER, INDEX, DROP",
+                _ => "ALL PRIVILEGES",
+            };
+            let db_expr = if target_db == "*" {
+                "*.*".to_string()
+            } else {
+                format!("`{target_db}`.*")
+            };
+            let sql = format!(
+                "CREATE USER IF NOT EXISTS '{username}'@'{host}' IDENTIFIED BY '{}';\n\
                  GRANT {grants} ON {db_expr} TO '{username}'@'{host}';\n\
                  FLUSH PRIVILEGES;\n",
-                    mysql_escape_single(&generated)
-                );
-                (
-                    vec!["sh".into(), "-c".into(), MYSQL_PW_SNIPPET.to_string()],
-                    Some(sql.into_bytes()),
-                )
-            }
-            "Redis" => {
-                let perms = match priv_preset {
-                    "read" => "+@read -@write ~*",
-                    "readwrite" => "+@read +@write -@admin ~*",
-                    _ => "+@all ~*",
-                };
-                let cmd = format!("ACL SETUSER {username} on >{generated} {perms}\nACL SAVE\n");
-                (vec!["redis-cli".into()], Some(cmd.into_bytes()))
-            }
-            _ => return (
+                mysql_escape_single(&generated)
+            );
+            (
+                vec!["sh".into(), "-c".into(), MYSQL_PW_SNIPPET.to_string()],
+                Some(sql.into_bytes()),
+            )
+        }
+        "Redis" => {
+            let perms = match priv_preset {
+                "read" => "+@read -@write ~*",
+                "readwrite" => "+@read +@write -@admin ~*",
+                _ => "+@all ~*",
+            };
+            let cmd = format!("ACL SETUSER {username} on >{generated} {perms}\nACL SAVE\n");
+            (vec!["redis-cli".into()], Some(cmd.into_bytes()))
+        }
+        _ => {
+            return (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({ "error": "user creation not supported for this engine" })),
             )
-                .into_response(),
-        };
+                .into_response()
+        }
+    };
     let refs: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
     match exec_in_container(&id, &refs, stdin_payload.as_deref(), 30).await {
         Ok((true, _, _)) => {
@@ -507,6 +546,8 @@ pub async fn rotate_user_password(
                     "psql".into(),
                     "-U".into(),
                     user,
+                    "-d".into(),
+                    "postgres".into(),
                     "-v".into(),
                     "ON_ERROR_STOP=1".into(),
                 ],
@@ -591,6 +632,8 @@ pub async fn drop_user(
             "psql".into(),
             "-U".into(),
             user,
+            "-d".into(),
+            "postgres".into(),
             "-v".into(),
             "ON_ERROR_STOP=1".into(),
             "-c".into(),
@@ -777,6 +820,8 @@ pub async fn list_processes(AxumPath(id): AxumPath<String>) -> impl IntoResponse
             "psql".into(),
             "-U".into(),
             user,
+            "-d".into(),
+            "postgres".into(),
             "-tAc".into(),
             "SELECT pid || '|' || COALESCE(usename,'') || '|' || COALESCE(datname,'') || '|' || COALESCE(state,'') || '|' || left(replace(COALESCE(query,''), E'\\n', ' '), 180) FROM pg_stat_activity WHERE pid <> pg_backend_pid() ORDER BY pid;".into(),
         ],
@@ -873,6 +918,8 @@ pub async fn kill_process(AxumPath((id, pid)): AxumPath<(String, u64)>) -> impl 
             "psql".into(),
             "-U".into(),
             user,
+            "-d".into(),
+            "postgres".into(),
             "-c".into(),
             format!("SELECT pg_terminate_backend({pid});"),
         ],
@@ -1055,9 +1102,16 @@ pub async fn run_query(
             } else {
                 format!("{MYSQL_PW_SNIPPET} -D \"{db_arg}\"")
             };
+            // Read-only mode: run inside a read-only transaction and roll
+            // back. Multi-statement input was already rejected above.
+            let payload = if body.allow_write {
+                format!("{sql};\n")
+            } else {
+                format!("START TRANSACTION READ ONLY;\n{sql};\nROLLBACK;\n")
+            };
             (
                 vec!["sh".into(), "-c".into(), cmd],
-                format!("{sql};\n").into_bytes(),
+                payload.into_bytes(),
             )
         }
         _ => {
@@ -1150,6 +1204,11 @@ mod tests {
         assert!(!is_read_only_sql("DELETE FROM users"));
         assert!(!is_read_only_sql("UPDATE users SET a=1"));
         assert!(!is_read_only_sql(""));
+        // Multi-statement smuggling behind a read-only first keyword
+        assert!(!is_read_only_sql("SELECT 1; DROP TABLE users"));
+        assert!(is_read_only_sql("SELECT 1;"));
+        assert!(is_multi_statement("SELECT 1; SELECT 2"));
+        assert!(!is_multi_statement("SELECT 1"));
     }
 
     #[test]

@@ -1,10 +1,6 @@
 use axum::{extract::Path as AxumPath, http::StatusCode, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
-use std::{
-    fs,
-    process::Command,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Path to the persisted cron jobs (`<config-dir>/crons.json`).
 fn cron_path() -> std::path::PathBuf {
@@ -70,28 +66,34 @@ fn now_secs() -> u64 {
 }
 
 pub fn load_jobs() -> Vec<CronJob> {
-    let path = cron_path();
-    if !path.exists() {
-        return Vec::new();
-    }
-    fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    crate::state_db::load("crons", &cron_path()).unwrap_or_default()
 }
 
 fn save_jobs(jobs: &[CronJob]) -> Result<(), String> {
-    let path = cron_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let json = serde_json::to_string_pretty(jobs).map_err(|e| e.to_string())?;
-    crate::paths::atomic_write(&path, json).map_err(|e| e.to_string())
+    crate::state_db::save("crons", &cron_path(), &jobs.to_vec())
 }
 
-fn exec_job(job: &mut CronJob) {
+/// Maximum wall-clock time for one cron execution; the child is killed
+/// (process-group via `kill_on_drop`) past this bound instead of blocking a
+/// Tokio worker thread indefinitely.
+const CRON_TIMEOUT_SECS: u64 = 600;
+
+async fn exec_job(job: &mut CronJob) {
     let started = std::time::Instant::now();
-    let out = Command::new("sh").args(["-c", &job.command]).output();
+    let mut cmd = tokio::process::Command::new("sh");
+    cmd.args(["-c", &job.command]).kill_on_drop(true);
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(CRON_TIMEOUT_SECS),
+        cmd.output(),
+    )
+    .await;
+    let out: std::io::Result<std::process::Output> = match out {
+        Ok(o) => o,
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!("cron command exceeded {CRON_TIMEOUT_SECS}s timeout"),
+        )),
+    };
     let epoch = now_secs();
     let duration_ms = started.elapsed().as_millis() as u64;
     job.last_run_epoch = Some(epoch);
@@ -143,7 +145,7 @@ pub fn spawn_scheduler() {
                     Some(last) => now.saturating_sub(last) >= job.interval_mins * 60,
                 };
                 if due {
-                    exec_job(job);
+                    exec_job(job).await;
                     changed = true;
                 }
             }
@@ -158,20 +160,46 @@ pub async fn list_crons() -> Json<Vec<CronJob>> {
     Json(load_jobs())
 }
 
+/// Hardening bounds for cron inputs: names/labels stay identifier-sized
+/// and commands stay well under shell ARG_MAX territory.
+const CRON_MAX_NAME_LEN: usize = 128;
+const CRON_MAX_COMMAND_LEN: usize = 16_384;
+const CRON_MAX_INTERVAL_MINS: u64 = 525_600; // one year
+
+fn cron_input_error(name: &str, command: &str) -> Option<String> {
+    if name.trim().is_empty() || command.trim().is_empty() {
+        return Some("name and command are required".to_string());
+    }
+    if name.chars().count() > CRON_MAX_NAME_LEN {
+        return Some(format!("name exceeds {CRON_MAX_NAME_LEN} characters"));
+    }
+    if command.len() > CRON_MAX_COMMAND_LEN {
+        return Some(format!("command exceeds {CRON_MAX_COMMAND_LEN} bytes"));
+    }
+    None
+}
+
 pub async fn create_cron(Json(body): Json<CreateCronRequest>) -> impl IntoResponse {
-    if body.name.trim().is_empty() || body.command.trim().is_empty() {
+    if let Some(e) = cron_input_error(&body.name, &body.command) {
         return (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "name and command are required" })),
+            Json(serde_json::json!({ "error": e })),
         )
             .into_response();
     }
     let mut jobs = load_jobs();
+    if jobs.len() >= 500 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "cron job limit reached (500)" })),
+        )
+            .into_response();
+    }
     let job = CronJob {
         id: crate::auth::random_hex(6),
         name: body.name.trim().to_string(),
         command: body.command,
-        interval_mins: body.interval_mins.max(1),
+        interval_mins: body.interval_mins.clamp(1, CRON_MAX_INTERVAL_MINS),
         enabled: true,
         last_run_epoch: None,
         last_exit_code: None,
@@ -200,7 +228,7 @@ pub async fn run_cron_now(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
         )
             .into_response();
     };
-    exec_job(&mut jobs[pos]);
+    exec_job(&mut jobs[pos]).await;
     let updated = jobs[pos].clone();
     let _ = save_jobs(&jobs);
     (StatusCode::OK, Json(serde_json::json!(updated))).into_response()
@@ -218,6 +246,24 @@ pub async fn update_cron(
         )
             .into_response();
     };
+    if let Some(name) = body.name.as_deref() {
+        if name.chars().count() > CRON_MAX_NAME_LEN {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("name exceeds {CRON_MAX_NAME_LEN} characters") })),
+            )
+                .into_response();
+        }
+    }
+    if let Some(cmd) = body.command.as_deref() {
+        if cmd.len() > CRON_MAX_COMMAND_LEN {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("command exceeds {CRON_MAX_COMMAND_LEN} bytes") })),
+            )
+                .into_response();
+        }
+    }
     let job = &mut jobs[pos];
     if let Some(name) = body
         .name
@@ -230,7 +276,7 @@ pub async fn update_cron(
         job.command = cmd;
     }
     if let Some(mins) = body.interval_mins {
-        job.interval_mins = mins.max(1);
+        job.interval_mins = mins.clamp(1, CRON_MAX_INTERVAL_MINS);
     }
     if let Some(enabled) = body.enabled {
         job.enabled = enabled;
@@ -290,4 +336,19 @@ pub async fn delete_cron(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
         Json(serde_json::json!({ "status": "deleted" })),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cron_input_bounds_enforced() {
+        assert!(cron_input_error("job", "echo hi").is_none());
+        assert!(cron_input_error("", "echo hi").is_some());
+        assert!(cron_input_error("job", "  ").is_some());
+        assert!(cron_input_error(&"x".repeat(CRON_MAX_NAME_LEN + 1), "echo hi").is_some());
+        assert!(cron_input_error("job", &"x".repeat(CRON_MAX_COMMAND_LEN + 1)).is_some());
+        assert!(cron_input_error(&"x".repeat(CRON_MAX_NAME_LEN), "echo hi").is_none());
+    }
 }

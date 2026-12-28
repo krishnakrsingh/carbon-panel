@@ -50,29 +50,13 @@ fn now_secs() -> u64 {
 }
 
 fn load_watches() -> Vec<TamperWatch> {
-    fs::read_to_string(store_path())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    crate::state_db::load("tamper", &store_path()).unwrap_or_default()
 }
 
 fn save_watches(list: &[TamperWatch]) -> Result<(), String> {
     let path = store_path();
     crate::paths::with_file_lock(&path, || {
-        if let Some(p) = path.parent() {
-            fs::create_dir_all(p).map_err(|e| e.to_string())?;
-        }
-        crate::paths::atomic_write(
-            &path,
-            serde_json::to_string_pretty(list).map_err(|e| e.to_string())?,
-        )
-        .map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
+        crate::state_db::save("tamper", &path, &list.to_vec())
     })
 }
 
@@ -193,6 +177,17 @@ pub async fn add_watch(Json(body): Json<AddWatchBody>) -> impl IntoResponse {
             Json(serde_json::json!({ "error": "directory must exist and be a safe path" })),
         )
             .into_response();
+    }
+    {
+        let existing = load_watches();
+        let replacing = existing.iter().any(|x| x.path == body.path.trim());
+        if !replacing && existing.len() >= 50 {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "tamper watch limit reached (50)" })),
+            )
+                .into_response();
+        }
     }
     let baseline = tokio::task::spawn_blocking({
         let p = p.clone();

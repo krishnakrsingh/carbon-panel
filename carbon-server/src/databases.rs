@@ -244,31 +244,76 @@ pub(crate) async fn exec_in_container(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("docker exec failed to start: {e}"))?;
+    // Write stdin from a side task: writing before reading stdout can
+    // deadlock once both pipe buffers fill (large restores).
     if let Some(data) = stdin_data {
         if let Some(mut stdin) = child.stdin.take() {
-            use tokio::io::AsyncWriteExt;
-            let _ = stdin.write_all(data).await;
+            let data = data.to_vec();
+            tokio::spawn(async move {
+                use tokio::io::AsyncWriteExt;
+                let _ = stdin.write_all(&data).await;
+            });
         }
     }
-    let out = match tokio::time::timeout(
-        std::time::Duration::from_secs(timeout_secs),
-        child.wait_with_output(),
-    )
-    .await
-    {
-        Ok(Ok(o)) => o,
-        Ok(Err(e)) => return Err(format!("docker exec failed: {e}")),
-        Err(_) => return Err(format!("docker exec timed out after {timeout_secs}s")),
-    };
+    // Stream stdout with a hard cap enforced *while reading* — the previous
+    // wait_with_output buffered unbounded output in RAM and only checked
+    // the cap afterwards, so a huge dump could OOM the panel first.
     const CAP: usize = 32 * 1024 * 1024;
-    if out.stdout.len() > CAP {
-        return Err("command output exceeds 32 MiB cap".to_string());
-    }
-    Ok((
-        out.status.success(),
-        out.stdout,
-        String::from_utf8_lossy(&out.stderr).to_string(),
-    ))
+    const STDERR_CAP: usize = 1024 * 1024;
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let stderr_task = tokio::spawn(async move {
+        let mut buf: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            use tokio::io::AsyncReadExt;
+            match stderr_pipe.as_mut().map(|p| p.read(&mut chunk)) {
+                Some(fut) => match fut.await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if buf.len() < STDERR_CAP {
+                            let take = n.min(STDERR_CAP - buf.len());
+                            buf.extend_from_slice(&chunk[..take]);
+                        }
+                    }
+                },
+                None => break,
+            }
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+    let collect = async move {
+        use tokio::io::AsyncReadExt;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut chunk = [0u8; 64 * 1024];
+        if let Some(pipe) = stdout_pipe.as_mut() {
+            loop {
+                match pipe.read(&mut chunk).await {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        buf.extend_from_slice(&chunk[..n]);
+                        if buf.len() > CAP {
+                            return Err("command output exceeds 32 MiB cap".to_string());
+                        }
+                    }
+                    Err(e) => return Err(format!("docker exec read failed: {e}")),
+                }
+            }
+        }
+        let status = child
+            .wait()
+            .await
+            .map_err(|e| format!("docker exec failed: {e}"))?;
+        Ok::<(bool, Vec<u8>), String>((status.success(), buf))
+    };
+    let (success, stdout) =
+        match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), collect).await {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(e)) => return Err(e),
+            Err(_) => return Err(format!("docker exec timed out after {timeout_secs}s")),
+        };
+    let stderr = stderr_task.await.unwrap_or_default();
+    Ok((success, stdout, stderr))
 }
 
 pub(crate) fn pg_user(info: &ContainerInfo) -> String {
@@ -281,10 +326,8 @@ pub(crate) fn pg_user(info: &ContainerInfo) -> String {
 /// Shell snippet resolving the root password from whichever env var the
 /// image sets (MariaDB vs MySQL). The secret value itself never appears in
 /// argv — only inside the container's shell.
-pub(crate) const MYSQL_PW_SNIPPET: &str =
-    r#"mysql -uroot -p"${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}""#;
-const MYSQLDUMP_PW_SNIPPET: &str =
-    r#"mysqldump -uroot -p"${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}""#;
+pub(crate) const MYSQL_PW_SNIPPET: &str = r#"$(command -v mysql || command -v mariadb) -uroot -p"${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}""#;
+const MYSQLDUMP_PW_SNIPPET: &str = r#"$(command -v mysqldump || command -v mariadb-dump) -uroot -p"${MARIADB_ROOT_PASSWORD:-$MYSQL_ROOT_PASSWORD}""#;
 
 fn names_sql(engine: &str, user: &str) -> (Vec<String>, Option<String>) {
     match engine {
@@ -293,6 +336,8 @@ fn names_sql(engine: &str, user: &str) -> (Vec<String>, Option<String>) {
                 "psql".into(),
                 "-U".into(),
                 user.into(),
+                "-d".into(),
+                "postgres".into(),
                 "-tAc".into(),
                 "SELECT datname FROM pg_database WHERE NOT datistemplate ORDER BY 1;".into(),
             ],
@@ -368,6 +413,8 @@ pub async fn create_database(
             "psql".into(),
             "-U".into(),
             user.clone(),
+            "-d".into(),
+            "postgres".into(),
             "-v".into(),
             "ON_ERROR_STOP=1".into(),
             "-c".into(),
@@ -423,6 +470,8 @@ pub async fn drop_database(AxumPath((id, name)): AxumPath<(String, String)>) -> 
             "psql".into(),
             "-U".into(),
             user.clone(),
+            "-d".into(),
+            "postgres".into(),
             "-v".into(),
             "ON_ERROR_STOP=1".into(),
             "-c".into(),
@@ -478,11 +527,17 @@ pub async fn dump_database_to_file(
         return Err("engine does not support logical SQL backup".to_string());
     }
     let user = pg_user(&info);
+    // Dump to a temp file first and fail on dump error before gzipping:
+    // `pg_dump | gzip` returns gzip's exit status, so a failed dump used to
+    // produce an empty (but "successful") .sql.gz that silently overwrote
+    // good scheduled backups.
+    const GZIP_TMP: &str =
+        "tmp=$(mktemp); {dump} >\"$tmp\" || { rm -f \"$tmp\"; exit 1; }; gzip -c \"$tmp\"; rc=$?; rm -f \"$tmp\"; exit $rc";
     let owned: Vec<String> = if info.engine == "PostgreSQL" {
         vec![
             "sh".into(),
             "-c".into(),
-            "pg_dump -U \"$1\" -d \"$2\" | gzip -c".into(),
+            GZIP_TMP.replace("{dump}", "pg_dump -U \"$1\" -d \"$2\""),
             "sh".into(),
             user,
             name.to_string(),
@@ -491,7 +546,7 @@ pub async fn dump_database_to_file(
         vec![
             "sh".into(),
             "-c".into(),
-            format!("{MYSQLDUMP_PW_SNIPPET} \"$1\" | gzip -c"),
+            GZIP_TMP.replace("{dump}", &format!("{MYSQLDUMP_PW_SNIPPET} \"$1\"")),
             "sh".into(),
             name.to_string(),
         ]
@@ -499,6 +554,9 @@ pub async fn dump_database_to_file(
     let refs: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
     match exec_in_container(id, &refs, None, 600).await {
         Ok((true, stdout, _)) => {
+            if stdout.is_empty() {
+                return Err("database dump produced no output".to_string());
+            }
             if let Some(parent) = out_path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
@@ -535,10 +593,13 @@ pub async fn dump_database(
     let owned: Vec<String>;
     let args: Vec<&str> = if info.engine == "PostgreSQL" {
         if compress_gz {
+            // Temp-file + exit-code check (same reasoning as in
+            // `dump_database_to_file`): a pipeline's status is gzip's, so a
+            // failed pg_dump must not yield an empty "successful" download.
             owned = vec![
                 "sh".into(),
                 "-c".into(),
-                "pg_dump -U \"$1\" -d \"$2\" | gzip -c".into(),
+                "tmp=$(mktemp); pg_dump -U \"$1\" -d \"$2\" >\"$tmp\" || { rm -f \"$tmp\"; exit 1; }; gzip -c \"$tmp\"; rc=$?; rm -f \"$tmp\"; exit $rc".into(),
                 "sh".into(),
                 user.clone(),
                 name.clone(),
@@ -554,14 +615,14 @@ pub async fn dump_database(
         }
         owned.iter().map(|s| s.as_str()).collect()
     } else {
-        let pipe = if compress_gz { " | gzip -c" } else { "" };
-        owned = vec![
-            "sh".into(),
-            "-c".into(),
-            format!("{MYSQLDUMP_PW_SNIPPET} \"$1\"{pipe}"),
-            "sh".into(),
-            name.clone(),
-        ];
+        let script = if compress_gz {
+            format!(
+                "tmp=$(mktemp); {MYSQLDUMP_PW_SNIPPET} \"$1\" >\"$tmp\" || {{ rm -f \"$tmp\"; exit 1; }}; gzip -c \"$tmp\"; rc=$?; rm -f \"$tmp\"; exit $rc"
+            )
+        } else {
+            format!("{MYSQLDUMP_PW_SNIPPET} \"$1\"")
+        };
+        owned = vec!["sh".into(), "-c".into(), script, "sh".into(), name.clone()];
         owned.iter().map(|s| s.as_str()).collect()
     };
     let (ctype, ext) = if compress_gz {
@@ -570,6 +631,11 @@ pub async fn dump_database(
         ("application/sql", "sql")
     };
     match exec_in_container(&id, &args, None, 300).await {
+        Ok((true, stdout, _)) if stdout.is_empty() => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "database dump produced no output" })),
+        )
+            .into_response(),
         Ok((true, stdout, _)) => {
             crate::activity::record(
                 "database",
@@ -656,6 +722,11 @@ pub async fn restore_database(
         }
     };
     let is_gzip = sql.len() >= 2 && sql[0] == 0x1f && sql[1] == 0x8b;
+    // BKP-02: snapshot the database as it exists *before* the restore
+    // overwrites it, so a bad dump is itself recoverable. Best-effort — a
+    // failed pre-restore dump is logged loudly but does not block the
+    // operator's explicitly requested restore.
+    let pre_snapshot = crate::backups::pre_action_db_backup(&id, &name).await;
     let user = pg_user(&info);
     let owned: Vec<String>;
     let args: Vec<&str> = if info.engine == "PostgreSQL" {
@@ -700,7 +771,11 @@ pub async fn restore_database(
             );
             (
                 StatusCode::OK,
-                Json(serde_json::json!({ "status": "restored", "database": name })),
+                Json(serde_json::json!({
+                    "status": "restored",
+                    "database": name,
+                    "pre_restore_snapshot": pre_snapshot,
+                })),
             )
                 .into_response()
         }
