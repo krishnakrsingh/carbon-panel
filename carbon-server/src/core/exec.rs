@@ -15,6 +15,63 @@ pub fn truncate_utf8(s: &mut String, max_bytes: usize) {
     s.truncate(end);
 }
 
+/// Run a host command with captured output, optional stdin/env/cwd, a hard
+/// timeout, kill-on-drop, and UTF-8-safe output capping.
+#[allow(dead_code)]
+pub async fn run_bounded_opts(
+    program: &str,
+    args: &[String],
+    cwd: Option<&std::path::Path>,
+    envs: &[(&str, &str)],
+    stdin_bytes: Option<&[u8]>,
+    timeout_secs: u64,
+    max_output_bytes: usize,
+) -> Result<(bool, String, String), String> {
+    use tokio::io::AsyncWriteExt;
+
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    if stdin_bytes.is_some() {
+        cmd.stdin(std::process::Stdio::piped());
+    } else {
+        cmd.stdin(std::process::Stdio::null());
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to run {program}: {e}"))?;
+    if let Some(bytes) = stdin_bytes {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(bytes).await;
+            let _ = stdin.shutdown().await;
+        }
+    }
+    let out = match tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs),
+        child.wait_with_output(),
+    )
+    .await
+    {
+        Ok(Ok(o)) => o,
+        Ok(Err(e)) => return Err(format!("failed to run {program}: {e}")),
+        Err(_) => return Err(format!("{program} timed out after {timeout_secs}s")),
+    };
+    let mut stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let mut stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    truncate_utf8(&mut stdout, max_output_bytes);
+    truncate_utf8(&mut stderr, max_output_bytes);
+    Ok((out.status.success(), stdout, stderr))
+}
+
 /// Run a host command with captured output, a hard timeout and
 /// kill-on-drop, instead of unbounded blocking `Command::output()` calls
 /// that a stuck pull/apply could hang forever. Output is capped.
@@ -23,20 +80,7 @@ pub async fn run_bounded(
     args: &[String],
     timeout_secs: u64,
 ) -> Result<(bool, String, String), String> {
-    let mut cmd = tokio::process::Command::new(program);
-    cmd.args(args).kill_on_drop(true);
-    let fut = cmd.output();
-    let out = match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), fut).await {
-        Ok(Ok(o)) => o,
-        Ok(Err(e)) => return Err(format!("failed to run {program}: {e}")),
-        Err(_) => return Err(format!("{program} timed out after {timeout_secs}s")),
-    };
-    let cap = 64 * 1024usize;
-    let mut stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let mut stderr = String::from_utf8_lossy(&out.stderr).to_string();
-    truncate_utf8(&mut stdout, cap);
-    truncate_utf8(&mut stderr, cap);
-    Ok((out.status.success(), stdout, stderr))
+    run_bounded_opts(program, args, None, &[], None, timeout_secs, 64 * 1024).await
 }
 
 #[cfg(test)]

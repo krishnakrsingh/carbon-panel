@@ -4,13 +4,9 @@
 //! this is for daemon lifecycle events only.
 
 use std::io::Write;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn event(level: &str, event: &str, message: &str) {
-    let ts = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or_default();
+    let ts = super::time::now_secs();
     let line = serde_json::json!({
         "ts": ts,
         "level": level,

@@ -91,7 +91,8 @@ async fn main() {
         auth_state.clone(),
     ));
 
-    let app = app::router::build(auth_state, mcp_state);
+    let state = app::state::AppState::new(auth_state, mcp_state);
+    let app = app::router::build(state);
 
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,

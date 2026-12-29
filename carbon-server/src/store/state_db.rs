@@ -197,6 +197,73 @@ pub fn has(name: &str) -> bool {
         .is_some()
 }
 
+/// Process-wide write lock for read-modify-write cycles on registries.
+/// Paired with `paths::with_file_lock` this prevents both in-process async
+/// lost-update races and CLI-vs-daemon races.
+#[allow(dead_code)]
+pub fn update_lock() -> &'static std::sync::Mutex<()> {
+    static LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+/// Atomically load a registry (or `T::default()`), apply `mutate`, and save
+/// it back while holding both an in-process mutex and an advisory file lock.
+#[allow(dead_code)]
+pub fn update<T, R>(
+    name: &str,
+    json_path: &Path,
+    mutate: impl FnOnce(&mut T) -> Result<R, String>,
+) -> Result<R, String>
+where
+    T: DeserializeOwned + Serialize + Default,
+{
+    let _guard = update_lock().lock().unwrap_or_else(|e| e.into_inner());
+    crate::paths::with_file_lock(json_path, || {
+        let mut value: T = load(name, json_path).unwrap_or_default();
+        let out = mutate(&mut value)?;
+        save(name, json_path, &value)?;
+        Ok(out)
+    })
+}
+
+/// Typed handle for a named registry backed by `state.redb` + JSON mirror.
+#[allow(dead_code)]
+pub struct Repository<T> {
+    pub key: &'static str,
+    pub filename: &'static str,
+    _marker: std::marker::PhantomData<T>,
+}
+
+#[allow(dead_code)]
+impl<T> Repository<T>
+where
+    T: DeserializeOwned + Serialize + Default,
+{
+    pub const fn new(key: &'static str, filename: &'static str) -> Self {
+        Self {
+            key,
+            filename,
+            _marker: std::marker::PhantomData,
+        }
+    }
+
+    pub fn path(&self) -> PathBuf {
+        crate::paths::config_file(self.filename)
+    }
+
+    pub fn load(&self) -> T {
+        load(self.key, &self.path()).unwrap_or_default()
+    }
+
+    pub fn save(&self, value: &T) -> Result<(), String> {
+        save(self.key, &self.path(), value)
+    }
+
+    pub fn update<R>(&self, mutate: impl FnOnce(&mut T) -> Result<R, String>) -> Result<R, String> {
+        update(self.key, &self.path(), mutate)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -3,15 +3,16 @@
 //! Phase 2); this module only decides public vs auth-protected mounting,
 //! the MCP merges, the SPA fallback, and cross-cutting layers.
 
-use std::sync::Arc;
-
 use axum::{middleware, routing::get, Router};
 
-use crate::auth::{self, AuthState};
-use crate::mcp::{self, McpState};
+use crate::app::state::AppState;
+use crate::auth;
+use crate::mcp;
 use crate::ui;
 
-pub fn build(auth_state: AuthState, mcp_state: Arc<McpState>) -> Router<()> {
+pub fn build(state: AppState) -> Router<()> {
+    let auth_state = state.auth;
+    let mcp_state = state.mcp;
     let protected = Router::new()
         .merge(crate::features::identity::router())
         .merge(crate::features::containers::router())
