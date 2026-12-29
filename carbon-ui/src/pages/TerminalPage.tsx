@@ -54,7 +54,7 @@ export function TerminalPage() {
   });
   const [newSnippet, setNewSnippet] = useState('');
   const holderRef = useRef<HTMLDivElement>(null);
-  const termMap = useRef<Record<string, { term: any; fit: any; ws: WebSocket; el: HTMLDivElement }>>({});
+  const termMap = useRef<Record<string, { term: XtermInstance; fit: FitAddonInstance; ws: WebSocket; el: HTMLDivElement }>>({});
 
   useEffect(() => {
     try {

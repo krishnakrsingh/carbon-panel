@@ -256,7 +256,8 @@ export function App() {
     try {
       const res = await api<{ username?: string }>('/api/auth/login', {
         method: 'POST',
-        body: { username: loginUser.trim(), password: loginPass, ...(needTotp ? { totp_code: loginTotp.trim() } : {}) } as any,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: loginUser.trim(), password: loginPass, ...(needTotp ? { totp_code: loginTotp.trim() } : {}) }),
       });
       setUser(res.username || loginUser.trim());
       refreshProfile();
@@ -288,14 +289,15 @@ export function App() {
     try {
       const res = await api<{ username?: string; restart_required?: boolean }>('/api/auth/setup', {
         method: 'POST',
-        body: {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
           username: setupUser.trim(),
           password: setupPass,
           bind: setupBind,
           exposure_mode: setupMode,
           cloudflare_enabled: setupMode === 'tunnel' ? true : setupCfEnabled,
           ...(setupToken.trim() ? { setup_token: setupToken.trim() } : {}),
-        } as any,
+        }),
       });
       setProfile({
         exposure_mode: setupMode,

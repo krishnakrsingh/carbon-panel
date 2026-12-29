@@ -1,19 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import { ExternalLink, Globe, Plus, RefreshCw, Search, ShieldCheck, Trash2, Zap } from 'lucide-react';
-import {api, type PageId, errMsg } from '../lib/api';
+import { type PageId, errMsg } from '../lib/api';
+import {
+  domainsApi,
+  type CfDiscoverResponse,
+  type CfZone,
+  type DnsCheckResult,
+  type DnsRecord,
+  type DomainProfileInfo as ProfileInfo,
+  type DomainSiteSummary,
+  type QuickTunnel,
+  type TunnelRoute,
+  type TunnelRoutesResponse,
+} from '../features/domains/api';
 import { Badge, Button, ConfirmDialog, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
-
-interface ProfileInfo {
-  exposure_mode: 'direct' | 'tunnel';
-  cloudflare_enabled: boolean;
-  public_url: string | null;
-  public_ip_v4: string | null;
-  panel_https_configured: boolean;
-  nginx_installed: boolean;
-  cloudflared_installed: boolean;
-  cloudflared_active: string;
-  cf_configured: boolean;
-}
 
 export function DomainsPage({
   toast,
@@ -25,12 +25,12 @@ export function DomainsPage({
   onProfileChange?: () => void;
 }) {
   const [profile, setProfile] = useState<ProfileInfo | null>(null);
-  const [sites, setSites] = useState<any[]>([]);
-  const [tunnelData, setTunnelData] = useState<any>({ routes: [], configured: false, cloudflared: 'unknown' });
-  const [quickTunnels, setQuickTunnels] = useState<any[]>([]);
-  const [dnsRecords, setDnsRecords] = useState<any[]>([]);
+  const [sites, setSites] = useState<DomainSiteSummary[]>([]);
+  const [tunnelData, setTunnelData] = useState<TunnelRoutesResponse>({ routes: [], configured: false, cloudflared: 'unknown' });
+  const [quickTunnels, setQuickTunnels] = useState<QuickTunnel[]>([]);
+  const [dnsRecords, setDnsRecords] = useState<DnsRecord[]>([]);
   const [dnsForm, setDnsForm] = useState({ rtype: 'A', name: '', content: '', proxied: true });
-  const loadDns = () => api<any>('/api/tunnels/dns').then((d) => setDnsRecords(Array.isArray(d?.records) ? d.records : [])).catch(() => {});
+  const loadDns = () => domainsApi.listDnsRecords().then((d) => setDnsRecords(Array.isArray(d?.records) ? d.records : [])).catch(() => {});
 
   // Publish modal
   const [publishOpen, setPublishOpen] = useState(false);
@@ -44,7 +44,7 @@ export function DomainsPage({
 
   // DNS checker
   const [dnsHost, setDnsHost] = useState('');
-  const [dnsResult, setDnsResult] = useState<any>(null);
+  const [dnsResult, setDnsResult] = useState<DnsCheckResult | null>(null);
   const [dnsBusy, setDnsBusy] = useState(false);
 
   // Panel HTTPS modal
@@ -56,7 +56,7 @@ export function DomainsPage({
   // 1-token CF bootstrap modal
   const [cfOpen, setCfOpen] = useState(false);
   const [cfToken, setCfToken] = useState('');
-  const [cfDiscovered, setCfDiscovered] = useState<any>(null);
+  const [cfDiscovered, setCfDiscovered] = useState<CfDiscoverResponse | null>(null);
   const [cfZoneIdx, setCfZoneIdx] = useState(0);
   const [cfTunnelName, setCfTunnelName] = useState('carbon-panel');
   const [cfExposePanel, setCfExposePanel] = useState(false);
@@ -69,17 +69,17 @@ export function DomainsPage({
 
   const load = async () => {
     try {
-      const p = await api<ProfileInfo>('/api/system/profile');
+      const p = await domainsApi.getProfile();
       setProfile(p);
       setPubMode(p.exposure_mode === 'tunnel' && p.cloudflare_enabled ? 'tunnel' : 'direct');
       const [s, t, q] = await Promise.all([
-        api<any>('/api/sites').catch(() => ({ sites: [] })),
+        domainsApi.listSites().catch(() => ({ sites: [] })),
         p.cloudflare_enabled
-          ? api<any>('/api/tunnels/routes').catch(() => ({ routes: [], configured: false, cloudflared: 'unknown' }))
+          ? domainsApi.listRoutes().catch(() => ({ routes: [], configured: false, cloudflared: 'unknown' }))
           : Promise.resolve({ routes: [], configured: false, cloudflared: 'disabled' }),
         p.cloudflare_enabled
-          ? api<any[]>('/api/tunnels/quick').catch(() => [])
-          : Promise.resolve([]),
+          ? domainsApi.listQuickTunnels().catch(() => [] as QuickTunnel[])
+          : Promise.resolve([] as QuickTunnel[]),
       ]);
       setSites(s.sites || []);
       setTunnelData(t);
@@ -97,7 +97,7 @@ export function DomainsPage({
     if (!dnsHost.trim()) return;
     setDnsBusy(true);
     try {
-      setDnsResult(await api<any>(`/api/domains/check?host=${encodeURIComponent(dnsHost.trim())}`));
+      setDnsResult(await domainsApi.checkDns(dnsHost.trim()));
     } catch (e: unknown) {
       toast(errMsg(e), 'err');
     } finally {
@@ -112,10 +112,7 @@ export function DomainsPage({
     }
     setPanelBusy(true);
     try {
-      const r = await api<any>('/api/system/panel-domain', {
-        method: 'POST',
-        body: { domain: panelDomain.trim(), email: panelEmail.trim() || undefined } as any,
-      });
+      const r = await domainsApi.setPanelDomain(panelDomain.trim(), panelEmail.trim() || undefined);
       toast(r.note || `Panel URL set to ${r.public_url}`);
       setPanelOpen(false);
       onProfileChange?.();
@@ -134,10 +131,7 @@ export function DomainsPage({
     }
     setCfBusy(true);
     try {
-      const r = await api<any>('/api/tunnels/discover', {
-        method: 'POST',
-        body: { api_token: cfToken.trim() } as any,
-      });
+      const r = await domainsApi.discoverCf(cfToken.trim());
       setCfDiscovered(r);
       setCfZoneIdx(0);
       toast(`Found ${(r.zones || []).length} zone(s)`);
@@ -157,16 +151,13 @@ export function DomainsPage({
     }
     setCfBusy(true);
     try {
-      const r = await api<any>('/api/tunnels/bootstrap', {
-        method: 'POST',
-        body: {
-          api_token: cfToken.trim(),
-          account_id: acct,
-          zone_id: zone.id,
-          zone_name: zone.name,
-          tunnel_name: cfTunnelName.trim() || 'carbon-panel',
-          expose_panel: cfExposePanel,
-        } as any,
+      const r = await domainsApi.bootstrapCf({
+        api_token: cfToken.trim(),
+        account_id: acct,
+        zone_id: zone.id,
+        zone_name: zone.name,
+        tunnel_name: cfTunnelName.trim() || 'carbon-panel',
+        expose_panel: cfExposePanel,
       });
       toast(`Cloudflare Tunnel ready on ${r.zone_name}`);
       setCfOpen(false);
@@ -184,10 +175,7 @@ export function DomainsPage({
   const startQuick = async () => {
     setQuickBusy(true);
     try {
-      const r = await api<any>('/api/tunnels/quick', {
-        method: 'POST',
-        body: { service: quickUrl.trim() } as any,
-      });
+      const r = await domainsApi.startQuickTunnel(quickUrl.trim());
       toast(`Temporary URL live: ${r.url}`);
       await load();
     } catch (e: unknown) {
@@ -199,7 +187,7 @@ export function DomainsPage({
 
   const stopQuick = async (id: string) => {
     try {
-      await api(`/api/tunnels/quick/${id}`, { method: 'DELETE' });
+      await domainsApi.stopQuickTunnel(id);
       toast('Quick tunnel stopped');
       await load();
     } catch (e: unknown) {
@@ -209,10 +197,7 @@ export function DomainsPage({
 
   const enableCloudflare = async () => {
     try {
-      await api('/api/system/profile', {
-        method: 'POST',
-        body: { cloudflare_enabled: true } as any,
-      });
+      await domainsApi.enableCloudflare();
       toast('Cloudflare Tunnel enabled');
       onProfileChange?.();
       await load();
@@ -228,15 +213,12 @@ export function DomainsPage({
     }
     setBusy(true);
     try {
-      const r = await api<any>('/api/publish', {
-        method: 'POST',
-        body: {
-          name: pubName.trim(),
-          host: pubHost.trim() || undefined,
-          upstream_url: pubUpstream.trim(),
-          mode: pubMode,
-          ...(pubMode === 'tunnel' ? { protect_access: pubProtect, allow_email: pubEmail.trim() || undefined } : {}),
-        } as any,
+      const r = await domainsApi.publish({
+        name: pubName.trim(),
+        host: pubHost.trim() || undefined,
+        upstream_url: pubUpstream.trim(),
+        mode: pubMode,
+        ...(pubMode === 'tunnel' ? { protect_access: pubProtect, allow_email: pubEmail.trim() || undefined } : {}),
       });
       toast(r.url ? `Published at ${r.url}` : r.note || 'Published');
       setPublishOpen(false);
@@ -256,7 +238,7 @@ export function DomainsPage({
       message: `Remove Cloudflare Tunnel route for ${hostname}?`,
       onConfirm: async () => {
         try {
-          await api(`/api/tunnels/route?hostname=${encodeURIComponent(hostname)}`, { method: 'DELETE' });
+          await domainsApi.deleteRoute(hostname);
           toast(`Removed ${hostname}`);
           await load();
         } catch (e: unknown) {
@@ -406,7 +388,7 @@ export function DomainsPage({
               variant="primary"
               onClick={async () => {
                 try {
-                  await api('/api/tunnels/dns', { method: 'POST', body: dnsForm as any });
+                  await domainsApi.createDnsRecord(dnsForm);
                   toast(`Added ${dnsForm.rtype} record ${dnsForm.name}`);
                   setDnsForm({ ...dnsForm, name: '', content: '' });
                   loadDns();
@@ -428,7 +410,7 @@ export function DomainsPage({
                     <span className="truncate font-mono text-[#666]">{r.content}</span>
                   </div>
                   <Button size="sm" variant="danger" onClick={async () => {
-                    try { await api(`/api/tunnels/dns/${encodeURIComponent(r.id)}`, { method: 'DELETE' }); toast('Record deleted'); loadDns(); }
+                    try { await domainsApi.deleteDnsRecord(r.id); toast('Record deleted'); loadDns(); }
                     catch (e: unknown) { toast(errMsg(e), 'err'); }
                   }}><Trash2 className="h-3 w-3" /></Button>
                 </div>
@@ -470,7 +452,7 @@ export function DomainsPage({
                 />
               ) : (
                 <div className="space-y-2">
-                  {(tunnelData.routes || []).map((r: any) => (
+                  {(tunnelData.routes || []).map((r: TunnelRoute) => (
                     <div key={r.hostname} className="flex items-center justify-between gap-2 rounded-[8px] border border-[#ebebeb] px-3 py-2 text-[12.5px]">
                       <div className="min-w-0">
                         <a
@@ -666,7 +648,7 @@ export function DomainsPage({
                   onChange={(e) => setCfZoneIdx(Number(e.target.value))}
                   className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13px]"
                 >
-                  {(cfDiscovered.zones || []).map((z: any, i: number) => (
+                  {(cfDiscovered.zones || []).map((z: CfZone, i: number) => (
                     <option key={z.id} value={i}>{z.name}</option>
                   ))}
                 </select>

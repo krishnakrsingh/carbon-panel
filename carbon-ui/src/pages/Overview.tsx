@@ -394,7 +394,7 @@ export function OverviewPage({
                   <YAxis domain={[0, 100]} tickFormatter={(v) => `${v}%`} tick={{ fontSize: 10, fill: '#8f8f8f' }} tickLine={false} axisLine={false} />
                   <Tooltip
                     contentStyle={{ fontSize: 12, borderRadius: 8, border: '1px solid #ebebeb', boxShadow: '0 4px 14px rgba(0,0,0,0.06)' }}
-                    formatter={(v: any, name: any) => [`${Number(v).toFixed(1)}%`, name === 'cpu' ? 'CPU' : 'RAM']}
+                    formatter={(v, name) => [`${Number(v ?? 0).toFixed(1)}%`, name === 'cpu' ? 'CPU' : 'RAM']}
                   />
                   <Area type="monotone" dataKey="cpu" stroke="#0070f3" strokeWidth={1.8} fill="url(#cpuGrad)" isAnimationActive={false} />
                   <Area type="monotone" dataKey="mem" stroke="#171717" strokeWidth={1.5} strokeDasharray="3 3" fill="none" isAnimationActive={false} />
@@ -427,7 +427,7 @@ export function OverviewPage({
                   <YAxis tickFormatter={(v) => fmtBytes(Number(v)).replace(' ', '')} tick={{ fontSize: 10, fill: '#8f8f8f' }} tickLine={false} axisLine={false} />
                   <Tooltip
                     contentStyle={{ fontSize: 12, borderRadius: 8, border: '1px solid #ebebeb', boxShadow: '0 4px 14px rgba(0,0,0,0.06)' }}
-                    formatter={(v: any, name: any) => [`${fmtBytes(Number(v))}/s`, name === 'rx' ? 'Inbound' : 'Outbound']}
+                    formatter={(v, name) => [`${fmtBytes(Number(v ?? 0))}/s`, name === 'rx' ? 'Inbound' : 'Outbound']}
                   />
                   <Area type="monotone" dataKey="rx" stroke="#0070f3" strokeWidth={1.8} fill="url(#rxGrad)" isAnimationActive={false} />
                   <Area type="monotone" dataKey="tx" stroke="#10b981" strokeWidth={1.6} fill="none" isAnimationActive={false} />

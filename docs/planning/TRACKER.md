@@ -1,15 +1,15 @@
 # Tracker — Live Status Board
 
-**Last updated:** 2026-12-29 · **Branch:** `refactor/module-based-reorg`
-**Currently:** Phases A–G remediation baseline complete (green, ratcheted) · **Updated by:** every session, in the same commit as the work (see README.md protocol).
+**Last updated:** 2026-12-29 · **Branch:** `main`
+**Currently:** Full remediation + Session 11 cleanup complete (green, ratcheted) · **Updated by:** every session, in the same commit as the work (see README.md protocol).
 
 ## Current position
 
 | | |
 |---|---|
-| Active phase | **Phases A–G core remediation DONE** |
+| Active phase | **Phases A–G + Session 11 debt burn-down DONE** |
 | Active task | none |
-| Next follow-up | Ratchet down remaining 7 Rust files > 700 LOC (`mcp/tools.rs`, `deploys/pipelines.rs`, `sites/vhosts.rs`, `identity/auth.rs`, `edge/acme.rs`, `host/files.rs`, `databases/db_ops.rs`), feature `static` globals (19), `Command::new` (105), `"error":` (500), UI `any` (396), direct page `api()` calls (251) |
+| Next follow-up | Optional: move final `deploys/pipelines.rs::LIVE` into `AppState`; split remaining >700 LOC UI/Rust files for readability; evaluate 7 held-back major Dependabot PRs |
 | Blockers | none |
 | Tree state | green — **184 Rust tests**, **7 UI tests**, clippy `-D warnings` ✓, tsc/vite build ✓, contract ✓, boundary ratchet ✓ |
 

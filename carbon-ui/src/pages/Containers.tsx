@@ -1,6 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Box, Play, Plus, RefreshCw, RotateCw, Search, Square, Trash2 } from 'lucide-react';
-import {api, fmtBytes, type PageId, errMsg } from '../lib/api';
+import { fmtBytes, type PageId, errMsg } from '../lib/api';
+import {
+  containersApi,
+  type ContainerInspect,
+  type ContainerItem,
+  type ContainerPort,
+  type ContainerStats,
+  type ContainerUpdateEntry,
+  type DockerDf,
+  type ImageItem,
+  type NetworkItem,
+  type RegistryItem,
+  type StackItem,
+  type VolumeItem,
+} from '../features/containers/api';
 import { Badge, Button, ConfirmDialog, Drawer, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
 import { APP_LOGOS, AppLogo } from '../components/AppLogo';
 import { CodeEditor } from '../components/CodeEditor';
@@ -23,14 +37,14 @@ export function ContainersPage({
   onJump: (p: PageId) => void;
 }) {
   const [tab, setTab] = useState<DTab>('containers');
-  const [containers, setContainers] = useState<any[]>([]);
-  const [stacks, setStacks] = useState<any[]>([]);
-  const [images, setImages] = useState<any[]>([]);
-  const [registries, setRegistries] = useState<any[]>([]);
+  const [containers, setContainers] = useState<ContainerItem[]>([]);
+  const [stacks, setStacks] = useState<StackItem[]>([]);
+  const [images, setImages] = useState<ImageItem[]>([]);
+  const [registries, setRegistries] = useState<RegistryItem[]>([]);
   const [regForm, setRegForm] = useState({ name: '', server: 'ghcr.io', username: '', password: '' });
-  const [diskDf, setDiskDf] = useState<any>(null);
-  const [volumes, setVolumes] = useState<any[]>([]);
-  const [networks, setNetworks] = useState<any[]>([]);
+  const [diskDf, setDiskDf] = useState<DockerDf | null>(null);
+  const [volumes, setVolumes] = useState<VolumeItem[]>([]);
+  const [networks, setNetworks] = useState<NetworkItem[]>([]);
   const [pullImg, setPullImg] = useState('');
   const [cmpName, setCmpName] = useState('');
   const [cmpYaml, setCmpYaml] = useState('');
@@ -51,8 +65,8 @@ export function ContainersPage({
   const [limitCt, setLimitCt] = useState<{ id: string; name: string; cpus: string; memory_mb: string; restart: string } | null>(null);
   const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => Promise<void> } | null>(null);
   const [inspTab, setInspTab] = useState<'logs' | 'stats' | 'info'>('logs');
-  const [inspInfo, setInspInfo] = useState<any>(null);
-  const [inspStats, setInspStats] = useState<any>(null);
+  const [inspInfo, setInspInfo] = useState<ContainerInspect | null>(null);
+  const [inspStats, setInspStats] = useState<ContainerStats | null>(null);
   const [logLines, setLogLines] = useState<string[]>([]);
   const [logFilter, setLogFilter] = useState('');
   const [logsPaused, setLogsPaused] = useState(false);
@@ -61,13 +75,13 @@ export function ContainersPage({
   const wsRef = useRef<WebSocket | null>(null);
 
   const load = () => {
-    api('/api/docker/containers').then((d) => setContainers(Array.isArray(d) ? d : [])).catch(() => {});
-    api('/api/docker/stacks').then((d) => setStacks(Array.isArray(d) ? d : [])).catch(() => {});
-    api('/api/docker/images').then((d) => setImages(Array.isArray(d) ? d : [])).catch(() => {});
-    api('/api/docker/registries').then((d) => setRegistries(Array.isArray(d) ? d : [])).catch(() => {});
-    api('/api/docker/system/df').then((d) => setDiskDf(d)).catch(() => {});
-    api('/api/docker/volumes').then((d) => setVolumes(Array.isArray(d) ? d : d.Volumes || [])).catch(() => {});
-    api('/api/docker/networks').then((d) => setNetworks(Array.isArray(d) ? d : [])).catch(() => {});
+    containersApi.listContainers().then((d) => setContainers(Array.isArray(d) ? d : [])).catch(() => {});
+    containersApi.listStacks().then((d) => setStacks(Array.isArray(d) ? d : [])).catch(() => {});
+    containersApi.listImages().then((d) => setImages(Array.isArray(d) ? d : [])).catch(() => {});
+    containersApi.listRegistries().then((d) => setRegistries(Array.isArray(d) ? d : [])).catch(() => {});
+    containersApi.getDf().then((d) => setDiskDf(d)).catch(() => {});
+    containersApi.listVolumes().then((d) => setVolumes(Array.isArray(d) ? d : d.Volumes || [])).catch(() => {});
+    containersApi.listNetworks().then((d) => setNetworks(Array.isArray(d) ? d : [])).catch(() => {});
   };
 
   useEffect(load, []);
@@ -85,10 +99,10 @@ export function ContainersPage({
       const next = String(ev.data).split('\n').filter(Boolean);
       setLogLines((prev) => [...prev.slice(-800), ...next]);
     };
-    api(`/api/docker/containers/${insp.id}/inspect`).then(setInspInfo).catch(() => {});
-    api(`/api/docker/containers/${insp.id}/stats`).then(setInspStats).catch(() => {});
+    containersApi.inspect(insp.id).then(setInspInfo).catch(() => {});
+    containersApi.stats(insp.id).then(setInspStats).catch(() => {});
     const iv = setInterval(() => {
-      api(`/api/docker/containers/${insp.id}/stats`).then(setInspStats).catch(() => {});
+      containersApi.stats(insp.id).then(setInspStats).catch(() => {});
     }, 3000);
     return () => {
       clearInterval(iv);
@@ -103,7 +117,7 @@ export function ContainersPage({
         message: `Remove container ${id}? Any data outside mounted volumes will be lost.`,
         onConfirm: async () => {
           try {
-            await api(`/api/docker/containers/${id}/remove`, { method: 'POST' });
+            await containersApi.action(id, 'remove');
             toast('Container removed');
             load();
           } catch (e: unknown) { toast(errMsg(e), 'err'); }
@@ -112,7 +126,7 @@ export function ContainersPage({
       return;
     }
     try {
-      await api(`/api/docker/containers/${id}/${action}`, { method: 'POST' });
+      await containersApi.action(id, action);
       toast(`Container ${action} completed`);
       load();
     } catch (e: unknown) {
@@ -123,7 +137,7 @@ export function ContainersPage({
   const stackAct = async (name: string, action: string) => {
     setStackBusy(`${name}:${action}`);
     try {
-      await api(`/api/docker/stacks/${encodeURIComponent(name)}/${action}`, { method: 'POST' });
+      await containersApi.stackAction(name, action);
       toast(`Stack ${name} ${action} complete`);
       load();
     } catch (e: unknown) {
@@ -145,16 +159,13 @@ export function ContainersPage({
 
   const createContainer = async () => {
     try {
-      await api('/api/docker/containers/create', {
-        method: 'POST',
-        body: {
-          name: newCt.name,
-          image: newCt.image,
-          restart: newCt.restart,
-          ports: newCt.ports.split('\n').filter(Boolean),
-          env: newCt.env.split('\n').filter(Boolean),
-          volumes: newCt.volumes.split('\n').filter(Boolean),
-        } as any,
+      await containersApi.createContainer({
+        name: newCt.name,
+        image: newCt.image,
+        restart: newCt.restart,
+        ports: newCt.ports.split('\n').filter(Boolean),
+        env: newCt.env.split('\n').filter(Boolean),
+        volumes: newCt.volumes.split('\n').filter(Boolean),
       });
       toast(`Created ${newCt.name}`);
       setCreateOpen(false);
@@ -234,10 +245,10 @@ export function ContainersPage({
                 onClick={async () => {
                   setCheckingUpdates(true);
                   try {
-                    const r = await api<any>('/api/docker/containers/updates');
+                    const r = await containersApi.checkUpdates();
                     const m: Record<string, boolean> = {};
                     let avail = 0;
-                    (r.updates || []).forEach((u: any) => {
+                    (r.updates || []).forEach((u: ContainerUpdateEntry) => {
                       if (u.update_available) { m[u.id] = true; avail += 1; }
                     });
                     setUpdateMap(m);
@@ -276,7 +287,7 @@ export function ContainersPage({
                     const id = (ct.Id || '').slice(0, 12);
                     const name = ((ct.Names || [])[0] || id).replace(/^\//, '');
                     const logoId = guessLogoId(ct.Image || '', name);
-                    const ports = (ct.Ports || []).filter((p: any) => p.PublicPort).map((p: any) => `${p.PublicPort}→${p.PrivatePort}`).join(', ') || '—';
+                    const ports = (ct.Ports || []).filter((p: ContainerPort) => p.PublicPort).map((p: ContainerPort) => `${p.PublicPort}→${p.PrivatePort}`).join(', ') || '—';
                     return (
                       <tr key={id} className="hover:bg-[#fafafa]">
                         <td className="px-4 py-2.5">
@@ -320,7 +331,7 @@ export function ContainersPage({
                                 onClick={async () => {
                                   setUpgradingId(id);
                                   try {
-                                    const r = await api<any>(`/api/docker/containers/${id}/upgrade`, { method: 'POST' });
+                                    const r = await containersApi.upgradeContainer(id);
                                     toast(r.recreated ? `Upgraded & recreated ${name}` : (r.note || 'Image pulled'));
                                     setUpdateMap((prev) => { const n = { ...prev }; delete n[id]; return n; });
                                     load();
@@ -378,7 +389,7 @@ export function ContainersPage({
                             title: 'Remove stack',
                             message: `Stop and remove Compose stack "${s.name}"?`,
                             onConfirm: async () => {
-                              await api(`/api/docker/stacks/${encodeURIComponent(s.name)}`, { method: 'DELETE' });
+                              await containersApi.deleteStack(s.name);
                               toast('Stack removed'); load();
                             },
                           })}>Remove</Button>
@@ -409,7 +420,7 @@ export function ContainersPage({
                 <div className="flex flex-wrap items-center gap-2">
                   <Button size="sm" variant="primary" onClick={async () => {
                     try {
-                      await api(`/api/docker/stacks/${encodeURIComponent(envStack)}/env`, { method: 'POST', body: { env: envText } as any });
+                      await containersApi.setStackEnv(envStack, envText);
                       toast('Env saved — redeploy the stack to apply'); setEnvText(''); load();
                     } catch (e: unknown) { toast(errMsg(e), 'err'); }
                   }}>Save env</Button>
@@ -424,7 +435,7 @@ export function ContainersPage({
                   </label>
                   <Button size="sm" onClick={async () => {
                     try {
-                      await api(`/api/docker/stacks/${encodeURIComponent(envStack)}/publish`, { method: 'POST', body: { domain: pubDomain.trim(), port: Number(pubPort) } as any });
+                      await containersApi.publishStack(envStack, pubDomain.trim(), Number(pubPort));
                       toast(`Published ${envStack} on ${pubDomain} — issue TLS from Sites`);
                     } catch (e: unknown) { toast(errMsg(e), 'err'); }
                   }}>Publish domain</Button>
@@ -445,10 +456,10 @@ export function ContainersPage({
                 try {
                   const exists = stacks.some((s) => s.name === cmpName.trim());
                   if (exists) {
-                    await api(`/api/docker/stacks/${encodeURIComponent(cmpName.trim())}/yaml`, { method: 'PUT', body: { yaml: cmpYaml, redeploy: true } as any });
+                    await containersApi.updateStackYaml(cmpName.trim(), cmpYaml, true);
                     toast(`Updated & redeployed stack ${cmpName}`);
                   } else {
-                    await api('/api/docker/compose/deploy', { method: 'POST', body: { name: cmpName, yaml: cmpYaml } as any });
+                    await containersApi.deployCompose(cmpName, cmpYaml);
                     toast(`Deployed stack ${cmpName}`);
                   }
                   load();
@@ -469,7 +480,7 @@ export function ContainersPage({
               <input type="password" value={regForm.password} onChange={(e) => setRegForm({ ...regForm, password: e.target.value })} placeholder="token / password" className="h-8 w-40 rounded-[6px] border border-[#ebebeb] px-2.5 font-mono text-[12px]" />
               <Button size="sm" variant="primary" onClick={async () => {
                 try {
-                  await api('/api/docker/registries', { method: 'POST', body: regForm as any });
+                  await containersApi.addRegistry(regForm);
                   toast(`Logged into ${regForm.server}`);
                   setRegForm({ name: '', server: 'ghcr.io', username: '', password: '' });
                   load();
@@ -482,7 +493,7 @@ export function ContainersPage({
                   <div key={r.id} className="flex items-center justify-between px-3 py-2 text-[12.5px]">
                     <span className="font-mono"><strong className="font-sans font-medium text-[#171717]">{r.name}</strong> · {r.server} · {r.username}</span>
                     <Button size="sm" variant="danger" onClick={async () => {
-                      await api(`/api/docker/registries/${encodeURIComponent(r.id)}`, { method: 'DELETE' });
+                      await containersApi.deleteRegistry(r.id);
                       toast(`Logged out of ${r.server}`);
                       load();
                     }}><Trash2 className="h-3 w-3" /></Button>
@@ -521,13 +532,13 @@ export function ContainersPage({
               <Button size="sm" variant="primary" onClick={async () => {
                 if (!pullImg.trim()) return;
                 toast(`Pulling ${pullImg}…`);
-                try { await api('/api/docker/images/pull', { method: 'POST', body: { image: pullImg } as any }); toast('Image pulled'); setPullImg(''); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
+                try { await containersApi.pullImage(pullImg); toast('Image pulled'); setPullImg(''); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
               }}>Pull</Button>
               <Button size="sm" variant="danger" onClick={() => setConfirmState({
                 title: 'Prune unused images',
                 message: 'Remove all dangling and unused Docker images to reclaim disk space?',
                 onConfirm: async () => {
-                  await api('/api/docker/images/prune', { method: 'POST' }); toast('Images pruned'); load();
+                  await containersApi.pruneImages(); toast('Images pruned'); load();
                 },
               })}>Prune</Button>
             </div>
@@ -547,7 +558,7 @@ export function ContainersPage({
                     <td className="px-4 py-2 font-mono">{fmtBytes(im.Size || 0)}</td>
                     <td className="px-4 py-2 text-right">
                       <Button size="sm" variant="danger" onClick={async () => {
-                        await api(`/api/docker/images/${encodeURIComponent(im.Id)}`, { method: 'DELETE' });
+                        await containersApi.deleteImage(im.Id);
                         toast('Deleted'); load();
                       }}>Delete</Button>
                     </td>
@@ -571,7 +582,7 @@ export function ContainersPage({
                     <td className="px-4 py-2.5 font-mono text-[12px] text-[#8f8f8f]">{v.Driver}</td>
                     <td className="px-4 py-2.5 text-right">
                       <Button size="sm" variant="danger" onClick={async () => {
-                        await api(`/api/docker/volumes/${encodeURIComponent(v.Name)}`, { method: 'DELETE' });
+                        await containersApi.deleteVolume(v.Name);
                         toast('Volume deleted'); load();
                       }}>Delete</Button>
                     </td>
@@ -597,7 +608,7 @@ export function ContainersPage({
                   <td className="px-4 py-2 font-mono text-[#666]">{n.Scope}</td>
                   <td className="px-4 py-2 text-right">
                     <Button size="sm" variant="danger" onClick={async () => {
-                      await api(`/api/docker/networks/${encodeURIComponent(n.Id)}`, { method: 'DELETE' });
+                      await containersApi.deleteNetwork(n.Id);
                       toast('Network deleted'); load();
                     }}>Delete</Button>
                   </td>
@@ -697,12 +708,12 @@ export function ContainersPage({
               variant="primary"
               onClick={async () => {
                 if (!limitCt) return;
-                const body: any = {};
+                const body: Record<string, unknown> = {};
                 if (limitCt.cpus.trim()) body.cpus = Number(limitCt.cpus);
                 if (limitCt.memory_mb.trim()) body.memory_mb = Number(limitCt.memory_mb);
                 if (limitCt.restart) body.restart = limitCt.restart;
                 try {
-                  await api(`/api/docker/containers/${limitCt.id}/update`, { method: 'POST', body });
+                  await containersApi.updateLimits(limitCt.id, body);
                   toast(`Updated limits on ${limitCt.name}`);
                   setLimitCt(null);
                   load();

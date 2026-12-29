@@ -64,6 +64,7 @@ export interface OverviewService {
 export interface OverviewProcess {
   pid: number;
   comm: string;
+  user?: string;
   cpu: number;
   rss_kb: number;
 }

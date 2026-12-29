@@ -1,18 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { GitBranch, History, Play, Plus, RefreshCw, RotateCcw, Sparkles, Square, TestTube, Trash2 } from 'lucide-react';
-import {api, fmtTime, errMsg } from '../lib/api';
+import { fmtTime, errMsg } from '../lib/api';
+import {
+  deploysApi,
+  type DeployHistoryRun,
+  type DeployPipeline,
+  type DetectResult,
+} from '../features/deploys/api';
 import { Badge, Button, ConfirmDialog, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
 import { BrandLogo } from '../components/AppLogo';
 
 export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => void }) {
-  const [list, setList] = useState<any[]>([]);
+  const [list, setList] = useState<DeployPipeline[]>([]);
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState(1);
   const [name, setName] = useState('');
   const [repoUrl, setRepoUrl] = useState('');
   const [branch, setBranch] = useState('main');
   const [branches, setBranches] = useState<string[]>([]);
-  const [detected, setDetected] = useState<any>(null);
+  const [detected, setDetected] = useState<DetectResult | null>(null);
   const [targetType, setTargetType] = useState('dockerfile');
   const [appPort, setAppPort] = useState('3000');
   const [domain, setDomain] = useState('');
@@ -28,8 +34,8 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
   const [busy, setBusy] = useState(false);
   const [detectBusy, setDetectBusy] = useState(false);
   const [runningId, setRunningId] = useState('');
-  const [histItem, setHistItem] = useState<any>(null);
-  const [editItem, setEditItem] = useState<any>(null);
+  const [histItem, setHistItem] = useState<DeployPipeline | null>(null);
+  const [editItem, setEditItem] = useState<DeployPipeline | null>(null);
   const [keyModal, setKeyModal] = useState<{ id: string; name: string; has_key: boolean; public_key: string } | null>(null);
   const [liveLog, setLiveLog] = useState<{ id: string; name: string; lines: string[]; status: 'running' | 'done' } | null>(null);
   const esRef = useRef<EventSource | null>(null);
@@ -41,7 +47,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
   const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => Promise<void> } | null>(null);
 
   const load = () =>
-    api<any[]>('/api/deploys')
+    deploysApi.list()
       .then((d) => setList(Array.isArray(d) ? d : []))
       .catch(() => {});
 
@@ -72,7 +78,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
   const fetchBranches = async () => {
     if (!repoUrl.trim()) return;
     try {
-      const r = await api<any>(`/api/deploys/branches?url=${encodeURIComponent(repoUrl.trim())}`);
+      const r = await deploysApi.listBranches(repoUrl.trim());
       setBranches(r.branches || []);
       if (r.branches?.length && !r.branches.includes(branch)) setBranch(r.branches[0]);
     } catch (e: unknown) {
@@ -87,10 +93,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
     }
     setDetectBusy(true);
     try {
-      const d = await api<any>('/api/deploys/detect', {
-        method: 'POST',
-        body: { repo_url: repoUrl.trim(), branch: branch.trim() || undefined } as any,
-      });
+      const d = await deploysApi.detect(repoUrl.trim(), branch.trim() || undefined);
       setDetected(d);
       setTargetType(d.target_type || 'dockerfile');
       if (d.port) setAppPort(String(d.port));
@@ -117,24 +120,21 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
     }
     setBusy(true);
     try {
-      await api('/api/deploys', {
-        method: 'POST',
-        body: {
-          name: name.trim(),
-          repo_url: repoUrl.trim(),
-          branch: branch.trim() || 'main',
-          target_type: targetType,
-          compose_file: composeFile.trim() || 'compose.yml',
-          app_port: Number(appPort) || 80,
-          domain: domain.trim() || undefined,
-          health_path: healthPath.trim() || '/',
-          env_vars: envVars.trim() || undefined,
-          auto_publish: autoPublish,
-          blue_green: blueGreen,
-          preview_enabled: previewEnabled,
-          preview_base_domain: previewBaseDomain.trim() || undefined,
-          generated_dockerfile: genDf.trim() || undefined,
-        } as any,
+      await deploysApi.create({
+        name: name.trim(),
+        repo_url: repoUrl.trim(),
+        branch: branch.trim() || 'main',
+        target_type: targetType,
+        compose_file: composeFile.trim() || 'compose.yml',
+        app_port: Number(appPort) || 80,
+        domain: domain.trim() || undefined,
+        health_path: healthPath.trim() || '/',
+        env_vars: envVars.trim() || undefined,
+        auto_publish: autoPublish,
+        blue_green: blueGreen,
+        preview_enabled: previewEnabled,
+        preview_base_domain: previewBaseDomain.trim() || undefined,
+        generated_dockerfile: genDf.trim() || undefined,
       });
       toast('Project created');
       setOpen(false);
@@ -172,7 +172,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
   const trigger = async (id: string, name?: string) => {
     setRunningId(id);
     try {
-      await api<any>(`/api/deploys/${id}/trigger/async`, { method: 'POST' });
+      await deploysApi.triggerAsync(id);
       openLiveStream(id, name || id);
     } catch (e: unknown) {
       toast(errMsg(e), 'err');
@@ -182,7 +182,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
 
   const cancelBuild = async (id: string) => {
     try {
-      await api(`/api/deploys/${encodeURIComponent(id)}/cancel`, { method: 'POST' });
+      await deploysApi.cancel(id);
       toast('Build cancelled');
       setRunningId('');
       setLiveLog((prev) => (prev && prev.id === id ? { ...prev, status: 'done' } : prev));
@@ -199,7 +199,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
       onConfirm: async () => {
         setRunningId(id);
         try {
-          await api(`/api/deploys/${id}/rollback`, { method: 'POST' });
+          await deploysApi.rollback(id);
           toast('Rolled back to previous image');
           load();
         } catch (e: unknown) {
@@ -217,7 +217,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
       message: 'Delete this project pipeline? Deployed containers stay running until removed.',
       onConfirm: async () => {
         try {
-          await api(`/api/deploys/${id}`, { method: 'DELETE' });
+          await deploysApi.remove(id);
           toast('Project removed');
           load();
         } catch (e: unknown) {
@@ -302,7 +302,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
                   size="sm"
                   onClick={async () => {
                     try {
-                      const r = await api<any>(`/api/deploys/${encodeURIComponent(p.id)}/deploy-key`);
+                      const r = await deploysApi.getDeployKey(p.id);
                       setKeyModal({ id: p.id, name: p.name, has_key: !!r.has_key, public_key: r.public_key || '' });
                     } catch (e: unknown) { toast(errMsg(e), 'err'); }
                   }}
@@ -454,7 +454,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
               <p className="text-[12.5px] text-[#8f8f8f]">No deploy runs recorded yet.</p>
             ) : (
               <div className="space-y-1.5">
-                {(histItem.history || []).map((r: any, i: number) => (
+                {(histItem.history || []).map((r: DeployHistoryRun, i: number) => (
                   <div key={i} className="flex items-center justify-between rounded-[6px] border border-[#ebebeb] px-3 py-1.5 text-[12px]">
                     <div className="min-w-0 flex items-center gap-2">
                       <Badge tone={r.status === 'success' ? 'ok' : r.status === 'rolled_back' ? 'warn' : 'err'}>{r.status}</Badge>
@@ -525,20 +525,17 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
               onClick={async () => {
                 if (!editItem) return;
                 try {
-                  await api(`/api/deploys/${editItem.id}`, {
-                    method: 'PUT',
-                    body: {
-                      name: editItem.name,
-                      branch: editItem.branch,
-                      app_port: Number(editItem.app_port) || 80,
-                      domain: editItem.domain || '',
-                      health_path: editItem.health_path || '/',
-                      env_vars: editItem.env_vars || '',
-                      auto_publish: !!editItem.auto_publish,
-                      blue_green: !!editItem.blue_green,
-                      preview_enabled: !!editItem.preview_enabled,
-                      preview_base_domain: editItem.preview_base_domain || '',
-                    } as any,
+                  await deploysApi.update(editItem.id, {
+                    name: editItem.name,
+                    branch: editItem.branch,
+                    app_port: Number(editItem.app_port) || 80,
+                    domain: editItem.domain || '',
+                    health_path: editItem.health_path || '/',
+                    env_vars: editItem.env_vars || '',
+                    auto_publish: !!editItem.auto_publish,
+                    blue_green: !!editItem.blue_green,
+                    preview_enabled: !!editItem.preview_enabled,
+                    preview_base_domain: editItem.preview_base_domain || '',
                   });
                   toast('Project updated');
                   setEditItem(null);
@@ -558,7 +555,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
               <label className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Branch</span><input value={editItem.branch} onChange={(e) => setEditItem({ ...editItem, branch: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" /></label>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <label className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">App port</span><input type="number" value={editItem.app_port} onChange={(e) => setEditItem({ ...editItem, app_port: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" /></label>
+              <label className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">App port</span><input type="number" value={editItem.app_port} onChange={(e) => setEditItem({ ...editItem, app_port: Number(e.target.value) || 80 })} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" /></label>
               <label className="block sm:col-span-2"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Domain</span><input value={editItem.domain || ''} onChange={(e) => setEditItem({ ...editItem, domain: e.target.value })} placeholder="app.example.com" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" /></label>
             </div>
             <label className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Health check path</span><input value={editItem.health_path || '/'} onChange={(e) => setEditItem({ ...editItem, health_path: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" /></label>
@@ -592,7 +589,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
             <Button variant="danger" disabled={!previewModal?.pr} onClick={async () => {
               if (!previewModal) return;
               try {
-                await api(`/api/deploys/${encodeURIComponent(previewModal.id)}/preview`, { method: 'POST', body: { pr_number: Number(previewModal.pr), action: 'down' } as any });
+                await deploysApi.preview(previewModal.id, Number(previewModal.pr), 'down');
                 toast(`Preview for PR #${previewModal.pr} torn down`);
                 setPreviewModal(null);
                 load();
@@ -601,7 +598,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
             <Button variant="primary" disabled={!previewModal?.pr} onClick={async () => {
               if (!previewModal) return;
               try {
-                const r = await api<any>(`/api/deploys/${encodeURIComponent(previewModal.id)}/preview`, { method: 'POST', body: { pr_number: Number(previewModal.pr) } as any });
+                const r = await deploysApi.preview(previewModal.id, Number(previewModal.pr));
                 toast(`Preview live at https://${r.domain}`);
                 setPreviewModal(null);
                 load();
@@ -638,7 +635,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
                 variant="danger"
                 onClick={async () => {
                   try {
-                    await api(`/api/deploys/${encodeURIComponent(keyModal.id)}/deploy-key`, { method: 'DELETE' });
+                    await deploysApi.deleteDeployKey(keyModal.id);
                     setKeyModal({ ...keyModal, has_key: false, public_key: '' });
                     toast('Deploy key deleted');
                   } catch (e: unknown) { toast(errMsg(e), 'err'); }
@@ -653,7 +650,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
               onClick={async () => {
                 if (!keyModal) return;
                 try {
-                  const r = await api<any>(`/api/deploys/${encodeURIComponent(keyModal.id)}/deploy-key`, { method: 'POST' });
+                  const r = await deploysApi.generateDeployKey(keyModal.id);
                   setKeyModal({ ...keyModal, has_key: true, public_key: r.public_key || '' });
                   toast('Generated ed25519 deploy key');
                 } catch (e: unknown) { toast(errMsg(e), 'err'); }

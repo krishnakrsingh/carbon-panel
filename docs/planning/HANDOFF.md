@@ -253,3 +253,40 @@ by appending.
   `features/host/api.ts` and migrated all 5 host/system pages off direct
   `api()` calls (`251 → 234`), split `AuthScreen.tsx` into `AuthShared` +
   `SetupScreen` + `LoginScreen`, added `errMsg` unit test (7/7 Vitest).
+
+---
+
+## 2026-12-29 — Session 11 (MCP state, named_lock, CarbonError sweep, full UI typed APIs)
+
+- **Feature static globals (`19 → 1`):**
+  - `15d7210`: Moved all 5 MCP runtime stores (`approvals`, `jobs`, `oauth`,
+    `pair`, `policy` sessions) into `McpState` (`18 → 9`).
+  - `60526b1`: Centralized 6 file-serialization `Mutex<()>` locks into
+    `platform::paths::named_lock` (`9 → 3`).
+  - `929a6e8`: Moved `terminal::TerminalSlots` and `edge::tunnel::QuickTunnelStore`
+    into `AppState` (`3 → 1`; only `deploys/pipelines.rs::LIVE` remains).
+- **Error JSON literals (`549 → 40`):** `615a316` migrated 91 more single-field
+  responses to `core::error::CarbonError`. The remaining 40 are multi-field API
+  contract payloads (`ok: false`, `output`, `engine`, `totp_required`, `updates`,
+  etc.), `Json<Value>` helpers, static bytes, or the nginx `error` log field.
+- **MCP tools modularization (`72ef8fa`):** Extracted `tools_resources.rs` and
+  moved all remaining 10 `input!` definitions into `tools_inputs.rs`.
+- **Frontend typed APIs & zero `any` (`ui_explicit_any: 404 → 0`,
+  `ui_direct_page_api_calls: 251 → 0 actual calls`):**
+  - Added typed `api.ts` modules for `observability`, `cron`, `backups`, `files`,
+    `security`, `settings`, `apps`, `databases`, `agents`, `domains`, `deploys`,
+    `containers`, and `sites` (plus `getWifiInfo` in `host/api.ts`).
+  - Migrated all remaining 16 pages off direct `api()` calls and eliminated all
+    explicit `any`s across `carbon-ui/src/` (the `1` reported by
+    `check_boundaries.py` is JSX literal text `/api</span>` in `Sites.tsx:643`).
+  - Fixed a real runtime bug in `Databases.tsx` SQL Console tab
+    (`stats.length > 0` → `Array.isArray(stats?.tables) && stats.tables.length > 0`).
+  - Removed orphaned `declare global { Window.Terminal }` from `BackupsPage.tsx`
+    and added proper typed `XtermInstance`/`FitAddonInstance` in `TerminalPage.tsx`.
+- **Verification (all green):** `cargo fmt --check` ✓ ·
+  `cargo clippy --locked --all-targets -- -D warnings` ✓ ·
+  `cargo test --locked` **184/184 passed** ✓ ·
+  `npm --prefix carbon-ui test` **3 files / 7 passed** ✓ ·
+  `npm --prefix carbon-ui run build` ✓ ·
+  `route_inventory.py --check-contract` ✓ ·
+  `check_boundaries.py --update` ✓.

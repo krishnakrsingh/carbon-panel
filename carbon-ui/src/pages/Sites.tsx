@@ -1,6 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { BarChart3, FileCode, Globe, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
-import {api, fmtBytes, fmtTime, errMsg } from '../lib/api';
+import { fmtBytes, fmtTime, errMsg } from '../lib/api';
+import {
+  sitesApi,
+  type AcmeAccount,
+  type CertRecord,
+  type SiteAnalytics,
+  type SiteConfigView,
+  type SiteLogs,
+  type SiteProxyRule,
+  type SiteRecord,
+  type SiteRedirect,
+  type SitesResponse,
+  type WordPressSite,
+} from '../features/sites/api';
 import { Badge, Button, ConfirmDialog, Drawer, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
 
 const EMPTY_FORM = { name: '', domains: '', docroot: '', proxy_to: '', ssl_cert: '', ssl_key: '' };
@@ -8,30 +21,30 @@ const EMPTY_CERT = { name: '', cert_pem: '', key_pem: '' };
 const EMPTY_ACME = { domains: '', challenge: 'http-01', site_id: '', staging: false, email: '' };
 
 export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => void }) {
-  const [data, setData] = useState<any>({ sites: [], nginx_installed: false, nginx_dir: '' });
+  const [data, setData] = useState<SitesResponse>({ sites: [], nginx_installed: false, nginx_dir: '' });
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState(EMPTY_FORM);
   const [siteKind, setSiteKind] = useState<'proxy' | 'static'>('proxy');
   const [autoSsl, setAutoSsl] = useState(false);
   const [autoSslChallenge, setAutoSslChallenge] = useState<'http-01' | 'dns-01'>('http-01');
   const [busy, setBusy] = useState(false);
-  const [cfg, setCfg] = useState<any>(null);
-  const [certs, setCerts] = useState<any[]>([]);
+  const [cfg, setCfg] = useState<SiteConfigView | null>(null);
+  const [certs, setCerts] = useState<CertRecord[]>([]);
   const [certOpen, setCertOpen] = useState(false);
   const [certForm, setCertForm] = useState(EMPTY_CERT);
   const [acmeOpen, setAcmeOpen] = useState(false);
   const [acmeForm, setAcmeForm] = useState(EMPTY_ACME);
-  const [acmeAccount, setAcmeAccount] = useState<any>(null);
+  const [acmeAccount, setAcmeAccount] = useState<AcmeAccount | null>(null);
   const [acmeBusy, setAcmeBusy] = useState(false);
   const [renewing, setRenewing] = useState('');
   const [statsSite, setStatsSite] = useState<string | null>(null);
-  const [siteStats, setSiteStats] = useState<any>(null);
-  const [siteLogs, setSiteLogs] = useState<any>(null);
+  const [siteStats, setSiteStats] = useState<SiteAnalytics | null>(null);
+  const [siteLogs, setSiteLogs] = useState<SiteLogs | null>(null);
   const [statsTab, setStatsTab] = useState<'analytics' | 'access' | 'error'>('analytics');
   const [rulesSite, setRulesSite] = useState<{
     id: string;
     name: string;
-    proxy_rules: Array<{ path: string; upstream: string; websocket: boolean }>;
+    proxy_rules: SiteProxyRule[];
     websocket: boolean;
     max_body_mb: number;
     proxy_timeout_secs: number;
@@ -39,7 +52,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
   const [optsSite, setOptsSite] = useState<{
     id: string;
     name: string;
-    redirects: Array<{ from: string; to: string; code: number }>;
+    redirects: SiteRedirect[];
     force_https: boolean;
     hsts: boolean;
     cors_origin: string;
@@ -53,20 +66,20 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
   const [zipSiteId, setZipSiteId] = useState('');
   const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => Promise<void> } | null>(null);
 
-  const loadCerts = () => api<any[]>('/api/certs').then((d) => setCerts(Array.isArray(d) ? d : [])).catch(() => {});
-  const [wpSites, setWpSites] = useState<any[]>([]);
+  const loadCerts = () => sitesApi.listCerts().then((d) => setCerts(Array.isArray(d) ? d : [])).catch(() => {});
+  const [wpSites, setWpSites] = useState<WordPressSite[]>([]);
   const [wpOpen, setWpOpen] = useState(false);
   const [wpBusy, setWpBusy] = useState(false);
   const [wpForm, setWpForm] = useState({ domain: '', title: '', admin_user: 'admin', admin_password: '', admin_email: '', with_ssl: false });
-  const loadWp = () => api<any>('/api/wordpress').then((d) => setWpSites(d.sites || [])).catch(() => {});
-  const load = () => api<any>('/api/sites').then((d) => setData(d)).catch(() => {});
-  const loadAcme = () => api<any>('/api/certs/acme/account').then(setAcmeAccount).catch(() => {});
+  const loadWp = () => sitesApi.listWordPress().then((d) => setWpSites(d.sites || [])).catch(() => {});
+  const load = () => sitesApi.list().then((d) => setData(d)).catch(() => {});
+  const loadAcme = () => sitesApi.getAcmeAccount().then(setAcmeAccount).catch(() => {});
   useEffect(() => { load(); loadCerts(); loadAcme(); loadWp(); }, []);
 
   const renew = async (id?: string) => {
     setRenewing(id || 'due');
     try {
-      const r = await api<any>('/api/certs/acme/renew', { method: 'POST', body: id ? { id } : {} as any });
+      const r = await sitesApi.renewAcme(id);
       if (id) {
         const row = (r.results || [])[0];
         toast(row?.ok ? 'Certificate renewed' : (row?.error || 'Renewal failed'), row?.ok ? 'ok' : 'err');
@@ -86,28 +99,22 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
     }
     setBusy(true);
     try {
-      const r = await api<any>('/api/sites', {
-        method: 'POST',
-        body: {
-          name: form.name.trim() || undefined,
-          domains,
-          docroot: siteKind === 'static' ? (form.docroot.trim() || undefined) : undefined,
-          proxy_to: siteKind === 'proxy' ? (form.proxy_to.trim() || undefined) : undefined,
-          ssl_cert: form.ssl_cert.trim() || undefined,
-          ssl_key: form.ssl_key.trim() || undefined,
-        } as any,
+      const r = await sitesApi.create({
+        name: form.name.trim() || undefined,
+        domains,
+        docroot: siteKind === 'static' ? (form.docroot.trim() || undefined) : undefined,
+        proxy_to: siteKind === 'proxy' ? (form.proxy_to.trim() || undefined) : undefined,
+        ssl_cert: form.ssl_cert.trim() || undefined,
+        ssl_key: form.ssl_key.trim() || undefined,
       });
       toast(r.note || 'Site created');
 
       if (autoSsl && acmeAccount?.email) {
         try {
-          await api('/api/certs/acme/issue', {
-            method: 'POST',
-            body: {
-              domains,
-              challenge: autoSslChallenge,
-              site_id: r?.site?.id || r?.id || undefined,
-            } as any,
+          await sitesApi.issueAcme({
+            domains,
+            challenge: autoSslChallenge,
+            site_id: r?.site?.id || r?.id || undefined,
           });
           toast(`Issued Let's Encrypt HTTPS for ${domains[0]}`);
         } catch (err: unknown) {
@@ -130,7 +137,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
         message: 'Delete this Nginx site config? Your docroot files will be kept.',
         onConfirm: async () => {
           try {
-            const r = await api<any>(`/api/sites/${encodeURIComponent(id)}/delete`, { method: 'POST' });
+            const r = await sitesApi.action(id, 'delete');
             toast(r.note || 'Site deleted');
             load();
           } catch (e: unknown) { toast(errMsg(e), 'err'); }
@@ -139,7 +146,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
       return;
     }
     try {
-      const r = await api<any>(`/api/sites/${encodeURIComponent(id)}/${action}`, { method: 'POST' });
+      const r = await sitesApi.action(id, action);
       toast(r.note || `${action} done`);
       load();
     } catch (e: unknown) { toast(errMsg(e), 'err'); }
@@ -152,8 +159,8 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
     setSiteLogs(null);
     try {
       const [a, l] = await Promise.all([
-        api<any>(`/api/sites/${encodeURIComponent(name)}/analytics`).catch(() => null),
-        api<any>(`/api/sites/${encodeURIComponent(name)}/logs`).catch(() => null),
+        sitesApi.getAnalytics(name).catch(() => null),
+        sitesApi.getLogs(name).catch(() => null),
       ]);
       setSiteStats(a?.analytics || null);
       setSiteLogs(l || null);
@@ -161,11 +168,11 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
   };
 
   const viewConfig = async (id: string) => {
-    try { setCfg(await api(`/api/sites/${encodeURIComponent(id)}/config`)); }
+    try { setCfg(await sitesApi.getConfig(id)); }
     catch (e: unknown) { toast(errMsg(e), 'err'); }
   };
 
-  const sites: any[] = data.sites || [];
+  const sites: SiteRecord[] = data.sites || [];
 
   return (
     <div>
@@ -192,10 +199,10 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                   <div className="font-mono text-[11px] text-[#8f8f8f]">stack {w.stack} · port {w.port} · admin {w.admin_user} · since {fmtTime(w.created_epoch)}</div>
                 </div>
                 <a className="text-[12.5px] text-blue-600 hover:underline" href={w.wp_admin_url} target="_blank" rel="noreferrer">WP Admin</a>
-                <Button size="sm" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await api(`/api/wordpress/${encodeURIComponent(w.domain)}/maintenance`, { method: 'POST', body: { enabled: true } as any }); toast(`Maintenance on for ${w.domain}`); } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setWpBusy(false); } }}>Maintenance On</Button>
-                <Button size="sm" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await api(`/api/wordpress/${encodeURIComponent(w.domain)}/maintenance`, { method: 'POST', body: { enabled: false } as any }); toast(`Maintenance off for ${w.domain}`); } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setWpBusy(false); } }}>Off</Button>
-                <Button size="sm" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await api(`/api/wordpress/${encodeURIComponent(w.domain)}/update-core`, { method: 'POST' }); toast(`WordPress core updated for ${w.domain}`); } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setWpBusy(false); } }}>Update Core</Button>
-                <Button size="sm" variant="danger" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await api(`/api/wordpress/${encodeURIComponent(w.domain)}`, { method: 'DELETE' }); toast(`WordPress torn down for ${w.domain} (data volumes kept)`); loadWp(); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setWpBusy(false); } }}>Tear Down</Button>
+                <Button size="sm" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await sitesApi.setWordPressMaintenance(w.domain, true); toast(`Maintenance on for ${w.domain}`); } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setWpBusy(false); } }}>Maintenance On</Button>
+                <Button size="sm" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await sitesApi.setWordPressMaintenance(w.domain, false); toast(`Maintenance off for ${w.domain}`); } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setWpBusy(false); } }}>Off</Button>
+                <Button size="sm" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await sitesApi.updateWordPressCore(w.domain); toast(`WordPress core updated for ${w.domain}`); } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setWpBusy(false); } }}>Update Core</Button>
+                <Button size="sm" variant="danger" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await sitesApi.deleteWordPress(w.domain); toast(`WordPress torn down for ${w.domain} (data volumes kept)`); loadWp(); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setWpBusy(false); } }}>Tear Down</Button>
               </div>
             ))}
           </div>
@@ -206,7 +213,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
         <Button variant="primary" disabled={wpBusy} onClick={async () => {
           setWpBusy(true);
           try {
-            const r = await api<any>('/api/wordpress/provision', { method: 'POST', body: { ...wpForm, title: wpForm.title.trim() || undefined } as any });
+            const r = await sitesApi.provisionWordPress({ ...wpForm, title: wpForm.title.trim() || undefined });
             toast(r.warning ? `WordPress live at ${r.url} — ${r.warning}` : `WordPress live at ${r.url}`, r.warning ? 'err' : 'ok');
             setWpOpen(false); loadWp(); load();
           } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setWpBusy(false); }
@@ -244,7 +251,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                       <Button size="sm" onClick={() => setOptsSite({
                         id: s.id,
                         name: s.name,
-                        redirects: Array.isArray(s.redirects) ? s.redirects.map((r: any) => ({ ...r })) : [],
+                        redirects: Array.isArray(s.redirects) ? s.redirects.map((r: SiteRedirect) => ({ ...r })) : [],
                         force_https: s.force_https !== false,
                         hsts: !!s.hsts,
                         cors_origin: s.cors_origin || '',
@@ -262,7 +269,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                       <Button size="sm" onClick={() => setRulesSite({
                         id: s.id,
                         name: s.name,
-                        proxy_rules: Array.isArray(s.proxy_rules) ? s.proxy_rules.map((r: any) => ({ ...r })) : [],
+                        proxy_rules: Array.isArray(s.proxy_rules) ? s.proxy_rules.map((r: SiteProxyRule) => ({ ...r })) : [],
                         websocket: !!s.websocket,
                         max_body_mb: Number(s.max_body_mb) || 0,
                         proxy_timeout_secs: Number(s.proxy_timeout_secs) || 0,
@@ -353,10 +360,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                 variant="primary"
                 onClick={async () => {
                   try {
-                    const r = await api<{ ok: boolean; message: string }>(`/api/sites/${encodeURIComponent(cfg.id)}/config`, {
-                      method: 'PUT',
-                      body: { config: cfg.config } as any,
-                    });
+                    const r = await sitesApi.saveConfig(cfg.id!, cfg.config || '');
                     toast(r.message || 'Config saved');
                   } catch (e: unknown) {
                     toast(errMsg(e), 'err');
@@ -427,7 +431,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                             title: 'Delete certificate',
                             message: `Delete certificate ${c.name}?`,
                             onConfirm: async () => {
-                              try { await api(`/api/certs/${encodeURIComponent(c.id)}`, { method: 'DELETE' }); toast('Certificate deleted'); loadCerts(); }
+                              try { await sitesApi.deleteCert(c.id); toast('Certificate deleted'); loadCerts(); }
                               catch (e: unknown) { toast(errMsg(e), 'err'); }
                             },
                           })}><Trash2 className="h-3.5 w-3.5" /></Button>
@@ -444,7 +448,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
 
       <Modal open={certOpen} title="Upload TLS Certificate" onClose={() => setCertOpen(false)} footer={<><Button onClick={() => setCertOpen(false)}>Cancel</Button><Button variant="primary" onClick={async () => {
         try {
-          await api('/api/certs', { method: 'POST', body: certForm as any });
+          await sitesApi.uploadCert(certForm);
           toast('Certificate stored'); setCertOpen(false); setCertForm(EMPTY_CERT); loadCerts();
         } catch (e: unknown) { toast(errMsg(e), 'err'); }
       }}>Upload</Button></>}>
@@ -462,10 +466,10 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
         if (!acmeAccount?.email) { toast('Save an ACME account email first', 'err'); return; }
         setAcmeBusy(true);
         try {
-          const r = await api<any>('/api/certs/acme/issue', { method: 'POST', body: {
+          const r = await sitesApi.issueAcme({
             domains, challenge: acmeForm.challenge, staging: acmeForm.staging,
             site_id: acmeForm.site_id || undefined,
-          } as any });
+          });
           toast(r?.applied?.ok ? `Issued and applied to site` : `Issued for ${domains.join(', ')}`);
           setAcmeOpen(false); loadCerts(); load();
         } catch (e: unknown) { toast(errMsg(e), 'err'); }
@@ -483,7 +487,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                 const email = (acmeForm.email || acmeAccount?.email || '').trim();
                 if (!email) { toast('Email required', 'err'); return; }
                 setAcmeBusy(true);
-                try { await api('/api/certs/acme/account', { method: 'POST', body: { email, staging: acmeForm.staging } as any }); toast('ACME account saved'); loadAcme(); }
+                try { await sitesApi.saveAcmeAccount(email, acmeForm.staging); toast('ACME account saved'); loadAcme(); }
                 catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setAcmeBusy(false); }
               }}>Save</Button>
             </div>
@@ -528,7 +532,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 <div className="rounded-[8px] border border-[#ebebeb] bg-[#fafafa] p-3"><div className="text-[11px] text-[#8f8f8f]">Requests</div><div className="mt-1 font-mono text-[18px] font-semibold">{siteStats.requests}</div></div>
-                <div className="rounded-[8px] border border-[#ebebeb] bg-[#fafafa] p-3"><div className="text-[11px] text-[#8f8f8f]">Bytes Sent</div><div className="mt-1 font-mono text-[18px] font-semibold">{fmtBytes(siteStats.bytes_sent)}</div></div>
+                <div className="rounded-[8px] border border-[#ebebeb] bg-[#fafafa] p-3"><div className="text-[11px] text-[#8f8f8f]">Bytes Sent</div><div className="mt-1 font-mono text-[18px] font-semibold">{fmtBytes(siteStats.bytes_sent || 0)}</div></div>
                 <div className="rounded-[8px] border border-[#ebebeb] bg-[#fafafa] p-3"><div className="text-[11px] text-[#8f8f8f]">4xx / 5xx</div><div className="mt-1 font-mono text-[18px] font-semibold text-[#c50000]">{siteStats.status_4xx} / {siteStats.status_5xx}</div></div>
                 <div className="rounded-[8px] border border-[#ebebeb] bg-[#fafafa] p-3"><div className="text-[11px] text-[#8f8f8f]">Bots</div><div className="mt-1 font-mono text-[18px] font-semibold">{siteStats.bot_requests}</div></div>
               </div>
@@ -574,14 +578,11 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
               onClick={async () => {
                 if (!rulesSite) return;
                 try {
-                  await api(`/api/sites/${rulesSite.id}/rules`, {
-                    method: 'PUT',
-                    body: {
-                      proxy_rules: rulesSite.proxy_rules.filter((r) => r.path.trim() && r.upstream.trim()),
-                      websocket: rulesSite.websocket,
-                      max_body_mb: Number(rulesSite.max_body_mb) || 0,
-                      proxy_timeout_secs: Number(rulesSite.proxy_timeout_secs) || 0,
-                    } as any,
+                  await sitesApi.saveRules(rulesSite.id, {
+                    proxy_rules: rulesSite.proxy_rules.filter((r) => r.path.trim() && r.upstream.trim()),
+                    websocket: rulesSite.websocket,
+                    max_body_mb: Number(rulesSite.max_body_mb) || 0,
+                    proxy_timeout_secs: Number(rulesSite.proxy_timeout_secs) || 0,
                   });
                   toast('Proxy rules saved & validated');
                   setRulesSite(null);
@@ -730,18 +731,15 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
               onClick={async () => {
                 if (!optsSite) return;
                 try {
-                  await api(`/api/sites/${optsSite.id}/options`, {
-                    method: 'PUT',
-                    body: {
-                      redirects: optsSite.redirects.filter((r) => r.from.trim() && r.to.trim()),
-                      force_https: optsSite.force_https,
-                      hsts: optsSite.hsts,
-                      cors_origin: optsSite.cors_origin,
-                      gzip: optsSite.gzip,
-                      spa_fallback: optsSite.spa_fallback,
-                      basic_auth_user: optsSite.basic_auth_user || undefined,
-                      basic_auth_password: optsSite.basic_auth_password || undefined,
-                    } as any,
+                  await sitesApi.saveOptions(optsSite.id, {
+                    redirects: optsSite.redirects.filter((r) => r.from.trim() && r.to.trim()),
+                    force_https: optsSite.force_https,
+                    hsts: optsSite.hsts,
+                    cors_origin: optsSite.cors_origin,
+                    gzip: optsSite.gzip,
+                    spa_fallback: optsSite.spa_fallback,
+                    basic_auth_user: optsSite.basic_auth_user || undefined,
+                    basic_auth_password: optsSite.basic_auth_password || undefined,
                   });
                   toast('Site options saved & validated');
                   setOptsSite(null);
@@ -787,17 +785,14 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                     variant="danger"
                     onClick={async () => {
                       try {
-                        await api(`/api/sites/${optsSite.id}/options`, {
-                          method: 'PUT',
-                          body: {
-                            redirects: optsSite.redirects,
-                            force_https: optsSite.force_https,
-                            hsts: optsSite.hsts,
-                            cors_origin: optsSite.cors_origin,
-                            gzip: optsSite.gzip,
-                            spa_fallback: optsSite.spa_fallback,
-                            clear_basic_auth: true,
-                          } as any,
+                        await sitesApi.saveOptions(optsSite.id, {
+                          redirects: optsSite.redirects,
+                          force_https: optsSite.force_https,
+                          hsts: optsSite.hsts,
+                          cors_origin: optsSite.cors_origin,
+                          gzip: optsSite.gzip,
+                          spa_fallback: optsSite.spa_fallback,
+                          clear_basic_auth: true,
                         });
                         toast('Basic Auth disabled');
                         setOptsSite({ ...optsSite, has_basic_auth: false, basic_auth_user: '', basic_auth_password: '' });

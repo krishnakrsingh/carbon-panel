@@ -532,4 +532,3 @@ input!(
         pub symptom: Option<String>,
     }
 );
-

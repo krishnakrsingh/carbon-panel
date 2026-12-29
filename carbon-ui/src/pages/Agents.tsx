@@ -1,41 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Bot, Check, Copy, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
-import {api, fmtTime, errMsg } from '../lib/api';
+import { fmtTime, errMsg } from '../lib/api';
+import {
+  agentsApi,
+  type McpApprovalRecord as ApprovalRecord,
+  type McpInfo,
+  type McpPairCode,
+  type McpSession,
+  type McpTokenRecord as TokenRecord,
+  type McpUndoSnapshot,
+} from '../features/agents/api';
 import { Badge, Button, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
-
-interface TokenRecord {
-  id: string;
-  name: string;
-  display: string;
-  scopes: string[];
-  created_epoch: number;
-  last_used_epoch: number;
-  expires_epoch: number | null;
-  revoked: boolean;
-  require_approval?: boolean;
-  active: boolean;
-}
-
-interface ApprovalRecord {
-  id: string;
-  token_name: string;
-  tool: string;
-  detail: string;
-  status: string;
-  created_epoch: number;
-  expires_epoch: number;
-}
-
-interface McpInfo {
-  endpoint: string;
-  transport: string;
-  scopes: string[];
-  workspace: string;
-  exec_enabled: boolean;
-  exec_timeout_secs: number;
-  exec_max_timeout_secs: number;
-  exec_max_output_bytes: number;
-}
 
 const SCOPE_INFO: Record<string, string> = {
   read: 'Inspect telemetry, containers, logs, packages, services, network and databases.',
@@ -95,9 +70,9 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
   const [client, setClient] = useState('antigravity');
   const [publicUrl, setPublicUrl] = useState<string | null>(null);
   const [pausedAll, setPausedAll] = useState(false);
-  const [pairCode, setPairCode] = useState<{ code: string; setup_command: string; expires_epoch: number } | null>(null);
-  const [sessions, setSessions] = useState<any[]>([]);
-  const [undos, setUndos] = useState<any[]>([]);
+  const [pairCode, setPairCode] = useState<McpPairCode | null>(null);
+  const [sessions, setSessions] = useState<McpSession[]>([]);
+  const [undos, setUndos] = useState<McpUndoSnapshot[]>([]);
   const [runbook, setRunbook] = useState('');
 
   const fallbackOrigin = typeof window !== 'undefined' ? window.location.origin : '';
@@ -113,14 +88,14 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
     setLoading(true);
     try {
       const [i, t, a, p, st, ss, un, rb] = await Promise.all([
-        api<McpInfo>('/api/mcp/info'),
-        api<TokenRecord[]>('/api/mcp/tokens'),
-        api<ApprovalRecord[]>('/api/mcp/approvals').catch(() => [] as ApprovalRecord[]),
-        api<any>('/api/system/profile').catch(() => null),
-        api<any>('/api/mcp/pause').catch(() => ({ paused_all: false })),
-        api<any[]>('/api/mcp/sessions').catch(() => []),
-        api<any[]>('/api/mcp/undo').catch(() => []),
-        api<any>('/api/mcp/runbook').catch(() => ({ content: '' })),
+        agentsApi.getInfo(),
+        agentsApi.listTokens(),
+        agentsApi.listApprovals().catch(() => [] as ApprovalRecord[]),
+        agentsApi.getProfile().catch(() => null),
+        agentsApi.getPauseState().catch(() => ({ paused_all: false })),
+        agentsApi.listSessions().catch(() => [] as McpSession[]),
+        agentsApi.listUndos().catch(() => [] as McpUndoSnapshot[]),
+        agentsApi.getRunbook().catch(() => ({ content: '' })),
       ]);
       setInfo(i);
       setTokens(t);
@@ -167,10 +142,7 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
     }
     setBusy(true);
     try {
-      const res = await api<{ token: string; record: TokenRecord }>('/api/mcp/tokens', {
-        method: 'POST',
-        body: { name: name.trim(), scopes, expires_days: days ? Number(days) : 0, require_approval: requireApproval } as any,
-      });
+      const res = await agentsApi.createToken({ name: name.trim(), scopes, expires_days: days ? Number(days) : 0, require_approval: requireApproval });
       setRevealed(res);
       setCreateOpen(false);
       setName('');
@@ -188,7 +160,7 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
 
   const revoke = async (t: TokenRecord) => {
     try {
-      await api(`/api/mcp/tokens/${t.id}`, { method: 'DELETE' });
+      await agentsApi.revokeToken(t.id);
       toast(`Revoked "${t.name}"`);
       if (revealed?.record.id === t.id) setRevealed(null);
       await load();
@@ -199,7 +171,7 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
 
   const decideApproval = async (a: ApprovalRecord, decision: 'approve' | 'approve15m' | 'deny') => {
     try {
-      await api(`/api/mcp/approvals/${a.id}/${decision}`, { method: 'POST' });
+      await agentsApi.decideApproval(a.id, decision);
       toast(`${decision === 'deny' ? 'Denied' : decision === 'approve15m' ? 'Approved (15m grant)' : 'Approved'} ${a.tool}`);
       await load();
     } catch (e: unknown) {
@@ -209,7 +181,7 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
 
   const togglePauseAll = async () => {
     try {
-      const r: any = await api('/api/mcp/pause', { method: 'POST', body: { paused_all: !pausedAll } as any });
+      const r = await agentsApi.setPaused(!pausedAll);
       setPausedAll(!!r.paused_all);
       toast(r.paused_all ? 'All AI agents paused' : 'AI agents resumed');
     } catch (e: unknown) {
@@ -219,10 +191,7 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
 
   const createPair = async () => {
     try {
-      const r: any = await api('/api/mcp/pair', {
-        method: 'POST',
-        body: { name: 'paired-agent', scopes: ['read', 'files', 'deploy'] } as any,
-      });
+      const r = await agentsApi.createPair('paired-agent', ['read', 'files', 'deploy']);
       setPairCode(r);
       toast(`Pairing code ${r.code} ready (5m TTL)`);
     } catch (e: unknown) {
@@ -591,7 +560,7 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
                   <div key={u.id} className="flex items-center justify-between gap-2 py-1.5">
                     <span className="truncate font-mono">{u.target_path}</span>
                     <Button size="sm" onClick={async () => {
-                      try { await api(`/api/mcp/undo/${u.id}/restore`, { method: 'POST' }); toast('Restored snapshot'); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
+                      try { await agentsApi.restoreUndo(u.id); toast('Restored snapshot'); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
                     }}>Undo</Button>
                   </div>
                 ))}
@@ -607,7 +576,7 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
         className="mt-4"
         actions={
           <Button size="sm" variant="primary" onClick={async () => {
-            try { await api('/api/mcp/runbook', { method: 'POST', body: { content: runbook } as any }); toast('Runbook saved'); } catch (e: unknown) { toast(errMsg(e), 'err'); }
+            try { await agentsApi.saveRunbook(runbook); toast('Runbook saved'); } catch (e: unknown) { toast(errMsg(e), 'err'); }
           }}>Save Runbook</Button>
         }
       >
