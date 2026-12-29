@@ -7,15 +7,16 @@
 
 | | |
 |---|---|
-| Active phase | **Phase 1 — Pure moves** |
+| Active phase | **Phase 1 backend moves DONE → Phase 2 🔴 (hardest-first per ADR-009 amendment)** |
 | Active task | none |
-| Next task | `E1.3` — move `auth.rs`+`totp.rs`+`sshkeys.rs` → `features/identity/` |
+| Next task | `E2.5b` — delete `mcp::init()/state()` global; inject `Arc<McpState>` via axum `Extension` in `public_router(state)`/`rest_router(state)`; fix `oauth.rs`/`pair.rs` call sites |
 | Blockers | none |
-| Tree state | green — 175 tests, clippy clean, inventory 234/104/13 unchanged after E1.1+E1.2 |
+| Tree state | green — 175 tests after every batch; inventory 234/104/13 unchanged, diffs = paths only |
 
-> **Next exact step:** E1.3 identity move via `git mv` + `features/identity/mod.rs`
-> + crate-root re-export shim in `main.rs` (pattern from E1.2); G-RUST + regen
-> inventory (paths column only) + commit. Then E1.4 containers/catalog.
+> **Next exact step:** E2.5b. `mcp/router(state)` already receives state;
+> `public_router`/`rest_router` do not — add the parameter + `.layer(Extension(state.clone()))`,
+> handlers take `Extension<Arc<McpState>>`, delete `MCP_STATE`/`init`/`state()`,
+> `main.rs` builds `Arc<McpState>` once and passes it to all three routers.
 
 ## Task board
 
@@ -29,11 +30,14 @@
 ### Phase 1 — Pure moves (see REORG_PLAN.md E1.1–E1.16)
 - [x] `E1.1` Skeleton `app/ core/ platform/ store/ features/` (+ `mod.rs` doc headers)
 - [x] `E1.2` `log.rs`→`core/`, `paths.rs`→`platform/`, `state_db.rs`→`store/`, `ui.rs`→`app/static_ui.rs` (rust-embed path verified by full test compile)
-- [ ] `E1.3` identity move ← **NEXT**
-- [ ] `E1.4`–`E1.16` remaining moves
+- [x] `E1.3` identity — `a824d09`
+- [x] `E1.4` containers+catalog · `E1.5` deploys · `E1.6` sites · `E1.7` edge · `E1.8` databases · `E1.9` security · `E1.10` backups · `E1.11` observability · `E1.12` host · `E1.13` mcp dir
+- [ ] `E1.14`–`E1.16` frontend moves — **deferred** behind backend Phase 2/3 per ADR-009 amendment
 
 ### Phase 2 — Router & state ownership (E2.1–E2.6) 🔴
-- [ ] not started
+- [ ] `E2.5b` mcp global-state removal ← **NEXT** (pulled forward, hardest-first)
+- [ ] `E2.5a` profile GLOBAL_AUTH removal + publish service extraction
+- [ ] `E2.1`–`E2.4`, `E2.6` router/tasks/health/middleware/cli extraction from `main.rs`
 
 ### Phase 3 — Split god-files (E3.1–E3.8) 🔴 hardest
 - [ ] not started

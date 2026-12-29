@@ -1,16 +1,3 @@
-mod cron;
-mod distro;
-mod files;
-mod hosts;
-mod mcp;
-mod network;
-mod packages;
-mod processes;
-mod services;
-mod terminal;
-mod updater;
-mod vpn;
-
 // Reorganisation Phase 1: kernel modules live in app/core/platform/store.
 // Re-exported at the crate root so existing `crate::log::` / `crate::paths::`
 // / `crate::state_db::` / `crate::ui::` call sites stay untouched during the
@@ -38,9 +25,21 @@ pub(crate) use features::edge::dns_check;
 pub(crate) use features::edge::profile;
 pub(crate) use features::edge::publish;
 pub(crate) use features::edge::tunnel;
+pub(crate) use features::host::cron;
+pub(crate) use features::host::distro;
+pub(crate) use features::host::files;
+pub(crate) use features::host::hosts;
+pub(crate) use features::host::network;
+pub(crate) use features::host::packages;
+pub(crate) use features::host::processes;
+pub(crate) use features::host::services;
+pub(crate) use features::host::terminal;
+pub(crate) use features::host::updater;
+pub(crate) use features::host::vpn;
 pub(crate) use features::identity::auth;
 pub(crate) use features::identity::sshkeys;
 pub(crate) use features::identity::totp;
+pub(crate) use features::mcp;
 pub(crate) use features::observability::activity;
 pub(crate) use features::observability::doctor;
 pub(crate) use features::observability::journal;

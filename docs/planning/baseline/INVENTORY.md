@@ -5,14 +5,14 @@
 - REST routes: **234**
 - MCP tools: **104**
 - MCP resources/templates: **13**
-- Rust files scanned: **77**
+- Rust files scanned: **78**
 
 ## REST routes
 
 | Route | Verbs | Defined in |
 |---|---|---|
-| `/.well-known/oauth-authorization-server` | GET | `carbon-server/src/mcp/mod.rs` |
-| `/.well-known/oauth-protected-resource` | GET | `carbon-server/src/mcp/mod.rs` |
+| `/.well-known/oauth-authorization-server` | GET | `carbon-server/src/features/mcp/mod.rs` |
+| `/.well-known/oauth-protected-resource` | GET | `carbon-server/src/features/mcp/mod.rs` |
 | `/api/activity` | GET | `carbon-server/src/main.rs` |
 | `/api/auth/access` | GET | `carbon-server/src/main.rs` |
 | `/api/auth/access` | POST | `carbon-server/src/main.rs` |
@@ -139,19 +139,19 @@
 | `/api/logs/journal` | GET | `carbon-server/src/main.rs` |
 | `/api/logs/journal/ws` | GET | `carbon-server/src/main.rs` |
 | `/api/logs/units` | GET | `carbon-server/src/main.rs` |
-| `/api/mcp/approvals` | GET | `carbon-server/src/mcp/mod.rs` |
-| `/api/mcp/approvals/stream` | GET | `carbon-server/src/mcp/mod.rs` |
-| `/api/mcp/approvals/{id}/{decision}` | POST | `carbon-server/src/mcp/mod.rs` |
-| `/api/mcp/info` | GET | `carbon-server/src/mcp/mod.rs` |
-| `/api/mcp/pair` | POST | `carbon-server/src/mcp/mod.rs` |
-| `/api/mcp/pause` | GET,POST | `carbon-server/src/mcp/mod.rs` |
-| `/api/mcp/runbook` | GET,POST | `carbon-server/src/mcp/mod.rs` |
-| `/api/mcp/sessions` | GET | `carbon-server/src/mcp/mod.rs` |
-| `/api/mcp/test` | POST | `carbon-server/src/mcp/mod.rs` |
-| `/api/mcp/tokens` | GET,POST | `carbon-server/src/mcp/mod.rs` |
-| `/api/mcp/tokens/{id}` | DELETE | `carbon-server/src/mcp/mod.rs` |
-| `/api/mcp/undo` | GET | `carbon-server/src/mcp/mod.rs` |
-| `/api/mcp/undo/{id}/restore` | POST | `carbon-server/src/mcp/mod.rs` |
+| `/api/mcp/approvals` | GET | `carbon-server/src/features/mcp/mod.rs` |
+| `/api/mcp/approvals/stream` | GET | `carbon-server/src/features/mcp/mod.rs` |
+| `/api/mcp/approvals/{id}/{decision}` | POST | `carbon-server/src/features/mcp/mod.rs` |
+| `/api/mcp/info` | GET | `carbon-server/src/features/mcp/mod.rs` |
+| `/api/mcp/pair` | POST | `carbon-server/src/features/mcp/mod.rs` |
+| `/api/mcp/pause` | GET,POST | `carbon-server/src/features/mcp/mod.rs` |
+| `/api/mcp/runbook` | GET,POST | `carbon-server/src/features/mcp/mod.rs` |
+| `/api/mcp/sessions` | GET | `carbon-server/src/features/mcp/mod.rs` |
+| `/api/mcp/test` | POST | `carbon-server/src/features/mcp/mod.rs` |
+| `/api/mcp/tokens` | GET,POST | `carbon-server/src/features/mcp/mod.rs` |
+| `/api/mcp/tokens/{id}` | DELETE | `carbon-server/src/features/mcp/mod.rs` |
+| `/api/mcp/undo` | GET | `carbon-server/src/features/mcp/mod.rs` |
+| `/api/mcp/undo/{id}/restore` | POST | `carbon-server/src/features/mcp/mod.rs` |
 | `/api/monitors` | GET,POST | `carbon-server/src/main.rs` |
 | `/api/monitors/status-config` | GET,PUT | `carbon-server/src/main.rs` |
 | `/api/monitors/{id}` | DELETE,PUT | `carbon-server/src/main.rs` |
@@ -236,12 +236,12 @@
 | `/api/wordpress/{domain}/update-core` | POST | `carbon-server/src/main.rs` |
 | `/healthz` | GET | `carbon-server/src/main.rs` |
 | `/livez` | GET | `carbon-server/src/main.rs` |
-| `/mcp/oauth/authorize` | GET | `carbon-server/src/mcp/mod.rs` |
-| `/mcp/oauth/authorize/approve` | POST | `carbon-server/src/mcp/mod.rs` |
-| `/mcp/oauth/register` | POST | `carbon-server/src/mcp/mod.rs` |
-| `/mcp/oauth/token` | POST | `carbon-server/src/mcp/mod.rs` |
-| `/mcp/pair/exchange` | POST | `carbon-server/src/mcp/mod.rs` |
-| `/mcp/setup.sh` | GET | `carbon-server/src/mcp/mod.rs` |
+| `/mcp/oauth/authorize` | GET | `carbon-server/src/features/mcp/mod.rs` |
+| `/mcp/oauth/authorize/approve` | POST | `carbon-server/src/features/mcp/mod.rs` |
+| `/mcp/oauth/register` | POST | `carbon-server/src/features/mcp/mod.rs` |
+| `/mcp/oauth/token` | POST | `carbon-server/src/features/mcp/mod.rs` |
+| `/mcp/pair/exchange` | POST | `carbon-server/src/features/mcp/mod.rs` |
+| `/mcp/setup.sh` | GET | `carbon-server/src/features/mcp/mod.rs` |
 | `/readyz` | GET | `carbon-server/src/main.rs` |
 | `/status` | GET | `carbon-server/src/main.rs` |
 | `/status.xml` | GET | `carbon-server/src/main.rs` |
@@ -250,110 +250,110 @@
 
 | Tool | Guard scope | required_scope | Defined in |
 |---|---|---|---|
-| `append_runbook_note` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `apply_firewall_rule` | admin | - | `carbon-server/src/mcp/tools.rs` |
-| `ban_ip` | admin | - | `carbon-server/src/mcp/tools.rs` |
-| `batch_exec` | exec | exec | `carbon-server/src/mcp/tools.rs` |
-| `bulk_delete` | files | files | `carbon-server/src/mcp/tools.rs` |
-| `check_dns_propagation` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `chmod_path` | files | files | `carbon-server/src/mcp/tools.rs` |
-| `compose_up` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `compress_paths` | files | files | `carbon-server/src/mcp/tools.rs` |
-| `container_action` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `container_logs` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `container_stats` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `create_backup` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `create_container` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `create_cron_job` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `create_database` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `create_db_user` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `create_deploy_pipeline` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `delete_backup` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `delete_cron_job` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `delete_deploy_pipeline` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `delete_image` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `delete_network` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `delete_path` | files | files | `carbon-server/src/mcp/tools.rs` |
-| `delete_stack` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `delete_tunnel_route` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `delete_volume` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `detect_repo_stack` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `drop_database` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `drop_db_user` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `export_migration_bundle` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `extract_archive` | files | files | `carbon-server/src/mcp/tools.rs` |
-| `get_db_stats` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `get_firewall` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `get_journal` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `get_network_status` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `get_runbook` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `get_security_audit` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `get_server_profile` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `get_site_analytics` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `get_system_info` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `get_waf_hits` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `host_capabilities` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `host_overview` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `host_triage` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `inspect_container` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `kill_db_query` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `kill_job` | exec | exec | `carbon-server/src/mcp/tools.rs` |
-| `list_activity` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_backups` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_containers` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_cron_jobs` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_database_names` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_databases` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_db_processes` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_db_users` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_deploy_pipelines` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_directory` | files | files | `carbon-server/src/mcp/tools.rs` |
-| `list_images` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_installed_packages` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_jobs` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_monitors` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_networks` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_package_updates` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_ports` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_processes` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_services` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_stack_templates` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_stacks` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_tamper_watches` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_tunnel_routes` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_undo_snapshots` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_units` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `list_volumes` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `make_directory` | files | files | `carbon-server/src/mcp/tools.rs` |
-| `move_path` | files | files | `carbon-server/src/mcp/tools.rs` |
-| `patch_file` | files | files | `carbon-server/src/mcp/tools.rs` |
-| `prune_images` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `publish_app` | deploy | - | `carbon-server/src/mcp/tools.rs` |
-| `publish_stack_site` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `publish_tunnel_route` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `pull_image` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `read_file` | files | files | `carbon-server/src/mcp/tools.rs` |
-| `refresh_package_index` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `rollback_deploy` | deploy | - | `carbon-server/src/mcp/tools.rs` |
-| `run_command` | exec | exec | `carbon-server/src/mcp/tools.rs` |
-| `run_cron_job` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `save_tunnel_config` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `search_files` | files | files | `carbon-server/src/mcp/tools.rs` |
-| `service_action` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `set_exposure_mode` | admin | - | `carbon-server/src/mcp/tools.rs` |
-| `set_stack_env` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `signal_process` | admin | - | `carbon-server/src/mcp/tools.rs` |
-| `start_job` | exec | exec | `carbon-server/src/mcp/tools.rs` |
-| `system_power` | admin | - | `carbon-server/src/mcp/tools.rs` |
-| `tail_job_logs` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `test_tunnel` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `trigger_deploy` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `tunnel_bootstrap` | admin | - | `carbon-server/src/mcp/tools.rs` |
-| `tunnel_status` | read | - | `carbon-server/src/mcp/tools.rs` |
-| `unban_ip` | admin | - | `carbon-server/src/mcp/tools.rs` |
-| `undo_change` | deploy | deploy | `carbon-server/src/mcp/tools.rs` |
-| `whoami` | - | - | `carbon-server/src/mcp/tools.rs` |
-| `write_file` | files | files | `carbon-server/src/mcp/tools.rs` |
+| `append_runbook_note` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `apply_firewall_rule` | admin | - | `carbon-server/src/features/mcp/tools.rs` |
+| `ban_ip` | admin | - | `carbon-server/src/features/mcp/tools.rs` |
+| `batch_exec` | exec | exec | `carbon-server/src/features/mcp/tools.rs` |
+| `bulk_delete` | files | files | `carbon-server/src/features/mcp/tools.rs` |
+| `check_dns_propagation` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `chmod_path` | files | files | `carbon-server/src/features/mcp/tools.rs` |
+| `compose_up` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `compress_paths` | files | files | `carbon-server/src/features/mcp/tools.rs` |
+| `container_action` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `container_logs` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `container_stats` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `create_backup` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `create_container` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `create_cron_job` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `create_database` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `create_db_user` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `create_deploy_pipeline` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `delete_backup` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `delete_cron_job` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `delete_deploy_pipeline` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `delete_image` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `delete_network` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `delete_path` | files | files | `carbon-server/src/features/mcp/tools.rs` |
+| `delete_stack` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `delete_tunnel_route` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `delete_volume` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `detect_repo_stack` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `drop_database` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `drop_db_user` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `export_migration_bundle` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `extract_archive` | files | files | `carbon-server/src/features/mcp/tools.rs` |
+| `get_db_stats` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `get_firewall` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `get_journal` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `get_network_status` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `get_runbook` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `get_security_audit` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `get_server_profile` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `get_site_analytics` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `get_system_info` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `get_waf_hits` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `host_capabilities` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `host_overview` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `host_triage` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `inspect_container` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `kill_db_query` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `kill_job` | exec | exec | `carbon-server/src/features/mcp/tools.rs` |
+| `list_activity` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_backups` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_containers` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_cron_jobs` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_database_names` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_databases` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_db_processes` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_db_users` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_deploy_pipelines` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_directory` | files | files | `carbon-server/src/features/mcp/tools.rs` |
+| `list_images` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_installed_packages` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_jobs` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_monitors` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_networks` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_package_updates` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_ports` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_processes` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_services` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_stack_templates` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_stacks` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_tamper_watches` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_tunnel_routes` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_undo_snapshots` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_units` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `list_volumes` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `make_directory` | files | files | `carbon-server/src/features/mcp/tools.rs` |
+| `move_path` | files | files | `carbon-server/src/features/mcp/tools.rs` |
+| `patch_file` | files | files | `carbon-server/src/features/mcp/tools.rs` |
+| `prune_images` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `publish_app` | deploy | - | `carbon-server/src/features/mcp/tools.rs` |
+| `publish_stack_site` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `publish_tunnel_route` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `pull_image` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `read_file` | files | files | `carbon-server/src/features/mcp/tools.rs` |
+| `refresh_package_index` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `rollback_deploy` | deploy | - | `carbon-server/src/features/mcp/tools.rs` |
+| `run_command` | exec | exec | `carbon-server/src/features/mcp/tools.rs` |
+| `run_cron_job` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `save_tunnel_config` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `search_files` | files | files | `carbon-server/src/features/mcp/tools.rs` |
+| `service_action` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `set_exposure_mode` | admin | - | `carbon-server/src/features/mcp/tools.rs` |
+| `set_stack_env` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `signal_process` | admin | - | `carbon-server/src/features/mcp/tools.rs` |
+| `start_job` | exec | exec | `carbon-server/src/features/mcp/tools.rs` |
+| `system_power` | admin | - | `carbon-server/src/features/mcp/tools.rs` |
+| `tail_job_logs` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `test_tunnel` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `trigger_deploy` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `tunnel_bootstrap` | admin | - | `carbon-server/src/features/mcp/tools.rs` |
+| `tunnel_status` | read | - | `carbon-server/src/features/mcp/tools.rs` |
+| `unban_ip` | admin | - | `carbon-server/src/features/mcp/tools.rs` |
+| `undo_change` | deploy | deploy | `carbon-server/src/features/mcp/tools.rs` |
+| `whoami` | - | - | `carbon-server/src/features/mcp/tools.rs` |
+| `write_file` | files | files | `carbon-server/src/features/mcp/tools.rs` |
 
 ## MCP resources
 
@@ -377,17 +377,17 @@
 
 | File | Lines | Tests |
 |---|---|---|
-| `carbon-server/src/mcp/tools.rs` | 3264 | 0 |
+| `carbon-server/src/features/mcp/tools.rs` | 3264 | 0 |
 | `carbon-server/src/features/deploys/deploys.rs` | 2780 | 11 |
 | `carbon-server/src/features/containers/docker.rs` | 2210 | 6 |
 | `carbon-server/src/features/sites/sites.rs` | 1893 | 9 |
 | `carbon-server/src/features/identity/auth.rs` | 1752 | 15 |
 | `carbon-server/src/features/edge/acme.rs` | 1667 | 8 |
-| `carbon-server/src/files.rs` | 1261 | 4 |
+| `carbon-server/src/features/host/files.rs` | 1261 | 4 |
 | `carbon-server/src/features/databases/db_ops.rs` | 1231 | 4 |
 | `carbon-server/src/features/edge/tunnel.rs` | 1196 | 3 |
-| `carbon-server/src/main.rs` | 1025 | 0 |
-| `carbon-server/src/network.rs` | 1000 | 3 |
+| `carbon-server/src/main.rs` | 1024 | 0 |
+| `carbon-server/src/features/host/network.rs` | 1000 | 3 |
 | `carbon-server/src/features/backups/backups.rs` | 908 | 4 |
 | `carbon-server/src/features/catalog/catalog.rs` | 845 | 2 |
 | `carbon-server/src/features/databases/databases.rs` | 813 | 1 |
@@ -397,49 +397,50 @@
 | `carbon-server/src/features/observability/notifications.rs` | 646 | 4 |
 | `carbon-server/src/features/sites/wordpress.rs` | 613 | 2 |
 | `carbon-server/src/features/observability/monitors.rs` | 567 | 1 |
-| `carbon-server/src/mcp/tokens.rs` | 508 | 11 |
-| `carbon-server/src/mcp/approvals.rs` | 449 | 3 |
+| `carbon-server/src/features/mcp/tokens.rs` | 508 | 11 |
+| `carbon-server/src/features/mcp/approvals.rs` | 449 | 3 |
+| `carbon-server/src/features/mcp/oauth.rs` | 437 | 2 |
 | `carbon-server/src/features/security/waf.rs` | 437 | 2 |
-| `carbon-server/src/mcp/oauth.rs` | 437 | 2 |
 | `carbon-server/src/features/security/tamper.rs` | 382 | 1 |
-| `carbon-server/src/updater.rs` | 381 | 4 |
-| `carbon-server/src/mcp/mod.rs` | 373 | 0 |
-| `carbon-server/src/packages.rs` | 367 | 4 |
+| `carbon-server/src/features/host/updater.rs` | 381 | 4 |
+| `carbon-server/src/features/mcp/mod.rs` | 373 | 0 |
+| `carbon-server/src/features/host/packages.rs` | 367 | 4 |
 | `carbon-server/src/features/identity/totp.rs` | 366 | 9 |
-| `carbon-server/src/cron.rs` | 355 | 1 |
+| `carbon-server/src/features/host/cron.rs` | 355 | 1 |
 | `carbon-server/src/features/deploys/detect.rs` | 344 | 3 |
 | `carbon-server/src/features/edge/profile.rs` | 341 | 2 |
-| `carbon-server/src/mcp/exec.rs` | 339 | 0 |
-| `carbon-server/src/mcp/pair.rs` | 331 | 1 |
+| `carbon-server/src/features/mcp/exec.rs` | 339 | 0 |
+| `carbon-server/src/features/mcp/pair.rs` | 331 | 1 |
 | `carbon-server/src/features/identity/sshkeys.rs` | 329 | 5 |
 | `carbon-server/src/features/security/security_audit.rs` | 316 | 1 |
 | `carbon-server/src/features/backups/migration.rs` | 302 | 1 |
 | `carbon-server/src/features/observability/telemetry.rs` | 293 | 0 |
-| `carbon-server/src/mcp/rest.rs` | 254 | 0 |
+| `carbon-server/src/features/mcp/rest.rs` | 254 | 0 |
 | `carbon-server/src/platform/paths.rs` | 254 | 3 |
 | `carbon-server/src/features/observability/metrics.rs` | 235 | 3 |
-| `carbon-server/src/mcp/policy.rs` | 233 | 1 |
+| `carbon-server/src/features/mcp/policy.rs` | 233 | 1 |
 | `carbon-server/src/features/security/fail2ban.rs` | 232 | 1 |
 | `carbon-server/src/features/edge/publish.rs` | 224 | 1 |
-| `carbon-server/src/mcp/jobs.rs` | 220 | 0 |
-| `carbon-server/src/vpn.rs` | 219 | 1 |
+| `carbon-server/src/features/mcp/jobs.rs` | 220 | 0 |
+| `carbon-server/src/features/host/vpn.rs` | 219 | 1 |
 | `carbon-server/src/features/observability/journal.rs` | 215 | 0 |
-| `carbon-server/src/processes.rs` | 214 | 1 |
-| `carbon-server/src/distro.rs` | 212 | 4 |
+| `carbon-server/src/features/host/processes.rs` | 214 | 1 |
+| `carbon-server/src/features/host/distro.rs` | 212 | 4 |
 | `carbon-server/src/store/state_db.rs` | 203 | 2 |
 | `carbon-server/src/features/edge/dns_check.rs` | 202 | 1 |
+| `carbon-server/src/features/host/terminal.rs` | 195 | 0 |
 | `carbon-server/src/features/security/ssh_hardening.rs` | 195 | 1 |
-| `carbon-server/src/terminal.rs` | 195 | 0 |
 | `carbon-server/src/features/sites/site_analytics.rs` | 151 | 1 |
 | `carbon-server/src/features/observability/search.rs` | 137 | 1 |
-| `carbon-server/src/hosts.rs` | 123 | 1 |
+| `carbon-server/src/features/host/hosts.rs` | 123 | 1 |
 | `carbon-server/src/features/observability/activity.rs` | 111 | 0 |
-| `carbon-server/src/mcp/undo.rs` | 101 | 0 |
-| `carbon-server/src/services.rs` | 80 | 0 |
+| `carbon-server/src/features/mcp/undo.rs` | 101 | 0 |
+| `carbon-server/src/features/host/services.rs` | 80 | 0 |
 | `carbon-server/src/app/static_ui.rs` | 61 | 0 |
-| `carbon-server/src/mcp/runbook.rs` | 48 | 0 |
+| `carbon-server/src/features/mcp/runbook.rs` | 48 | 0 |
 | `carbon-server/src/core/log.rs` | 33 | 0 |
-| `carbon-server/src/features/mod.rs` | 14 | 0 |
+| `carbon-server/src/features/mod.rs` | 16 | 0 |
+| `carbon-server/src/features/host/mod.rs` | 14 | 0 |
 | `carbon-server/src/features/observability/mod.rs` | 11 | 0 |
 | `carbon-server/src/features/edge/mod.rs` | 9 | 0 |
 | `carbon-server/src/features/security/mod.rs` | 8 | 0 |
