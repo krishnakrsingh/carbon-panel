@@ -52,11 +52,11 @@ const AppStorePage = React.lazy(() => import('./pages/AppStore').then((m) => ({ 
 const ContainersPage = React.lazy(() => import('./pages/Containers').then((m) => ({ default: m.ContainersPage })));
 const DatabasesPage = React.lazy(() => import('./pages/Databases').then((m) => ({ default: m.DatabasesPage })));
 const AgentsPage = React.lazy(() => import('./pages/Agents').then((m) => ({ default: m.AgentsPage })));
-const FirewallPage = React.lazy(() => import('./pages/SystemPages').then((m) => ({ default: m.FirewallPage })));
-const PackagesPage = React.lazy(() => import('./pages/SystemPages').then((m) => ({ default: m.PackagesPage })));
-const ProcessesPage = React.lazy(() => import('./pages/SystemPages').then((m) => ({ default: m.ProcessesPage })));
-const ServicesPage = React.lazy(() => import('./pages/SystemPages').then((m) => ({ default: m.ServicesPage })));
-const SystemLogsPage = React.lazy(() => import('./pages/SystemPages').then((m) => ({ default: m.SystemLogsPage })));
+const FirewallPage = React.lazy(() => import('./pages/FirewallPage').then((m) => ({ default: m.FirewallPage })));
+const PackagesPage = React.lazy(() => import('./pages/PackagesPage').then((m) => ({ default: m.PackagesPage })));
+const ProcessesPage = React.lazy(() => import('./pages/ProcessesPage').then((m) => ({ default: m.ProcessesPage })));
+const ServicesPage = React.lazy(() => import('./pages/ServicesPage').then((m) => ({ default: m.ServicesPage })));
+const SystemLogsPage = React.lazy(() => import('./pages/SystemLogsPage').then((m) => ({ default: m.SystemLogsPage })));
 const ActivityPage = React.lazy(() => import('./pages/ActivityPage').then((m) => ({ default: m.ActivityPage })));
 const BackupsPage = React.lazy(() => import('./pages/BackupsPage').then((m) => ({ default: m.BackupsPage })));
 const CronPage = React.lazy(() => import('./pages/CronPage').then((m) => ({ default: m.CronPage })));

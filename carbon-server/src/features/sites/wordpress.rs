@@ -123,20 +123,30 @@ async fn wait_http_ok(port: u16, timeout_secs: u64) -> bool {
 }
 
 async fn wp_cli(container: &str, script: &str, envs: &[String]) -> Result<String, String> {
-    // Ensure the phar exists, then run the requested wp-cli command with
-    // credentials passed via environment (never shell-embedded secrets in
-    // the *outer* argv beyond the exec -e values themselves).
-    let mut download = vec![
+    // Ensure the phar exists and passes upstream SHA-512 verification (or an
+    // operator-pinned SHA-256 via CARBON_WP_CLI_SHA256) before executing it.
+    let verify_cmd = if let Ok(pin) = std::env::var("CARBON_WP_CLI_SHA256") {
+        let pin = pin.trim().to_ascii_lowercase();
+        if pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit()) {
+            format!(
+                "test -f /tmp/wp-cli.phar || (curl -fsSL -o /tmp/wp-cli.phar.tmp https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar && echo '{pin}  /tmp/wp-cli.phar.tmp' | sha256sum -c - && mv /tmp/wp-cli.phar.tmp /tmp/wp-cli.phar || (rm -f /tmp/wp-cli.phar.tmp; exit 1))"
+            )
+        } else {
+            return Err("CARBON_WP_CLI_SHA256 must be a 64-character hex digest".to_string());
+        }
+    } else {
+        "test -f /tmp/wp-cli.phar || (curl -fsSL -o /tmp/wp-cli.phar.tmp https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar && curl -fsSL -o /tmp/wp-cli.phar.sha512 https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar.sha512 && echo \"$(cat /tmp/wp-cli.phar.sha512)  /tmp/wp-cli.phar.tmp\" | sha512sum -c - && rm -f /tmp/wp-cli.phar.sha512 && mv /tmp/wp-cli.phar.tmp /tmp/wp-cli.phar || (rm -f /tmp/wp-cli.phar.tmp /tmp/wp-cli.phar.sha512; exit 1))".to_string()
+    };
+    let download = vec![
         "exec".to_string(),
         container.to_string(),
         "sh".to_string(),
         "-c".to_string(),
-        "test -f /tmp/wp-cli.phar || curl -fsSL -o /tmp/wp-cli.phar https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar".to_string(),
+        verify_cmd,
     ];
-    let _ = &mut download;
     match crate::features::containers::run_bounded("docker", &download, 180).await {
         Ok((true, _, _)) => {}
-        Ok((false, _, e)) => return Err(format!("wp-cli download failed: {}", e.trim())),
+        Ok((false, _, e)) => return Err(format!("wp-cli download/verify failed: {}", e.trim())),
         Err(e) => return Err(e),
     }
     let mut args = vec!["exec".to_string()];

@@ -2,6 +2,7 @@
 
 pub mod acme;
 pub mod certs;
+mod certs_pem;
 pub mod dns_check;
 pub mod profile;
 pub mod publish;

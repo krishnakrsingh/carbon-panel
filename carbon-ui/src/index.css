@@ -6,12 +6,38 @@
   --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
+:root {
+  --bg-app: #fafafa;
+  --bg-surface: #ffffff;
+  --bg-subtle: #fafafa;
+  --bg-hover: #f2f2f2;
+  --border-default: #ebebeb;
+  --border-strong: #d4d4d4;
+  --text-primary: #171717;
+  --text-secondary: #4d4d4d;
+  --text-muted: #8f8f8f;
+  --accent: #0070f3;
+}
+
+html.dark {
+  --bg-app: #0a0a0a;
+  --bg-surface: #141414;
+  --bg-subtle: #0f0f0f;
+  --bg-hover: #1f1f1f;
+  --border-default: #262626;
+  --border-strong: #3a3a3a;
+  --text-primary: #ededed;
+  --text-secondary: #c7c7c7;
+  --text-muted: #8f8f8f;
+  --input-border: #2a2a2a;
+}
+
 @layer base {
   html, body, #root {
     height: 100%;
     font-family: var(--font-sans);
-    background-color: #fafafa;
-    color: #171717;
+    background-color: var(--bg-app);
+    color: var(--text-primary);
   }
   button {
     cursor: pointer;
@@ -64,48 +90,36 @@ html.dark .carbon-dots {
   background: #a1a1aa;
 }
 
-/* Dark mode (DASH-08): toggled via `html.dark` and persisted in localStorage. */
-html.dark,
-html.dark body,
-html.dark #root {
-  background-color: #0a0a0a;
-  color: #ededed;
+/* Transitional dark-mode token bindings for pages still using literal hex classes.
+   New/updated components should use CSS variables (--bg-surface, --text-primary, etc.). */
+html.dark {
+  color-scheme: dark;
 }
-html.dark .bg-white {
-  background-color: #141414 !important;
+html.dark :is(.bg-white) {
+  background-color: var(--bg-surface);
 }
-html.dark .bg-\[\#fafafa\],
-html.dark .bg-\[\#fafafa\]\/90,
-html.dark .bg-\[\#f7f7f7\] {
-  background-color: #0f0f0f !important;
+html.dark :is(.bg-\[\#fafafa\], .bg-\[\#fafafa\]\/90, .bg-\[\#f7f7f7\]) {
+  background-color: var(--bg-subtle);
 }
-html.dark .bg-\[\#f2f2f2\],
-html.dark .hover\:bg-\[\#f2f2f2\]:hover,
-html.dark .hover\:bg-\[\#f7f7f7\]:hover,
-html.dark .hover\:bg-\[\#fafafa\]:hover {
-  background-color: #1f1f1f !important;
+html.dark :is(.bg-\[\#f2f2f2\], .hover\:bg-\[\#f2f2f2\]:hover, .hover\:bg-\[\#f7f7f7\]:hover, .hover\:bg-\[\#fafafa\]:hover) {
+  background-color: var(--bg-hover);
 }
-html.dark .border-\[\#ebebeb\],
-html.dark .border-\[\#f5f5f5\],
-html.dark .border-\[\#d4d4d4\] {
-  border-color: #262626 !important;
+html.dark :is(.border-\[\#ebebeb\], .border-\[\#f5f5f5\], .border-\[\#d4d4d4\]) {
+  border-color: var(--border-default);
 }
-html.dark .text-\[\#171717\] {
-  color: #ededed !important;
+html.dark :is(.text-\[\#171717\]) {
+  color: var(--text-primary);
 }
-html.dark .text-\[\#4d4d4d\],
-html.dark .text-\[\#555\] {
-  color: #c7c7c7 !important;
+html.dark :is(.text-\[\#4d4d4d\], .text-\[\#555\]) {
+  color: var(--text-secondary);
 }
-html.dark .text-\[\#666\],
-html.dark .text-\[\#8f8f8f\],
-html.dark .text-\[\#a1a1a1\] {
-  color: #8f8f8f !important;
+html.dark :is(.text-\[\#666\], .text-\[\#8f8f8f\], .text-\[\#a1a1a1\]) {
+  color: var(--text-muted);
 }
 html.dark input,
 html.dark select,
 html.dark textarea {
-  background-color: #0f0f0f;
-  color: #ededed;
-  border-color: #2a2a2a;
+  background-color: var(--bg-subtle);
+  color: var(--text-primary);
+  border-color: var(--input-border);
 }

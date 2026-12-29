@@ -3,6 +3,7 @@
 pub mod cloud_backup;
 pub mod local;
 pub mod migration;
+mod policies;
 
 /// router routes owned by this feature (assembled in `app::router`).
 pub fn router() -> axum::Router<crate::features::identity::auth::AuthState> {
