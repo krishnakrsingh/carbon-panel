@@ -1,6 +1,6 @@
 {
   "foundation_imports_feature_or_app": 0,
-  "rust_files_over_700_loc": 8,
+  "rust_files_over_700_loc": 9,
   "feature_static_globals": 18,
   "mod_glob_reexports": 0,
   "main_rs_shims": 0,

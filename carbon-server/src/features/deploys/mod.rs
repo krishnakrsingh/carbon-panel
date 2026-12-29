@@ -2,6 +2,9 @@
 
 pub mod detect;
 pub mod pipelines;
+mod pipelines_engine;
+mod pipelines_handlers;
+mod pipelines_preview;
 
 /// router routes owned by this feature (assembled in `app::router`).
 pub fn router() -> axum::Router<crate::features::identity::auth::AuthState> {
