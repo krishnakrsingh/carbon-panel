@@ -60,401 +60,16 @@ pub(crate) use platform::paths;
 pub(crate) use store::state_db;
 
 use axum::{
-    body::Body,
-    extract::{DefaultBodyLimit, Request, State},
-    http::{header, HeaderValue},
+    extract::DefaultBodyLimit,
     middleware,
-    response::{IntoResponse, Response},
     routing::{delete, get, post},
-    Json, Router,
+    Router,
 };
-use serde::Serialize;
 use std::net::SocketAddr;
-
-#[derive(Serialize)]
-struct HealthResponse {
-    service: &'static str,
-    version: &'static str,
-    status: &'static str,
-    arch: &'static str,
-    pid: u32,
-    ready: bool,
-    config_ready: bool,
-    docker_ready: bool,
-}
-
-async fn livez() -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "status": "ok" }))
-}
-
-/// Readiness: config file present + parseable, config dir present, and (on
-/// Linux) the Docker socket reachable. 503 when not ready so systemd /
-/// uptime probes don't send traffic at a half-broken panel. Docker absence
-/// alone only degrades `status` — the panel core still serves.
-async fn healthz(State(_auth): State<auth::AuthState>) -> impl IntoResponse {
-    // DB-aware (ARC-01): ready when the config exists in state.redb or as
-    // a parseable legacy JSON file.
-    let config_ready = auth::is_initialized();
-    #[cfg(unix)]
-    let docker_ready = std::path::Path::new("/var/run/docker.sock").exists();
-    #[cfg(not(unix))]
-    let docker_ready = false;
-    let ready = config_ready;
-    let status = if ready && docker_ready {
-        "ok"
-    } else if ready {
-        "degraded"
-    } else {
-        "not_ready"
-    };
-    let code = if ready {
-        axum::http::StatusCode::OK
-    } else {
-        axum::http::StatusCode::SERVICE_UNAVAILABLE
-    };
-    (
-        code,
-        Json(HealthResponse {
-            service: "carbon",
-            version: env!("CARGO_PKG_VERSION"),
-            status,
-            arch: std::env::consts::ARCH,
-            pid: std::process::id(),
-            ready,
-            config_ready,
-            docker_ready,
-        }),
-    )
-}
-
-/// Security headers on every response. CSP allows the self-hosted bundle,
-/// vendored xterm, inline style attributes (React), and the Google Fonts
-/// stylesheet the index page references; everything else is same-origin.
-async fn security_headers(req: Request<Body>, next: middleware::Next) -> Response {
-    let peer = req
-        .extensions()
-        .get::<axum::extract::ConnectInfo<SocketAddr>>()
-        .map(|ci| ci.0.ip());
-    let secure = auth::request_is_secure(req.headers(), peer);
-    let mut resp = next.run(req).await;
-    let headers = resp.headers_mut();
-    let set = |headers: &mut axum::http::HeaderMap, name: &'static str, value: &'static str| {
-        if let Ok(v) = HeaderValue::from_str(value) {
-            headers.insert(name, v);
-        }
-    };
-    set(
-        headers,
-        header::CONTENT_SECURITY_POLICY.as_str(),
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
-         font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; \
-         connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
-    );
-    set(headers, header::X_CONTENT_TYPE_OPTIONS.as_str(), "nosniff");
-    set(headers, header::REFERRER_POLICY.as_str(), "no-referrer");
-    set(headers, "x-frame-options", "DENY");
-    set(
-        headers,
-        "permissions-policy",
-        "camera=(), microphone=(), geolocation=()",
-    );
-    if secure {
-        set(
-            headers,
-            header::STRICT_TRANSPORT_SECURITY.as_str(),
-            "max-age=63072000; includeSubDomains",
-        );
-    }
-    resp
-}
-
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
-    #[cfg(unix)]
-    let terminate = async {
-        if let Ok(mut sig) =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        {
-            let _ = sig.recv().await;
-        }
-    };
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-    tokio::select! {
-        _ = ctrl_c => {}
-        _ = terminate => {}
-    }
-    log::info("shutdown", "signal received, draining connections");
-}
-
-fn run_cli() -> Option<i32> {
-    let args: Vec<String> = std::env::args().collect();
-    let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("serve");
-    match cmd {
-        "serve" => None,
-        "version" => {
-            println!("carbon v{}", env!("CARGO_PKG_VERSION"));
-            Some(0)
-        }
-        "init" => {
-            let mut user = "admin".to_string();
-            let mut password = String::new();
-            let mut bind = "127.0.0.1:18080".to_string();
-            let mut i = 2;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--user" if i + 1 < args.len() => {
-                        user = args[i + 1].clone();
-                        i += 2;
-                    }
-                    "--password" if i + 1 < args.len() => {
-                        password = args[i + 1].clone();
-                        i += 2;
-                    }
-                    "--bind" if i + 1 < args.len() => {
-                        bind = args[i + 1].clone();
-                        i += 2;
-                    }
-                    _ => i += 1,
-                }
-            }
-            if let Err(e) = auth::validate_password(&password) {
-                eprintln!("error: --password {e}");
-                return Some(1);
-            }
-            match auth::validate_username(&user) {
-                Ok(v) => user = v,
-                Err(e) => {
-                    eprintln!("error: --user {e}");
-                    return Some(1);
-                }
-            }
-            if bind.parse::<std::net::SocketAddr>().is_err() {
-                eprintln!("error: --bind '{bind}' is not a valid host:port address");
-                return Some(1);
-            }
-            if auth::is_initialized() {
-                eprintln!(
-                    "error: panel is already initialized ({}); refusing to overwrite it with `init` — use `reset-password` to change the admin password",
-                    auth::config_path().display()
-                );
-                return Some(1);
-            }
-            let mut cfg = auth::default_config(&user, &password);
-            cfg.bind = bind;
-            match auth::save_config(&cfg) {
-                Ok(_) => {
-                    println!(
-                        "Initialized Carbon Panel config for '{user}' at {}",
-                        auth::config_path().display()
-                    );
-                    Some(0)
-                }
-                Err(e) => {
-                    eprintln!("failed to save config: {e}");
-                    Some(1)
-                }
-            }
-        }
-        "reset-password" => {
-            let mut password = String::new();
-            let mut i = 2;
-            while i < args.len() {
-                if args[i] == "--password" && i + 1 < args.len() {
-                    password = args[i + 1].clone();
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-            }
-            if let Err(e) = auth::validate_password(&password) {
-                eprintln!("error: --password {e}");
-                return Some(1);
-            }
-            if !auth::is_initialized() {
-                eprintln!("error: panel is not initialized yet; run `carbon init ...` or complete the web setup wizard");
-                return Some(1);
-            }
-            let state = auth::AuthState::load_or_default();
-            let mut cfg = state
-                .config
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
-            cfg.password_hash = auth::hash_password(&password).expect("hash password");
-            cfg.session_secret = auth::random_hex(32);
-            cfg.session_version = cfg.session_version.wrapping_add(1);
-            match auth::save_config(&cfg) {
-                Ok(_) => {
-                    println!("Password updated for '{}'", cfg.username);
-                    Some(0)
-                }
-                Err(e) => {
-                    eprintln!("failed to save config: {e}");
-                    Some(1)
-                }
-            }
-        }
-        "mcp-token" => Some(run_mcp_token_cli(&args)),
-        _ => {
-            eprintln!("Usage: carbon [serve | version | init --user U --password P --bind ADDR | reset-password --password P | mcp-token <create|list|revoke>]");
-            Some(1)
-        }
-    }
-}
-
-/// Manage MCP bearer tokens from the CLI, mirroring the Settings UI.
-fn run_mcp_token_cli(args: &[String]) -> i32 {
-    let store = mcp::TokenStore::load();
-    match args.get(2).map(|s| s.as_str()).unwrap_or("") {
-        "create" => {
-            let mut name = String::new();
-            let mut scopes: Vec<String> = Vec::new();
-            let mut days: Option<u64> = None;
-            let mut explicit_approval: Option<bool> = None;
-            let mut i = 3;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--name" if i + 1 < args.len() => {
-                        name = args[i + 1].clone();
-                        i += 2;
-                    }
-                    "--scopes" if i + 1 < args.len() => {
-                        scopes = args[i + 1]
-                            .split(',')
-                            .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty())
-                            .collect();
-                        i += 2;
-                    }
-                    "--days" if i + 1 < args.len() => {
-                        days = args[i + 1].parse().ok();
-                        i += 2;
-                    }
-                    "--require-approval" => {
-                        explicit_approval = Some(true);
-                        i += 1;
-                    }
-                    "--no-approval" => {
-                        explicit_approval = Some(false);
-                        i += 1;
-                    }
-                    _ => i += 1,
-                }
-            }
-            if scopes.is_empty() {
-                scopes = vec!["read".to_string()];
-            }
-            let require_approval =
-                mcp::tokens::resolve_require_approval(&scopes, explicit_approval);
-            if !require_approval && mcp::tokens::scopes_require_default_approval(&scopes) {
-                eprintln!(
-                    "warning: --no-approval set for privileged scope(s); this token can run gated tools without operator approval"
-                );
-            }
-            let expires = mcp::TokenStore::expiry_from_days(days);
-            match store.create(&name, scopes, expires, require_approval) {
-                Ok((record, token)) => {
-                    activity::record(
-                        "mcp.token.create",
-                        &format!("CLI created MCP token '{}'", record.name),
-                        "ok",
-                    );
-                    println!("MCP token created for '{}'", record.name);
-                    println!("  id:               {}", record.id);
-                    println!("  scopes:           {}", record.scopes.join(", "));
-                    println!("  require_approval: {}", record.require_approval);
-                    match record.expires_epoch {
-                        Some(exp) => println!("  expires: {exp} (epoch)"),
-                        None => println!("  expires: never"),
-                    }
-                    println!("\nToken (shown once, store it securely):\n{token}\n");
-                    0
-                }
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    1
-                }
-            }
-        }
-        "list" => {
-            let tokens = store.list();
-            if tokens.is_empty() {
-                println!("No MCP tokens yet.");
-                println!("Create one with: carbon mcp-token create --name \"agent\" --scopes read,deploy");
-                return 0;
-            }
-            println!(
-                "{:<14} {:<20} {:<28} {:<8} DISPLAY",
-                "ID", "NAME", "SCOPES", "ACTIVE"
-            );
-            for t in tokens {
-                println!(
-                    "{:<14} {:<20} {:<28} {:<8} {}",
-                    t.id,
-                    t.name,
-                    t.scopes.join(","),
-                    t.is_active(),
-                    t.display
-                );
-            }
-            0
-        }
-        "revoke" => {
-            let mut id = String::new();
-            let mut i = 3;
-            while i < args.len() {
-                if args[i] == "--id" && i + 1 < args.len() {
-                    id = args[i + 1].clone();
-                    i += 2;
-                } else {
-                    if id.is_empty() && !args[i].starts_with("--") {
-                        id = args[i].clone();
-                    }
-                    i += 1;
-                }
-            }
-            if id.is_empty() {
-                eprintln!("error: --id is required");
-                return 1;
-            }
-            match store.revoke(&id) {
-                Ok(true) => {
-                    activity::record(
-                        "mcp.token.revoke",
-                        &format!("CLI revoked MCP token {id}"),
-                        "ok",
-                    );
-                    println!("Revoked MCP token {id}");
-                    0
-                }
-                Ok(false) => {
-                    eprintln!("token not found: {id}");
-                    1
-                }
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    1
-                }
-            }
-        }
-        _ => {
-            eprintln!("Usage: carbon mcp-token <create|list|revoke>");
-            eprintln!(
-                "  create --name NAME [--scopes read,deploy] [--days N] [--require-approval | --no-approval]"
-            );
-            eprintln!("  list");
-            eprintln!("  revoke --id ID");
-            1
-        }
-    }
-}
 
 #[tokio::main]
 async fn main() {
-    if let Some(code) = run_cli() {
+    if let Some(code) = app::cli::run_cli() {
         std::process::exit(code);
     }
 
@@ -481,12 +96,7 @@ async fn main() {
         }
     };
 
-    cron::spawn_scheduler();
-    metrics::spawn_sampler();
-    notifications::spawn_checker();
-    backups::spawn_scheduler();
-    acme::spawn_renewer();
-    monitors::spawn_monitor_loop();
+    app::tasks::spawn_all();
 
     // Install the MCP control plane: shared scoped-token store, guarded exec
     // limits and the agent workspace. Must run before any /mcp route is served.
@@ -970,9 +580,9 @@ async fn main() {
         ));
 
     let app = Router::new()
-        .route("/healthz", get(healthz))
-        .route("/readyz", get(healthz))
-        .route("/livez", get(livez))
+        .route("/healthz", get(app::health::healthz))
+        .route("/readyz", get(app::health::healthz))
+        .route("/livez", get(app::health::livez))
         .route(
             "/api/monitors/status-config",
             get(monitors::get_status_config).put(monitors::update_status_config),
@@ -991,7 +601,7 @@ async fn main() {
         .merge(mcp::router(mcp_state))
         .merge(protected)
         .fallback(ui::static_handler)
-        .layer(middleware::from_fn(security_headers))
+        .layer(middleware::from_fn(app::middleware::security_headers))
         .with_state(auth_state);
 
     let listener = match tokio::net::TcpListener::bind(addr).await {
@@ -1012,7 +622,7 @@ async fn main() {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal());
+    .with_graceful_shutdown(app::tasks::shutdown_signal());
     match server.await {
         Ok(()) => log::info("shutdown", "server stopped cleanly"),
         Err(e) => {

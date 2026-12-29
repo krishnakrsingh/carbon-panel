@@ -1,0 +1,267 @@
+//! Subcommands parsed before serving: `serve` (default), `version`,
+//! `init`, and the MCP token management commands.
+
+use crate::{activity, auth, mcp};
+
+pub fn run_cli() -> Option<i32> {
+    let args: Vec<String> = std::env::args().collect();
+    let cmd = args.get(1).map(|s| s.as_str()).unwrap_or("serve");
+    match cmd {
+        "serve" => None,
+        "version" => {
+            println!("carbon v{}", env!("CARGO_PKG_VERSION"));
+            Some(0)
+        }
+        "init" => {
+            let mut user = "admin".to_string();
+            let mut password = String::new();
+            let mut bind = "127.0.0.1:18080".to_string();
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--user" if i + 1 < args.len() => {
+                        user = args[i + 1].clone();
+                        i += 2;
+                    }
+                    "--password" if i + 1 < args.len() => {
+                        password = args[i + 1].clone();
+                        i += 2;
+                    }
+                    "--bind" if i + 1 < args.len() => {
+                        bind = args[i + 1].clone();
+                        i += 2;
+                    }
+                    _ => i += 1,
+                }
+            }
+            if let Err(e) = auth::validate_password(&password) {
+                eprintln!("error: --password {e}");
+                return Some(1);
+            }
+            match auth::validate_username(&user) {
+                Ok(v) => user = v,
+                Err(e) => {
+                    eprintln!("error: --user {e}");
+                    return Some(1);
+                }
+            }
+            if bind.parse::<std::net::SocketAddr>().is_err() {
+                eprintln!("error: --bind '{bind}' is not a valid host:port address");
+                return Some(1);
+            }
+            if auth::is_initialized() {
+                eprintln!(
+                    "error: panel is already initialized ({}); refusing to overwrite it with `init` — use `reset-password` to change the admin password",
+                    auth::config_path().display()
+                );
+                return Some(1);
+            }
+            let mut cfg = auth::default_config(&user, &password);
+            cfg.bind = bind;
+            match auth::save_config(&cfg) {
+                Ok(_) => {
+                    println!(
+                        "Initialized Carbon Panel config for '{user}' at {}",
+                        auth::config_path().display()
+                    );
+                    Some(0)
+                }
+                Err(e) => {
+                    eprintln!("failed to save config: {e}");
+                    Some(1)
+                }
+            }
+        }
+        "reset-password" => {
+            let mut password = String::new();
+            let mut i = 2;
+            while i < args.len() {
+                if args[i] == "--password" && i + 1 < args.len() {
+                    password = args[i + 1].clone();
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if let Err(e) = auth::validate_password(&password) {
+                eprintln!("error: --password {e}");
+                return Some(1);
+            }
+            if !auth::is_initialized() {
+                eprintln!("error: panel is not initialized yet; run `carbon init ...` or complete the web setup wizard");
+                return Some(1);
+            }
+            let state = auth::AuthState::load_or_default();
+            let mut cfg = state
+                .config
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            cfg.password_hash = auth::hash_password(&password).expect("hash password");
+            cfg.session_secret = auth::random_hex(32);
+            cfg.session_version = cfg.session_version.wrapping_add(1);
+            match auth::save_config(&cfg) {
+                Ok(_) => {
+                    println!("Password updated for '{}'", cfg.username);
+                    Some(0)
+                }
+                Err(e) => {
+                    eprintln!("failed to save config: {e}");
+                    Some(1)
+                }
+            }
+        }
+        "mcp-token" => Some(run_mcp_token_cli(&args)),
+        _ => {
+            eprintln!("Usage: carbon [serve | version | init --user U --password P --bind ADDR | reset-password --password P | mcp-token <create|list|revoke>]");
+            Some(1)
+        }
+    }
+}
+
+/// Manage MCP bearer tokens from the CLI, mirroring the Settings UI.
+fn run_mcp_token_cli(args: &[String]) -> i32 {
+    let store = mcp::TokenStore::load();
+    match args.get(2).map(|s| s.as_str()).unwrap_or("") {
+        "create" => {
+            let mut name = String::new();
+            let mut scopes: Vec<String> = Vec::new();
+            let mut days: Option<u64> = None;
+            let mut explicit_approval: Option<bool> = None;
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--name" if i + 1 < args.len() => {
+                        name = args[i + 1].clone();
+                        i += 2;
+                    }
+                    "--scopes" if i + 1 < args.len() => {
+                        scopes = args[i + 1]
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        i += 2;
+                    }
+                    "--days" if i + 1 < args.len() => {
+                        days = args[i + 1].parse().ok();
+                        i += 2;
+                    }
+                    "--require-approval" => {
+                        explicit_approval = Some(true);
+                        i += 1;
+                    }
+                    "--no-approval" => {
+                        explicit_approval = Some(false);
+                        i += 1;
+                    }
+                    _ => i += 1,
+                }
+            }
+            if scopes.is_empty() {
+                scopes = vec!["read".to_string()];
+            }
+            let require_approval =
+                mcp::tokens::resolve_require_approval(&scopes, explicit_approval);
+            if !require_approval && mcp::tokens::scopes_require_default_approval(&scopes) {
+                eprintln!(
+                    "warning: --no-approval set for privileged scope(s); this token can run gated tools without operator approval"
+                );
+            }
+            let expires = mcp::TokenStore::expiry_from_days(days);
+            match store.create(&name, scopes, expires, require_approval) {
+                Ok((record, token)) => {
+                    activity::record(
+                        "mcp.token.create",
+                        &format!("CLI created MCP token '{}'", record.name),
+                        "ok",
+                    );
+                    println!("MCP token created for '{}'", record.name);
+                    println!("  id:               {}", record.id);
+                    println!("  scopes:           {}", record.scopes.join(", "));
+                    println!("  require_approval: {}", record.require_approval);
+                    match record.expires_epoch {
+                        Some(exp) => println!("  expires: {exp} (epoch)"),
+                        None => println!("  expires: never"),
+                    }
+                    println!("\nToken (shown once, store it securely):\n{token}\n");
+                    0
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    1
+                }
+            }
+        }
+        "list" => {
+            let tokens = store.list();
+            if tokens.is_empty() {
+                println!("No MCP tokens yet.");
+                println!("Create one with: carbon mcp-token create --name \"agent\" --scopes read,deploy");
+                return 0;
+            }
+            println!(
+                "{:<14} {:<20} {:<28} {:<8} DISPLAY",
+                "ID", "NAME", "SCOPES", "ACTIVE"
+            );
+            for t in tokens {
+                println!(
+                    "{:<14} {:<20} {:<28} {:<8} {}",
+                    t.id,
+                    t.name,
+                    t.scopes.join(","),
+                    t.is_active(),
+                    t.display
+                );
+            }
+            0
+        }
+        "revoke" => {
+            let mut id = String::new();
+            let mut i = 3;
+            while i < args.len() {
+                if args[i] == "--id" && i + 1 < args.len() {
+                    id = args[i + 1].clone();
+                    i += 2;
+                } else {
+                    if id.is_empty() && !args[i].starts_with("--") {
+                        id = args[i].clone();
+                    }
+                    i += 1;
+                }
+            }
+            if id.is_empty() {
+                eprintln!("error: --id is required");
+                return 1;
+            }
+            match store.revoke(&id) {
+                Ok(true) => {
+                    activity::record(
+                        "mcp.token.revoke",
+                        &format!("CLI revoked MCP token {id}"),
+                        "ok",
+                    );
+                    println!("Revoked MCP token {id}");
+                    0
+                }
+                Ok(false) => {
+                    eprintln!("token not found: {id}");
+                    1
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    1
+                }
+            }
+        }
+        _ => {
+            eprintln!("Usage: carbon mcp-token <create|list|revoke>");
+            eprintln!(
+                "  create --name NAME [--scopes read,deploy] [--days N] [--require-approval | --no-approval]"
+            );
+            eprintln!("  list");
+            eprintln!("  revoke --id ID");
+            1
+        }
+    }
+}
