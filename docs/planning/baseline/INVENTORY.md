@@ -5,7 +5,7 @@
 - REST routes: **234**
 - MCP tools: **104**
 - MCP resources/templates: **13**
-- Rust files scanned: **68**
+- Rust files scanned: **70**
 
 ## REST routes
 
@@ -379,7 +379,7 @@
 |---|---|---|
 | `carbon-server/src/mcp/tools.rs` | 3264 | 0 |
 | `carbon-server/src/deploys.rs` | 2780 | 11 |
-| `carbon-server/src/docker.rs` | 2210 | 6 |
+| `carbon-server/src/features/containers/docker.rs` | 2210 | 6 |
 | `carbon-server/src/sites.rs` | 1893 | 9 |
 | `carbon-server/src/features/identity/auth.rs` | 1752 | 15 |
 | `carbon-server/src/acme.rs` | 1667 | 8 |
@@ -389,7 +389,7 @@
 | `carbon-server/src/main.rs` | 1025 | 0 |
 | `carbon-server/src/network.rs` | 1000 | 3 |
 | `carbon-server/src/backups.rs` | 908 | 4 |
-| `carbon-server/src/catalog.rs` | 845 | 2 |
+| `carbon-server/src/features/catalog/catalog.rs` | 845 | 2 |
 | `carbon-server/src/databases.rs` | 813 | 1 |
 | `carbon-server/src/certs.rs` | 745 | 9 |
 | `carbon-server/src/cloud_backup.rs` | 699 | 1 |
@@ -439,9 +439,11 @@
 | `carbon-server/src/app/static_ui.rs` | 61 | 0 |
 | `carbon-server/src/mcp/runbook.rs` | 48 | 0 |
 | `carbon-server/src/core/log.rs` | 33 | 0 |
+| `carbon-server/src/features/mod.rs` | 7 | 0 |
 | `carbon-server/src/app/mod.rs` | 6 | 0 |
 | `carbon-server/src/features/identity/mod.rs` | 6 | 0 |
 | `carbon-server/src/core/mod.rs` | 5 | 0 |
-| `carbon-server/src/features/mod.rs` | 5 | 0 |
 | `carbon-server/src/platform/mod.rs` | 5 | 0 |
 | `carbon-server/src/store/mod.rs` | 5 | 0 |
+| `carbon-server/src/features/catalog/mod.rs` | 4 | 0 |
+| `carbon-server/src/features/containers/mod.rs` | 4 | 0 |

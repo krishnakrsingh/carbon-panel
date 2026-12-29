@@ -1,7 +1,6 @@
 mod acme;
 mod activity;
 mod backups;
-mod catalog;
 mod certs;
 mod cloud_backup;
 mod cron;
@@ -11,7 +10,6 @@ mod deploys;
 mod detect;
 mod distro;
 mod dns_check;
-mod docker;
 mod doctor;
 mod fail2ban;
 mod files;
@@ -54,6 +52,8 @@ mod store;
 
 pub(crate) use app::static_ui as ui;
 pub(crate) use core::log;
+pub(crate) use features::catalog::catalog;
+pub(crate) use features::containers::docker;
 pub(crate) use features::identity::auth;
 pub(crate) use features::identity::sshkeys;
 pub(crate) use features::identity::totp;
