@@ -324,18 +324,13 @@ pub async fn upsert_preview(
 ) -> impl IntoResponse {
     let mut list = load_pipelines();
     let Some(pos) = list.iter().position(|p| p.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "pipeline not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("pipeline not found").into_response();
     };
     if !list[pos].preview_enabled {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "preview deployments are not enabled on this pipeline" })),
+        return crate::core::error::CarbonError::bad_request(
+            "preview deployments are not enabled on this pipeline",
         )
-            .into_response();
+        .into_response();
     }
     let destroy = matches!(
         req.action
@@ -354,11 +349,7 @@ pub async fn upsert_preview(
                 )
                     .into_response()
             }
-            Err(e) => (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": e })),
-            )
-                .into_response(),
+            Err(e) => crate::core::error::CarbonError::bad_request(e).into_response(),
         };
     }
     let head_ref = req
@@ -381,11 +372,7 @@ pub async fn upsert_preview(
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::bad_gateway(e).into_response(),
     }
 }
 
@@ -396,21 +383,14 @@ pub async fn webhook_deploy(
 ) -> impl IntoResponse {
     let list = load_pipelines();
     let Some(target) = list.iter().find(|p| p.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "pipeline not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("pipeline not found").into_response();
     };
     let sig = headers
         .get("x-hub-signature-256")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     if !verify_github_signature(&target.webhook_secret, &body, sig) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": "invalid webhook signature" })),
-        )
+        return crate::core::error::CarbonError::unauthorized("invalid webhook signature")
             .into_response();
     }
     // PR preview routing (DEP-04): when previews are enabled and this is a
@@ -550,11 +530,7 @@ pub async fn detect_repo_url(
 pub async fn detect_deploy(Json(req): Json<DetectDeployRequest>) -> impl IntoResponse {
     match detect_repo_url(&req.repo_url, req.branch.as_deref()).await {
         Ok(d) => (StatusCode::OK, Json(serde_json::json!(d))).into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::bad_request(e).into_response(),
     }
 }
 
@@ -661,10 +637,6 @@ pub async fn rollback_deploy(AxumPath(id): AxumPath<String>) -> impl IntoRespons
             Json(serde_json::json!(redacted_pipeline(p))),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::bad_request(e).into_response(),
     }
 }

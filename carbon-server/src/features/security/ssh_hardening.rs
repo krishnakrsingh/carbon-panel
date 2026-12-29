@@ -3,7 +3,7 @@
 //! auth if zero `authorized_keys` exist (lockout guard), validates with
 //! `sshd -t`, and rolls back automatically on failure.
 
-use axum::{http::StatusCode, response::IntoResponse, Json};
+use axum::{response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::PathBuf};
 
@@ -108,23 +108,11 @@ pub async fn get_ssh_hardening() -> impl IntoResponse {
 pub async fn apply_ssh_hardening(Json(cfg): Json<SshHardeningConfig>) -> impl IntoResponse {
     let keys = authorized_keys_count();
     if !cfg.password_auth && keys == 0 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": "Refusing to disable SSH password auth: 0 authorized_keys found (lockout guard). Add an SSH public key first."
-            })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("Refusing to disable SSH password auth: 0 authorized_keys found (lockout guard). Add an SSH public key first.").into_response();
     }
     let rendered = match render_dropin(&cfg) {
         Ok(r) => r,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": e })),
-            )
-                .into_response()
-        }
+        Err(e) => return crate::core::error::CarbonError::bad_request(e).into_response(),
     };
     let path = dropin_path();
     let prev = fs::read_to_string(&path).ok();
@@ -132,11 +120,7 @@ pub async fn apply_ssh_hardening(Json(cfg): Json<SshHardeningConfig>) -> impl In
         let _ = fs::create_dir_all(p);
     }
     if let Err(e) = crate::platform::paths::atomic_write(&path, &rendered) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e.to_string()).into_response();
     }
     if let Ok((ok, _, stderr)) =
         crate::core::exec::run_bounded("sshd", &["-t".to_string()], 15).await

@@ -1,12 +1,12 @@
 {
   "foundation_imports_feature_or_app": 0,
-  "rust_files_over_700_loc": 9,
+  "rust_files_over_700_loc": 7,
   "feature_static_globals": 18,
   "mod_glob_reexports": 0,
   "main_rs_shims": 0,
   "duplicate_now_secs": 0,
   "command_new_outside_exec_platform": 94,
-  "raw_error_json_literals": 499,
+  "raw_error_json_literals": 131,
   "ui_explicit_any": 396,
   "ui_direct_page_api_calls": 251
 }

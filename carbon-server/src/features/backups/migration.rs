@@ -45,11 +45,7 @@ pub async fn export_migration_bundle() -> impl IntoResponse {
     let stage_dir = backup_dir.join(format!(".export-{ts}"));
     let _ = fs::remove_dir_all(&stage_dir);
     if let Err(e) = fs::create_dir_all(&stage_dir) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e.to_string()).into_response();
     }
     let mut members = Vec::new();
     let mut present_files = Vec::new();
@@ -81,11 +77,7 @@ pub async fn export_migration_bundle() -> impl IntoResponse {
         serde_json::to_string_pretty(&manifest).unwrap_or_default(),
     ) {
         let _ = fs::remove_dir_all(&stage_dir);
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e.to_string()).into_response();
     }
     present_files.push("migration-manifest.json".to_string());
 
@@ -121,15 +113,11 @@ pub async fn export_migration_bundle() -> impl IntoResponse {
             }))
             .into_response()
         }
-        Ok(Ok(o)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim() })),
-        )
-            .into_response(),
-        _ => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "failed to build migration archive" })),
-        )
+        Ok(Ok(o)) => {
+            crate::core::error::CarbonError::internal(String::from_utf8_lossy(&o.stderr).trim())
+                .into_response()
+        }
+        _ => crate::core::error::CarbonError::internal("failed to build migration archive")
             .into_response(),
     }
 }
@@ -152,10 +140,7 @@ pub fn is_allowed_migration_member(name: &str) -> bool {
 /// Validates every archive entry against `MIGRATION_FILES` before extracting.
 pub async fn import_migration_bundle(body: Bytes) -> impl IntoResponse {
     if body.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "empty migration bundle" })),
-        )
+        return crate::core::error::CarbonError::bad_request("empty migration bundle")
             .into_response();
     }
     if body.len() > 32 * 1024 * 1024 {
@@ -175,11 +160,7 @@ pub async fn import_migration_bundle(body: Bytes) -> impl IntoResponse {
     let _ = fs::create_dir_all(cfg_dir);
     let tmp_path = backup_dir.join(format!(".import-migration-{ts}.tar.gz"));
     if let Err(e) = fs::write(&tmp_path, &body) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e.to_string()).into_response();
     }
     let tmp_str = tmp_path.to_string_lossy().to_string();
     let list_out =
@@ -193,20 +174,13 @@ pub async fn import_migration_bundle(body: Bytes) -> impl IntoResponse {
             .collect(),
         _ => {
             let _ = fs::remove_file(&tmp_path);
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "invalid tar.gz archive" })),
-            )
+            return crate::core::error::CarbonError::bad_request("invalid tar.gz archive")
                 .into_response();
         }
     };
     if members.is_empty() {
         let _ = fs::remove_file(&tmp_path);
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "archive is empty" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("archive is empty").into_response();
     }
     for m in &members {
         if !is_allowed_migration_member(m) {
@@ -272,15 +246,11 @@ pub async fn import_migration_bundle(body: Bytes) -> impl IntoResponse {
             )
                 .into_response()
         }
-        Ok(Ok(o)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim() })),
-        )
-            .into_response(),
-        _ => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "failed to extract migration bundle" })),
-        )
+        Ok(Ok(o)) => {
+            crate::core::error::CarbonError::internal(String::from_utf8_lossy(&o.stderr).trim())
+                .into_response()
+        }
+        _ => crate::core::error::CarbonError::internal("failed to extract migration bundle")
             .into_response(),
     }
 }

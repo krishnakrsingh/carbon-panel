@@ -157,29 +157,16 @@ pub async fn list_files(Query(q): Query<PathQuery>) -> impl IntoResponse {
 
 pub async fn read_file(Query(q): Query<PathQuery>) -> impl IntoResponse {
     let Some(raw_path) = q.path else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "missing path" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("missing path").into_response();
     };
     let target = PathBuf::from(&raw_path);
     if !is_safe_path(&target) || !target.is_file() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid or missing file" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid or missing file")
             .into_response();
     }
     let meta = match tokio::fs::metadata(&target).await {
         Ok(m) => m,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": e.to_string() })),
-            )
-                .into_response()
-        }
+        Err(e) => return crate::core::error::CarbonError::internal(e.to_string()).into_response(),
     };
     if meta.len() > 2 * 1024 * 1024 {
         return (
@@ -197,18 +184,10 @@ pub async fn read_file(Query(q): Query<PathQuery>) -> impl IntoResponse {
 pub async fn write_file(Json(body): Json<WriteFileBody>) -> impl IntoResponse {
     let target = PathBuf::from(&body.path);
     if is_protected_canonical(&target) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "protected system path" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::forbidden("protected system path").into_response();
     }
     if !is_safe_path(&target) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid path" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid path").into_response();
     }
     if let Some(parent) = target.parent() {
         let _ = tokio::fs::create_dir_all(parent).await;
@@ -225,37 +204,20 @@ pub async fn upload_file(Query(q): Query<UploadQuery>, body: Body) -> impl IntoR
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
     if clean_name.is_empty() || clean_name == "." || clean_name == ".." {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid filename" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid filename").into_response();
     }
     let dir = PathBuf::from(&q.dir);
     if is_protected_canonical(&dir) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "protected system path" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::forbidden("protected system path").into_response();
     }
     if !is_safe_path(&dir) || !dir.is_dir() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid target directory" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid target directory")
             .into_response();
     }
     let dest = dir.join(&clean_name);
     let mut file = match tokio::fs::File::create(&dest).await {
         Ok(f) => f,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": e.to_string() })),
-            )
-                .into_response()
-        }
+        Err(e) => return crate::core::error::CarbonError::internal(e.to_string()).into_response(),
     };
     let mut stream = body.into_data_stream();
     let mut written: u64 = 0;
@@ -263,11 +225,7 @@ pub async fn upload_file(Query(q): Query<UploadQuery>, body: Body) -> impl IntoR
         let bytes = match chunk {
             Ok(b) => b,
             Err(e) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "error": e.to_string() })),
-                )
-                    .into_response()
+                return crate::core::error::CarbonError::bad_request(e.to_string()).into_response()
             }
         };
         written += bytes.len() as u64;
@@ -280,11 +238,7 @@ pub async fn upload_file(Query(q): Query<UploadQuery>, body: Body) -> impl IntoR
                 .into_response();
         }
         if let Err(e) = file.write_all(&bytes).await {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": e.to_string() })),
-            )
-                .into_response();
+            return crate::core::error::CarbonError::internal(e.to_string()).into_response();
         }
     }
     let _ = file.flush().await;
@@ -298,17 +252,10 @@ pub async fn upload_file(Query(q): Query<UploadQuery>, body: Body) -> impl IntoR
 pub async fn compress_files(Json(body): Json<CompressBody>) -> impl IntoResponse {
     let out_path = PathBuf::from(&body.output);
     if is_protected_canonical(&out_path) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "protected system path" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::forbidden("protected system path").into_response();
     }
     if body.paths.is_empty() || !is_safe_path(&out_path) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid paths or output" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid paths or output")
             .into_response();
     }
     for p in &body.paths {
@@ -356,17 +303,10 @@ pub async fn extract_archive(Json(body): Json<ExtractBody>) -> impl IntoResponse
     let src = PathBuf::from(&body.path);
     let dst = PathBuf::from(&body.dest);
     if is_protected_canonical(&dst) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "protected system path" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::forbidden("protected system path").into_response();
     }
     if !is_safe_path(&src) || !src.is_file() || !is_safe_path(&dst) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid archive or destination" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid archive or destination")
             .into_response();
     }
     let _ = fs::create_dir_all(&dst);
@@ -379,18 +319,9 @@ pub async fn extract_archive(Json(body): Json<ExtractBody>) -> impl IntoResponse
     .await;
     match validation {
         Ok(Ok(())) => {}
-        Ok(Err(e)) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": e })),
-            )
-                .into_response()
-        }
+        Ok(Err(e)) => return crate::core::error::CarbonError::bad_request(e).into_response(),
         Err(_) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "archive validation failed" })),
-            )
+            return crate::core::error::CarbonError::internal("archive validation failed")
                 .into_response()
         }
     }
@@ -417,18 +348,10 @@ pub async fn extract_archive(Json(body): Json<ExtractBody>) -> impl IntoResponse
 pub async fn mkdir(Json(body): Json<MkdirBody>) -> impl IntoResponse {
     let target = PathBuf::from(&body.path);
     if is_protected_canonical(&target) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "protected system path" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::forbidden("protected system path").into_response();
     }
     if !is_safe_path(&target) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid path" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid path").into_response();
     }
     match tokio::fs::create_dir_all(&target).await {
         Ok(_) => (
@@ -436,11 +359,7 @@ pub async fn mkdir(Json(body): Json<MkdirBody>) -> impl IntoResponse {
             Json(serde_json::json!({ "status": "ok", "path": body.path })),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e.to_string()).into_response(),
     }
 }
 
@@ -448,18 +367,10 @@ pub async fn rename_path(Json(body): Json<RenameBody>) -> impl IntoResponse {
     let from = PathBuf::from(&body.from);
     let to = PathBuf::from(&body.to);
     if is_protected_canonical(&from) || is_protected_canonical(&to) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "protected system path" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::forbidden("protected system path").into_response();
     }
     if !is_safe_path(&from) || !is_safe_path(&to) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid path" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid path").into_response();
     }
     match tokio::fs::rename(&from, &to).await {
         Ok(_) => (
@@ -467,11 +378,7 @@ pub async fn rename_path(Json(body): Json<RenameBody>) -> impl IntoResponse {
             Json(serde_json::json!({ "status": "ok", "from": body.from, "to": body.to })),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e.to_string()).into_response(),
     }
 }
 
@@ -482,10 +389,7 @@ pub async fn search_files(Query(q): Query<SearchQuery>) -> impl IntoResponse {
     let needle = q.q.to_ascii_lowercase();
     let root = PathBuf::from(&base);
     if !is_safe_path(&root) || !root.is_dir() || needle.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid search parameters" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid search parameters")
             .into_response();
     }
     let mut matches = Vec::new();
@@ -571,25 +475,14 @@ pub async fn download_file(Query(q): Query<PathQuery>) -> impl IntoResponse {
 
 pub async fn delete_path(Query(q): Query<PathQuery>) -> impl IntoResponse {
     let Some(raw_path) = q.path else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "missing path" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("missing path").into_response();
     };
     let target = PathBuf::from(&raw_path);
     if raw_path.trim_end_matches('/').is_empty() || is_protected_canonical(&target) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "protected system path" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::forbidden("protected system path").into_response();
     }
     if !is_safe_path(&target) || !target.exists() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid or missing path" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid or missing path")
             .into_response();
     }
     let res = move_to_trash(&target).await;
@@ -606,11 +499,7 @@ pub async fn delete_path(Query(q): Query<PathQuery>) -> impl IntoResponse {
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
@@ -628,33 +517,19 @@ pub struct ChmodBody {
 pub async fn chmod_path(Json(body): Json<ChmodBody>) -> impl IntoResponse {
     let target = PathBuf::from(&body.path);
     if is_protected_canonical(&target) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "protected system path" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::forbidden("protected system path").into_response();
     }
     if !is_safe_path(&target) || !target.exists() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid or missing path" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid or missing path")
             .into_response();
     }
     let mode = body.mode.trim();
     if mode.len() < 3 || mode.len() > 4 || !mode.chars().all(|c| ('0'..='7').contains(&c)) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "mode must be octal e.g. 0644 or 755" })),
-        )
+        return crate::core::error::CarbonError::bad_request("mode must be octal e.g. 0644 or 755")
             .into_response();
     }
     let Ok(parsed) = u32::from_str_radix(mode, 8) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid octal mode" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid octal mode").into_response();
     };
     #[cfg(unix)]
     {
@@ -672,11 +547,7 @@ pub async fn chmod_path(Json(body): Json<ChmodBody>) -> impl IntoResponse {
                 )
                     .into_response()
             }
-            Err(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": e.to_string() })),
-            )
-                .into_response(),
+            Err(e) => crate::core::error::CarbonError::internal(e.to_string()).into_response(),
         }
     }
     #[cfg(not(unix))]

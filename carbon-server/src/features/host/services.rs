@@ -55,10 +55,7 @@ pub async fn service_action(
     AxumPath((name, action)): AxumPath<(String, String)>,
 ) -> impl IntoResponse {
     if !CANDIDATE_SERVICES.contains(&name.as_str()) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "service not in allowlist" })),
-        )
+        return crate::core::error::CarbonError::forbidden("service not in allowlist")
             .into_response();
     }
     if !["start", "stop", "restart"].contains(&action.as_str()) {

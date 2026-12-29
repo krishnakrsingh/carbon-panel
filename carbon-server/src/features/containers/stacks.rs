@@ -17,29 +17,17 @@ pub async fn compose_deploy(Json(body): Json<ComposeDeployRequest>) -> impl Into
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid stack name" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid stack name").into_response();
     }
     let dir = format!("{}/{name}", crate::platform::paths::compose_dir().display());
     if let Err(e) = std::fs::create_dir_all(&dir) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e.to_string()).into_response();
     }
     let file = format!("{dir}/compose.yml");
     if let Err(e) =
         crate::platform::paths::atomic_write(std::path::Path::new(&file), body.yaml.as_bytes())
     {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e.to_string()).into_response();
     }
     let mut compose_args = vec!["compose".to_string(), "-f".to_string(), file.clone()];
     let env_path = format!("{dir}/.env");
@@ -68,11 +56,7 @@ pub async fn compose_deploy(Json(body): Json<ComposeDeployRequest>) -> impl Into
                 &format!("deploy failed for {name}"),
                 "error",
             );
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": stderr })),
-            )
-                .into_response()
+            crate::core::error::CarbonError::internal(stderr).into_response()
         }
         Err(e) => {
             crate::features::observability::activity::record(
@@ -80,11 +64,7 @@ pub async fn compose_deploy(Json(body): Json<ComposeDeployRequest>) -> impl Into
                 &format!("deploy failed for {name}: {e}"),
                 "error",
             );
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": e })),
-            )
-                .into_response()
+            crate::core::error::CarbonError::internal(e).into_response()
         }
     }
 }
@@ -135,11 +115,7 @@ pub async fn delete_stack(AxumPath(name): AxumPath<String>) -> impl IntoResponse
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid stack name" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid stack name").into_response();
     }
     let dir = format!("{}/{name}", crate::platform::paths::compose_dir().display());
     let file = if std::path::Path::new(&format!("{dir}/compose.yml")).exists() {
@@ -248,11 +224,7 @@ pub async fn set_stack_env(
     Json(body): Json<StackEnvBody>,
 ) -> impl IntoResponse {
     if !valid_stack_name(&name) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid stack name" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid stack name").into_response();
     }
     // Deliberately no "stack must exist" check: the App Store saves the
     // write-only .env *before* `compose/deploy` writes compose.yml (the
@@ -261,21 +233,11 @@ pub async fn set_stack_env(
     // preserves the .env. An env-only directory is not listed as a stack
     // until its compose file lands.
     if body.env.trim().is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "env content is empty; refusing to erase existing stack env (type KEY=value lines to replace)" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("env content is empty; refusing to erase existing stack env (type KEY=value lines to replace)").into_response();
     }
     let keys = match validate_env_content(&body.env) {
         Ok(k) => k,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": e })),
-            )
-                .into_response()
-        }
+        Err(e) => return crate::core::error::CarbonError::bad_request(e).into_response(),
     };
     let mut content = body.env.clone();
     if !content.is_empty() && !content.ends_with('\n') {
@@ -294,22 +256,14 @@ pub async fn set_stack_env(
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
 /// `GET /api/docker/stacks/{name}/env` — key names only, never values.
 pub async fn stack_env_keys(AxumPath(name): AxumPath<String>) -> impl IntoResponse {
     if !valid_stack_name(&name) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid stack name" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid stack name").into_response();
     }
     let path = stack_env_path(&name);
     let keys = if path.exists() {
@@ -338,11 +292,10 @@ pub async fn publish_stack_site(
         || !crate::features::sites::vhosts::is_valid_domain(&domain)
         || body.port == 0
     {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "valid stack name, domain and port 1-65535 required" })),
+        return crate::core::error::CarbonError::bad_request(
+            "valid stack name, domain and port 1-65535 required",
         )
-            .into_response();
+        .into_response();
     }
     let resp = crate::features::sites::vhosts::create_site(Json(
         crate::features::sites::vhosts::CreateSiteBody {
@@ -416,18 +369,10 @@ pub async fn update_stack_yaml(
     Json(body): Json<StackYamlBody>,
 ) -> impl IntoResponse {
     if !valid_stack_name(&name) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid stack name" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid stack name").into_response();
     }
     let Some(file) = stack_yaml_file(&name) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "stack not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("stack not found").into_response();
     };
     // BKP-02: the previous YAML is the rollback point for a critical config
     // edit — keep a timestamped copy in the backup dir before overwriting.
@@ -448,18 +393,13 @@ pub async fn update_stack_yaml(
         })
         .filter(|p| p.exists());
     if body.yaml.trim().is_empty() || body.yaml.len() > 256 * 1024 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "yaml must be non-empty and <= 256 KiB" })),
+        return crate::core::error::CarbonError::bad_request(
+            "yaml must be non-empty and <= 256 KiB",
         )
-            .into_response();
+        .into_response();
     }
     if let Err(e) = crate::platform::paths::atomic_write(&file, &body.yaml) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e.to_string()).into_response();
     }
     let mut output = String::new();
     if body.redeploy {
@@ -491,11 +431,7 @@ pub async fn update_stack_yaml(
                 }
             }
             Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": e })),
-                )
-                    .into_response();
+                return crate::core::error::CarbonError::internal(e).into_response();
             }
         }
     }
@@ -520,18 +456,10 @@ pub async fn stack_action(
     AxumPath((name, action)): AxumPath<(String, String)>,
 ) -> impl IntoResponse {
     if !valid_stack_name(&name) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid stack name" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid stack name").into_response();
     }
     let Some(file) = stack_yaml_file(&name) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "stack not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("stack not found").into_response();
     };
     let mut base = vec![
         "compose".to_string(),
@@ -557,10 +485,7 @@ pub async fn stack_action(
             run_bounded("docker", &base, 300).await
         }
         _ => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "unsupported stack action" })),
-            )
+            return crate::core::error::CarbonError::bad_request("unsupported stack action")
                 .into_response();
         }
     };
@@ -586,11 +511,7 @@ pub async fn stack_action(
             Json(serde_json::json!({ "status": "ok", "name": name, "action": action, "output": output }))
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 

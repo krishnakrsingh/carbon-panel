@@ -167,19 +167,15 @@ pub async fn create_custom_template(
 ) -> impl IntoResponse {
     let name = req.name.trim();
     if name.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Template name is required" })),
-        )
+        return crate::core::error::CarbonError::bad_request("Template name is required")
             .into_response();
     }
     let id = slugify(name);
     if id.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Template name must contain letters or digits" })),
+        return crate::core::error::CarbonError::bad_request(
+            "Template name must contain letters or digits",
         )
-            .into_response();
+        .into_response();
     }
 
     let mut yaml = req.yaml.unwrap_or_default();
@@ -193,11 +189,10 @@ pub async fn create_custom_template(
     if yaml.trim().is_empty() {
         if let Some(ref raw_url) = source_url {
             if !raw_url.starts_with("https://") {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "error": "Only https:// URLs are allowed" })),
+                return crate::core::error::CarbonError::bad_request(
+                    "Only https:// URLs are allowed",
                 )
-                    .into_response();
+                .into_response();
             }
             let fetch_url = github_blob_to_raw(raw_url);
             match tokio::process::Command::new("curl")
@@ -222,11 +217,10 @@ pub async fn create_custom_template(
     }
 
     if !yaml.contains("services:") {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Compose YAML must include a 'services:' section" })),
+        return crate::core::error::CarbonError::bad_request(
+            "Compose YAML must include a 'services:' section",
         )
-            .into_response();
+        .into_response();
     }
 
     let mut list = load_custom_templates();
@@ -267,11 +261,7 @@ pub async fn create_custom_template(
     };
     list.push(item.clone());
     if let Err(e) = save_custom_templates(&list) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e).into_response();
     }
     (StatusCode::CREATED, Json(serde_json::json!(item))).into_response()
 }
@@ -281,19 +271,12 @@ pub async fn delete_custom_template(AxumPath(id): AxumPath<String>) -> impl Into
     let before = list.len();
     list.retain(|c| c.id != id);
     if list.len() == before {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "Custom template not found" })),
-        )
+        return crate::core::error::CarbonError::not_found("Custom template not found")
             .into_response();
     }
     match save_custom_templates(&list) {
         Ok(_) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 

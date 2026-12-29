@@ -82,11 +82,10 @@ pub async fn publish_with_mode(
     let mode = req.mode.unwrap_or(default_mode);
     let upstream = req.upstream_url.trim().to_string();
     if !crate::features::sites::vhosts::is_valid_proxy_target(&upstream) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "upstream_url must be a valid http:// or https:// URL" })),
+        return crate::core::error::CarbonError::bad_request(
+            "upstream_url must be a valid http:// or https:// URL",
         )
-            .into_response();
+        .into_response();
     }
 
     match mode {
@@ -98,11 +97,10 @@ pub async fn publish_with_mode(
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| req.name.trim());
             if !crate::features::sites::vhosts::is_valid_domain(domain) {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "error": "a valid domain is required for direct mode" })),
+                return crate::core::error::CarbonError::bad_request(
+                    "a valid domain is required for direct mode",
                 )
-                    .into_response();
+                .into_response();
             }
             // Upsert (not create-only): re-publishing the same domain —
             // every blue/green upstream flip and every redeploy with
@@ -135,27 +133,18 @@ pub async fn publish_with_mode(
                     )
                         .into_response()
                 }
-                Ok(Err(e)) => (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "error": e })),
-                )
-                    .into_response(),
-                Err(_) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": "publish task failed" })),
-                )
-                    .into_response(),
+                Ok(Err(e)) => crate::core::error::CarbonError::bad_request(e).into_response(),
+                Err(_) => {
+                    crate::core::error::CarbonError::internal("publish task failed").into_response()
+                }
             }
         }
         ExposureMode::Tunnel => {
             if !cloudflare_enabled {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "error": "Cloudflare Tunnel is disabled — enable it in Settings to publish via tunnel"
-                    })),
+                return crate::core::error::CarbonError::bad_request(
+                    "Cloudflare Tunnel is disabled — enable it in Settings to publish via tunnel",
                 )
-                    .into_response();
+                .into_response();
             }
             let subdomain = req
                 .host

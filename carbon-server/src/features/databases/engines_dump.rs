@@ -86,10 +86,7 @@ pub async fn dump_database(
         Err((code, e)) => return (code, Json(serde_json::json!({ "error": e }))).into_response(),
     };
     if !sql_engine(&info.engine) || !valid_db_name(&name) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid database name" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid database name")
             .into_response();
     }
     let user = pg_user(&info);
@@ -134,11 +131,10 @@ pub async fn dump_database(
         ("application/sql", "sql")
     };
     match exec_in_container(&id, &args, None, 300).await {
-        Ok((true, stdout, _)) if stdout.is_empty() => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "database dump produced no output" })),
-        )
-            .into_response(),
+        Ok((true, stdout, _)) if stdout.is_empty() => {
+            crate::core::error::CarbonError::internal("database dump produced no output")
+                .into_response()
+        }
         Ok((true, stdout, _)) => {
             crate::features::observability::activity::record(
                 "database",
@@ -158,16 +154,10 @@ pub async fn dump_database(
             )
                 .into_response()
         }
-        Ok((false, _, stderr)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": stderr.trim().to_string() })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Ok((false, _, stderr)) => {
+            crate::core::error::CarbonError::internal(stderr.trim().to_string()).into_response()
+        }
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
@@ -197,10 +187,7 @@ pub async fn restore_database(
         .map(|s| s.trim().to_string())
         .filter(|s| valid_db_name(s))
     else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "valid ?database= name required" })),
-        )
+        return crate::core::error::CarbonError::bad_request("valid ?database= name required")
             .into_response();
     };
     let info = match container_info(&id).await {
@@ -208,10 +195,7 @@ pub async fn restore_database(
         Err((code, e)) => return (code, Json(serde_json::json!({ "error": e }))).into_response(),
     };
     if !sql_engine(&info.engine) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "engine does not support SQL restore" })),
-        )
+        return crate::core::error::CarbonError::bad_request("engine does not support SQL restore")
             .into_response();
     }
     let sql = match collect_capped(body, 32 * 1024 * 1024).await {
@@ -282,15 +266,9 @@ pub async fn restore_database(
             )
                 .into_response()
         }
-        Ok((false, _, stderr)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": stderr.trim().to_string() })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Ok((false, _, stderr)) => {
+            crate::core::error::CarbonError::internal(stderr.trim().to_string()).into_response()
+        }
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }

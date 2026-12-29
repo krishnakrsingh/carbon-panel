@@ -3,7 +3,6 @@
 
 use axum::{
     extract::{Path as AxumPath, Query},
-    http::StatusCode,
     response::IntoResponse,
     Json,
 };
@@ -57,11 +56,7 @@ pub async fn list_users(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
             "JSON.stringify(db.getSiblingDB('admin').getUsers().users.map(u => ({user:u.user, db:u.db, roles:u.roles.map(r=>r.role)})))".into(),
         ],
         _ => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "user management not supported for this engine" })),
-            )
-                .into_response()
+            return crate::core::error::CarbonError::bad_request("user management not supported for this engine").into_response()
         }
     };
     let refs: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
@@ -119,16 +114,10 @@ pub async fn list_users(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
             };
             Json(serde_json::json!({ "engine": info.engine, "users": users })).into_response()
         }
-        Ok((false, _, stderr)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": stderr.trim() })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Ok((false, _, stderr)) => {
+            crate::core::error::CarbonError::internal(stderr.trim()).into_response()
+        }
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
@@ -155,35 +144,25 @@ pub async fn create_user(
     };
     let username = body.username.trim().to_string();
     if !valid_db_user(&username) || is_reserved_user(&info.engine, &username) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid or reserved username" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid or reserved username")
             .into_response();
     }
     let host = body.host.as_deref().unwrap_or("%").trim().to_string();
     if !valid_host_pattern(&host) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid host pattern" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid host pattern")
             .into_response();
     }
     let Some(priv_preset) =
         valid_privilege_preset(body.privilege.as_deref().unwrap_or("readwrite"))
     else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "privilege must be read, readwrite, or admin" })),
+        return crate::core::error::CarbonError::bad_request(
+            "privilege must be read, readwrite, or admin",
         )
-            .into_response();
+        .into_response();
     };
     let db_name = body.database.as_deref().unwrap_or("").trim().to_string();
     if !db_name.is_empty() && !valid_db_name(&db_name) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid database name" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid database name")
             .into_response();
     }
     let generated = body
@@ -193,11 +172,10 @@ pub async fn create_user(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| generate_db_password(24));
     if generated.len() < 8 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "password must be at least 8 characters" })),
+        return crate::core::error::CarbonError::bad_request(
+            "password must be at least 8 characters",
         )
-            .into_response();
+        .into_response();
     }
 
     let user = pg_user(&info);
@@ -290,11 +268,10 @@ pub async fn create_user(
             (vec!["redis-cli".into()], Some(cmd.into_bytes()))
         }
         _ => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "user creation not supported for this engine" })),
+            return crate::core::error::CarbonError::bad_request(
+                "user creation not supported for this engine",
             )
-                .into_response()
+            .into_response()
         }
     };
     let refs: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
@@ -317,16 +294,10 @@ pub async fn create_user(
             }))
             .into_response()
         }
-        Ok((false, _, stderr)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": stderr.trim() })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Ok((false, _, stderr)) => {
+            crate::core::error::CarbonError::internal(stderr.trim()).into_response()
+        }
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
@@ -347,18 +318,12 @@ pub async fn rotate_user_password(
         Err((c, e)) => return (c, Json(serde_json::json!({ "error": e }))).into_response(),
     };
     if !valid_db_user(&username) || is_reserved_user(&info.engine, &username) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid or reserved username" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid or reserved username")
             .into_response();
     }
     let host = body.host.as_deref().unwrap_or("%").trim().to_string();
     if !valid_host_pattern(&host) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid host pattern" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid host pattern")
             .into_response();
     }
     let new_pw = body
@@ -401,11 +366,12 @@ pub async fn rotate_user_password(
             vec!["redis-cli".into()],
             Some(format!("ACL SETUSER {username} resetpass >{new_pw}\nACL SAVE\n").into_bytes()),
         ),
-        _ => return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "password rotation not supported for this engine" })),
-        )
-            .into_response(),
+        _ => {
+            return crate::core::error::CarbonError::bad_request(
+                "password rotation not supported for this engine",
+            )
+            .into_response()
+        }
     };
     let refs: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
     match exec_in_container(&id, &refs, stdin_payload.as_deref(), 30).await {
@@ -423,16 +389,10 @@ pub async fn rotate_user_password(
             }))
             .into_response()
         }
-        Ok((false, _, stderr)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": stderr.trim() })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Ok((false, _, stderr)) => {
+            crate::core::error::CarbonError::internal(stderr.trim()).into_response()
+        }
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
@@ -445,18 +405,14 @@ pub async fn drop_user(
         Err((c, e)) => return (c, Json(serde_json::json!({ "error": e }))).into_response(),
     };
     if !valid_db_user(&username) || is_reserved_user(&info.engine, &username) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid or reserved username; refusing to drop" })),
+        return crate::core::error::CarbonError::bad_request(
+            "invalid or reserved username; refusing to drop",
         )
-            .into_response();
+        .into_response();
     }
     let host = q.get("host").map(|s| s.trim()).unwrap_or("%");
     if !valid_host_pattern(host) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid host pattern" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid host pattern")
             .into_response();
     }
     let user = pg_user(&info);
@@ -479,11 +435,7 @@ pub async fn drop_user(
         ],
         "Redis" => vec!["redis-cli".into(), "ACL".into(), "DELUSER".into(), username.clone()],
         _ => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "drop user not supported for this engine" })),
-            )
-                .into_response()
+            return crate::core::error::CarbonError::bad_request("drop user not supported for this engine").into_response()
         }
     };
     let refs: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
@@ -496,16 +448,10 @@ pub async fn drop_user(
             );
             Json(serde_json::json!({ "status": "dropped", "username": username })).into_response()
         }
-        Ok((false, _, stderr)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": stderr.trim() })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Ok((false, _, stderr)) => {
+            crate::core::error::CarbonError::internal(stderr.trim()).into_response()
+        }
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 

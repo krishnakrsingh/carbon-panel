@@ -25,11 +25,7 @@ pub async fn list_networks() -> impl IntoResponse {
 
 pub async fn delete_network(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     if !valid_id(&id) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid network id" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid network id").into_response();
     }
     match docker_http("DELETE", &format!("/networks/{id}")).await {
         Ok((code, body)) if (200..400).contains(&code) => (

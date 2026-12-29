@@ -174,11 +174,10 @@ pub async fn exchange_pair(
     Json(body): Json<ExchangeBody>,
 ) -> impl IntoResponse {
     let Some((name, scopes, days, require_approval)) = consume_pair_code(&body.code) else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": "invalid, expired, or already-used pairing code" })),
+        return crate::core::error::CarbonError::unauthorized(
+            "invalid, expired, or already-used pairing code",
         )
-            .into_response();
+        .into_response();
     };
     let expires = super::TokenStore::expiry_from_days(days);
     match state
@@ -208,11 +207,7 @@ pub async fn exchange_pair(
             }))
             .into_response()
         }
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::bad_request(e).into_response(),
     }
 }
 

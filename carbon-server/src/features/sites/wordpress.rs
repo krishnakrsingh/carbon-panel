@@ -178,13 +178,7 @@ pub async fn provision_wordpress(Json(body): Json<ProvisionBody>) -> impl IntoRe
         .unwrap_or_else(|| domain.clone());
     let admin_user = body.admin_user.trim().to_string();
     let admin_email = body.admin_email.trim().to_string();
-    let bad = |msg: &str| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": msg })),
-        )
-            .into_response()
-    };
+    let bad = |msg: &str| crate::core::error::CarbonError::bad_request(msg).into_response();
     if !crate::features::sites::vhosts::is_valid_domain(&domain) {
         return bad("a valid domain is required");
     }
@@ -200,11 +194,7 @@ pub async fn provision_wordpress(Json(body): Json<ProvisionBody>) -> impl IntoRe
         return bad("a valid admin_email is required");
     }
     if let Err(e) = crate::features::identity::auth::validate_password(&body.admin_password) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request(e).into_response();
     }
     if admin_password_is_username(&body.admin_password, &admin_user) {
         return bad("admin password must differ from the admin username");
@@ -238,21 +228,14 @@ pub async fn provision_wordpress(Json(body): Json<ProvisionBody>) -> impl IntoRe
         Err(_) => std::collections::HashSet::new(),
     };
     let Some(port) = crate::features::deploys::pipelines::allocate_preview_port(&used) else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "no free host port in preview range" })),
-        )
+        return crate::core::error::CarbonError::internal("no free host port in preview range")
             .into_response();
     };
     let db_pass = crate::features::identity::auth::random_hex(20);
     let root_pass = crate::features::identity::auth::random_hex(20);
     let stack_dir = crate::platform::paths::compose_dir().join(&stack);
     if let Err(e) = std::fs::create_dir_all(&stack_dir) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e.to_string()).into_response();
     }
     let env_content =
         format!("CARBON_WP_DB_PASSWORD={db_pass}\nCARBON_WP_ROOT_PASSWORD={root_pass}\n");
@@ -260,11 +243,7 @@ pub async fn provision_wordpress(Json(body): Json<ProvisionBody>) -> impl IntoRe
         &crate::features::containers::stack_env_path(&stack),
         env_content,
     ) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e.to_string()).into_response();
     }
     let yaml = format!(
         "services:\n  db:\n    image: mariadb:11\n    restart: unless-stopped\n    environment:\n      MARIADB_DATABASE: wordpress\n      MARIADB_USER: wp\n      MARIADB_PASSWORD: ${{CARBON_WP_DB_PASSWORD}}\n      MARIADB_ROOT_PASSWORD: ${{CARBON_WP_ROOT_PASSWORD}}\n    volumes:\n      - wp_db:/var/lib/mysql\n  wordpress:\n    image: wordpress:6-apache\n    restart: unless-stopped\n    depends_on:\n      - db\n    ports:\n      - \"127.0.0.1:{port}:80\"\n    environment:\n      WORDPRESS_DB_HOST: db\n      WORDPRESS_DB_USER: wp\n      WORDPRESS_DB_PASSWORD: ${{CARBON_WP_DB_PASSWORD}}\n      WORDPRESS_DB_NAME: wordpress\n    volumes:\n      - wp_data:/var/www/html\nvolumes:\n  wp_db:\n  wp_data:\n"
@@ -299,18 +278,14 @@ pub async fn provision_wordpress(Json(body): Json<ProvisionBody>) -> impl IntoRe
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
     let Some(container) = container else {
-        return (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": "wordpress container did not start" })),
-        )
+        return crate::core::error::CarbonError::bad_gateway("wordpress container did not start")
             .into_response();
     };
     if !wait_http_ok(port, 180).await {
-        return (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": "wordpress HTTP did not come up within 180s" })),
+        return crate::core::error::CarbonError::bad_gateway(
+            "wordpress HTTP did not come up within 180s",
         )
-            .into_response();
+        .into_response();
     }
     let scheme = if body.with_ssl { "https" } else { "http" };
     let wp_url = format!("{scheme}://{domain}");
@@ -352,10 +327,7 @@ pub async fn provision_wordpress(Json(body): Json<ProvisionBody>) -> impl IntoRe
                 .into_response();
         }
         Err(_) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "publish task failed" })),
-            )
+            return crate::core::error::CarbonError::internal("publish task failed")
                 .into_response();
         }
     };
@@ -487,10 +459,7 @@ pub async fn set_maintenance(
 ) -> impl IntoResponse {
     let records = load_records();
     let Some(record) = records.iter().find(|r| r.domain == domain) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "no WordPress site for this domain" })),
-        )
+        return crate::core::error::CarbonError::not_found("no WordPress site for this domain")
             .into_response();
     };
     let script = if body.enabled {
@@ -521,16 +490,10 @@ pub async fn set_maintenance(
             )
                 .into_response()
         }
-        Ok((false, _, stderr)) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": stderr.trim().to_string() })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Ok((false, _, stderr)) => {
+            crate::core::error::CarbonError::bad_gateway(stderr.trim().to_string()).into_response()
+        }
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
@@ -538,10 +501,7 @@ pub async fn set_maintenance(
 pub async fn update_core(AxumPath(domain): AxumPath<String>) -> impl IntoResponse {
     let records = load_records();
     let Some(record) = records.iter().find(|r| r.domain == domain) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "no WordPress site for this domain" })),
-        )
+        return crate::core::error::CarbonError::not_found("no WordPress site for this domain")
             .into_response();
     };
     match wp_cli(&record.container, "core update --allow-root", &[]).await {
@@ -557,11 +517,7 @@ pub async fn update_core(AxumPath(domain): AxumPath<String>) -> impl IntoRespons
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::bad_gateway(e).into_response(),
     }
 }
 
@@ -573,10 +529,7 @@ pub async fn teardown_wordpress(
 ) -> impl IntoResponse {
     let mut records = load_records();
     let Some(pos) = records.iter().position(|r| r.domain == domain) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "no WordPress site for this domain" })),
-        )
+        return crate::core::error::CarbonError::not_found("no WordPress site for this domain")
             .into_response();
     };
     let record = records.remove(pos);
@@ -584,11 +537,7 @@ pub async fn teardown_wordpress(
     let purge = matches!(q.get("purge").map(|s| s.as_str()), Some("true" | "1"));
     let down = compose_down(&record.stack, purge).await;
     if let Err(e) = save_records(&records) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e).into_response();
     }
     crate::features::observability::activity::record(
         "wordpress",

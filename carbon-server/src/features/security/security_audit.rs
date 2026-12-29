@@ -219,11 +219,7 @@ pub async fn apply_fix(
                     )
                         .into_response()
                 }
-                Err(e) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": e })),
-                )
-                    .into_response(),
+                Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
             }
         }
         "bind" => {
@@ -248,11 +244,7 @@ pub async fn apply_fix(
                     )
                         .into_response()
                 }
-                Err(e) => (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": e })),
-                )
-                    .into_response(),
+                Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
             }
         }
         "config_perms" => {
@@ -266,27 +258,21 @@ pub async fn apply_fix(
                         Json(serde_json::json!({ "ok": true, "message": "Set config.json permissions to 0600." })),
                     )
                         .into_response(),
-                    Err(e) => (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(serde_json::json!({ "error": e.to_string() })),
-                    )
-                        .into_response(),
+                    Err(e) => crate::core::error::CarbonError::internal(e.to_string()).into_response(),
                 }
             }
             #[cfg(not(unix))]
             {
-                (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "error": "POSIX chmod 0600 only applies on Linux/Unix." })),
+                crate::core::error::CarbonError::bad_request(
+                    "POSIX chmod 0600 only applies on Linux/Unix.",
                 )
-                    .into_response()
+                .into_response()
             }
         }
-        _ => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "This finding requires manual remediation." })),
+        _ => crate::core::error::CarbonError::bad_request(
+            "This finding requires manual remediation.",
         )
-            .into_response(),
+        .into_response(),
     }
 }
 

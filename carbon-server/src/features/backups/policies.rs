@@ -221,25 +221,16 @@ pub struct PolicyBody {
 pub async fn create_policy(Json(body): Json<PolicyBody>) -> impl IntoResponse {
     let interval = body.interval.clone().unwrap_or_else(|| "daily".to_string());
     if interval != "daily" && interval != "weekly" {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "interval must be daily or weekly" })),
-        )
+        return crate::core::error::CarbonError::bad_request("interval must be daily or weekly")
             .into_response();
     }
     let retention = body.retention.unwrap_or(7).clamp(1, 50);
     if resolve_source(&body.target).is_err() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid backup target" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid backup target")
             .into_response();
     }
     if body.name.trim().is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "policy name required" })),
-        )
+        return crate::core::error::CarbonError::bad_request("policy name required")
             .into_response();
     }
     if let Some(dest) = &body.destination {
@@ -254,11 +245,10 @@ pub async fn create_policy(Json(body): Json<PolicyBody>) -> impl IntoResponse {
                 || d.chars()
                     .any(|c| matches!(c, ';' | '|' | '&' | '`' | '$' | '\n')))
         {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "destination must be a cloud destination name or look like user@host:/path" })),
+            return crate::core::error::CarbonError::bad_request(
+                "destination must be a cloud destination name or look like user@host:/path",
             )
-                .into_response();
+            .into_response();
         }
     }
     let now = SystemTime::now()
@@ -294,11 +284,7 @@ pub async fn create_policy(Json(body): Json<PolicyBody>) -> impl IntoResponse {
             );
             (StatusCode::OK, Json(serde_json::json!(policy))).into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
@@ -307,11 +293,7 @@ pub async fn delete_policy(AxumPath(id): AxumPath<String>) -> impl IntoResponse 
     let before = policies.len();
     policies.retain(|p| p.id != id);
     if policies.len() == before {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "policy not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("policy not found").into_response();
     }
     match save_policies(&policies) {
         Ok(()) => (
@@ -319,22 +301,14 @@ pub async fn delete_policy(AxumPath(id): AxumPath<String>) -> impl IntoResponse 
             Json(serde_json::json!({ "status": "deleted" })),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
 pub async fn run_policy_now(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let mut policies = load_policies();
     let Some(pos) = policies.iter().position(|p| p.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "policy not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("policy not found").into_response();
     };
     let snapshot = policies[pos].clone();
     match run_policy(&snapshot).await {
@@ -350,10 +324,6 @@ pub async fn run_policy_now(AxumPath(id): AxumPath<String>) -> impl IntoResponse
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }

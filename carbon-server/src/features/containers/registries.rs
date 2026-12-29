@@ -57,11 +57,10 @@ pub async fn add_registry(Json(req): Json<AddRegistryRequest>) -> impl IntoRespo
         || username.is_empty()
         || req.password.is_empty()
     {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "name, valid registry host (no scheme), username, and password are required" })),
+        return crate::core::error::CarbonError::bad_request(
+            "name, valid registry host (no scheme), username, and password are required",
         )
-            .into_response();
+        .into_response();
     }
     let srv_clone = server.clone();
     let usr_clone = username.clone();
@@ -117,11 +116,7 @@ pub async fn add_registry(Json(req): Json<AddRegistryRequest>) -> impl IntoRespo
     list.retain(|r| r.server != server);
     list.push(entry.clone());
     if let Err(e) = save_registries(&list) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e).into_response();
     }
     crate::features::observability::activity::record(
         "docker.registry",
@@ -134,11 +129,7 @@ pub async fn add_registry(Json(req): Json<AddRegistryRequest>) -> impl IntoRespo
 pub async fn delete_registry(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let mut list = load_registries();
     let Some(pos) = list.iter().position(|r| r.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "registry not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("registry not found").into_response();
     };
     let removed = list.remove(pos);
     let _ = run_bounded(

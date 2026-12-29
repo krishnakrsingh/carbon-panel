@@ -141,16 +141,25 @@ pub async fn add_destination(Json(body): Json<AddDestinationBody>) -> impl IntoR
     let name = body.name.trim().to_string();
     let provider = body.provider.trim().to_ascii_lowercase();
     if !valid_remote_name(&name) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid remote name (alphanumeric, -, _)" })),
+        return crate::core::error::CarbonError::bad_request(
+            "invalid remote name (alphanumeric, -, _)",
         )
-            .into_response();
+        .into_response();
     }
     let mut opts = BTreeMap::new();
     match provider.as_str() {
         "s3" | "r2" | "minio" => {
-            opts.insert("provider".into(), if provider == "r2" { "Cloudflare" } else if provider == "minio" { "Minio" } else { "AWS" }.into());
+            opts.insert(
+                "provider".into(),
+                if provider == "r2" {
+                    "Cloudflare"
+                } else if provider == "minio" {
+                    "Minio"
+                } else {
+                    "AWS"
+                }
+                .into(),
+            );
             if !body.endpoint.trim().is_empty() {
                 opts.insert("endpoint".into(), body.endpoint.trim().to_string());
             }
@@ -158,12 +167,20 @@ pub async fn add_destination(Json(body): Json<AddDestinationBody>) -> impl IntoR
                 opts.insert("access_key_id".into(), body.access_key.trim().to_string());
             }
             if !body.secret_key.trim().is_empty() {
-                opts.insert("secret_access_key".into(), body.secret_key.trim().to_string());
+                opts.insert(
+                    "secret_access_key".into(),
+                    body.secret_key.trim().to_string(),
+                );
             }
             opts.insert(
                 "region".into(),
                 if body.region.trim().is_empty() {
-                    if provider == "r2" { "auto" } else { "us-east-1" }.into()
+                    if provider == "r2" {
+                        "auto"
+                    } else {
+                        "us-east-1"
+                    }
+                    .into()
                 } else {
                     body.region.trim().to_string()
                 },
@@ -209,11 +226,10 @@ pub async fn add_destination(Json(body): Json<AddDestinationBody>) -> impl IntoR
             }
         }
         _ => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "unsupported provider (use s3, r2, minio, b2, webdav, sftp, ftp, local)" })),
+            return crate::core::error::CarbonError::bad_request(
+                "unsupported provider (use s3, r2, minio, b2, webdav, sftp, ftp, local)",
             )
-                .into_response()
+            .into_response()
         }
     }
 
@@ -221,11 +237,7 @@ pub async fn add_destination(Json(body): Json<AddDestinationBody>) -> impl IntoR
     let mut existing = fs::read_to_string(&conf_path).unwrap_or_default();
     existing.push_str(&render_rclone_section(&name, &provider, &opts));
     if let Err(e) = crate::platform::paths::atomic_write(&conf_path, existing) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e.to_string()).into_response();
     }
     #[cfg(unix)]
     {
@@ -264,27 +276,18 @@ pub async fn encrypt_backup(
     Json(body): Json<EncryptBackupBody>,
 ) -> impl IntoResponse {
     if !crate::features::backups::local::is_valid_backup_name(&name) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid backup name" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid backup name").into_response();
     }
     let pass = body.passphrase.trim();
     if pass.len() < 8 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "passphrase must be at least 8 characters" })),
+        return crate::core::error::CarbonError::bad_request(
+            "passphrase must be at least 8 characters",
         )
-            .into_response();
+        .into_response();
     }
     let src = crate::platform::paths::backup_dir().join(&name);
     if !src.exists() {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "backup not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("backup not found").into_response();
     }
     let out_name = format!("{name}.enc");
     let dst = crate::platform::paths::backup_dir().join(&out_name);
@@ -297,11 +300,7 @@ pub async fn encrypt_backup(
             );
             Json(serde_json::json!({ "status": "encrypted", "name": out_name })).into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
@@ -318,36 +317,24 @@ pub async fn decrypt_backup(
     Json(body): Json<EncryptBackupBody>,
 ) -> impl IntoResponse {
     let Some(base) = name.strip_suffix(".enc") else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "only .enc backups can be decrypted here" })),
+        return crate::core::error::CarbonError::bad_request(
+            "only .enc backups can be decrypted here",
         )
-            .into_response();
+        .into_response();
     };
     if !crate::features::backups::local::is_valid_backup_name(base)
         || !crate::features::backups::local::is_valid_backup_name(&name)
     {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid backup name" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid backup name").into_response();
     }
     let pass = body.passphrase.trim();
     if pass.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "passphrase is required" })),
-        )
+        return crate::core::error::CarbonError::bad_request("passphrase is required")
             .into_response();
     }
     let src = crate::platform::paths::backup_dir().join(&name);
     if !src.exists() {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "backup not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("backup not found").into_response();
     }
     let dst = crate::platform::paths::backup_dir().join(base);
     // Decrypt to a temp name first, verify, then atomically replace dst.
@@ -402,33 +389,22 @@ pub async fn decrypt_backup(
             );
             Json(serde_json::json!({ "status": "decrypted", "name": base })).into_response()
         }
-        Ok(Err(e)) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
-        Err(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "decryption task failed" })),
-        )
-            .into_response(),
+        Ok(Err(e)) => crate::core::error::CarbonError::bad_request(e).into_response(),
+        Err(_) => {
+            crate::core::error::CarbonError::internal("decryption task failed").into_response()
+        }
     }
 }
 
 pub async fn test_destination(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     if !rclone_installed() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "rclone is not installed on this host (install with: apt install -y rclone)" })),
+        return crate::core::error::CarbonError::bad_request(
+            "rclone is not installed on this host (install with: apt install -y rclone)",
         )
-            .into_response();
+        .into_response();
     }
     let Some(dest) = load_dests().into_iter().find(|d| d.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "destination not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("destination not found").into_response();
     };
     let remote_target = format!("{}:{}", dest.name, dest.bucket_or_path);
     let conf = rclone_conf_path();
@@ -463,18 +439,13 @@ pub async fn test_destination(AxumPath(id): AxumPath<String>) -> impl IntoRespon
 /// Lists files in a configured rclone cloud destination (`BKP-05`).
 pub async fn list_remote_files(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     if !rclone_installed() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "rclone is not installed on this host" })),
+        return crate::core::error::CarbonError::bad_request(
+            "rclone is not installed on this host",
         )
-            .into_response();
+        .into_response();
     }
     let Some(dest) = load_dests().into_iter().find(|d| d.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "destination not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("destination not found").into_response();
     };
     let remote_target = format!("{}:{}", dest.name, dest.bucket_or_path);
     let conf = rclone_conf_path();
@@ -496,16 +467,11 @@ pub async fn list_remote_files(AxumPath(id): AxumPath<String>) -> impl IntoRespo
                 serde_json::from_slice(&o.stdout).unwrap_or_else(|_| serde_json::json!([]));
             Json(serde_json::json!({ "files": parsed })).into_response()
         }
-        Ok(Ok(o)) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim() })),
-        )
-            .into_response(),
-        _ => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "rclone listing failed" })),
-        )
-            .into_response(),
+        Ok(Ok(o)) => {
+            crate::core::error::CarbonError::bad_request(String::from_utf8_lossy(&o.stderr).trim())
+                .into_response()
+        }
+        _ => crate::core::error::CarbonError::internal("rclone listing failed").into_response(),
     }
 }
 
@@ -567,26 +533,15 @@ pub async fn upload_backup_to_destination(
 ) -> impl IntoResponse {
     let file = body.name.trim();
     if !crate::features::backups::local::is_valid_backup_name(file) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid backup name" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid backup name").into_response();
     }
     let local_path = crate::platform::paths::backup_dir().join(file);
     if !local_path.is_file() {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "local backup not found" })),
-        )
+        return crate::core::error::CarbonError::not_found("local backup not found")
             .into_response();
     }
     let Some(dest) = find_destination(&id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "destination not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("destination not found").into_response();
     };
     match upload_local_file(&dest, &local_path, file).await {
         Ok(()) => {
@@ -598,11 +553,7 @@ pub async fn upload_backup_to_destination(
             Json(serde_json::json!({ "ok": true, "name": file, "destination": dest.name }))
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::bad_request(e).into_response(),
     }
 }
 
@@ -617,26 +568,18 @@ pub async fn download_remote_file(
     Json(body): Json<DownloadRemoteBody>,
 ) -> impl IntoResponse {
     if !rclone_installed() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "rclone is not installed on this host" })),
+        return crate::core::error::CarbonError::bad_request(
+            "rclone is not installed on this host",
         )
-            .into_response();
+        .into_response();
     }
     let file = body.file.trim();
     if file.is_empty() || file.contains('/') || file.contains('\\') || file.contains("..") {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid remote filename" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid remote filename")
             .into_response();
     }
     let Some(dest) = load_dests().into_iter().find(|d| d.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "destination not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("destination not found").into_response();
     };
     let remote_file = format!(
         "{}:{}/{}",
@@ -669,16 +612,11 @@ pub async fn download_remote_file(
             );
             Json(serde_json::json!({ "ok": true, "name": file })).into_response()
         }
-        Ok(Ok(o)) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim() })),
-        )
-            .into_response(),
-        _ => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "rclone download failed" })),
-        )
-            .into_response(),
+        Ok(Ok(o)) => {
+            crate::core::error::CarbonError::bad_request(String::from_utf8_lossy(&o.stderr).trim())
+                .into_response()
+        }
+        _ => crate::core::error::CarbonError::internal("rclone download failed").into_response(),
     }
 }
 

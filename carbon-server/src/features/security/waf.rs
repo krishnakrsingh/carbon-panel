@@ -5,7 +5,7 @@
 //! Nginx dir, validates via `nginx -t` before reloading, and parses Nginx
 //! access logs for `403`/`429`/`444` attack spikes with 1-click IP banning.
 
-use axum::{extract::Query, http::StatusCode, response::IntoResponse, Json};
+use axum::{extract::Query, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap, fmt::Write as _, fs, net::IpAddr, path::PathBuf, process::Command,
@@ -329,11 +329,7 @@ pub async fn save_waf(Json(mut cfg): Json<WafConfig>) -> impl IntoResponse {
     match apply_waf_files(&cfg) {
         Ok(msg) => {
             if let Err(e) = save_config(&cfg) {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": e })),
-                )
-                    .into_response();
+                return crate::core::error::CarbonError::internal(e).into_response();
             }
             crate::features::observability::activity::record(
                 "security.waf",
@@ -343,11 +339,7 @@ pub async fn save_waf(Json(mut cfg): Json<WafConfig>) -> impl IntoResponse {
             Json(serde_json::json!({ "status": "ok", "message": msg, "config": cfg }))
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::bad_request(e).into_response(),
     }
 }
 
@@ -359,22 +351,14 @@ pub struct IpBody {
 pub async fn block_ip(Json(body): Json<IpBody>) -> impl IntoResponse {
     let ip = body.ip.trim().to_string();
     if !valid_ip_or_cidr(&ip) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid IP or CIDR" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid IP or CIDR").into_response();
     }
     let mut cfg = load_config();
     if !cfg.blocked_ips.contains(&ip) {
         cfg.blocked_ips.push(ip.clone());
     }
     if let Err(e) = save_config(&cfg) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e).into_response();
     }
     let msg = apply_waf_files(&cfg).unwrap_or_else(|e| e);
     crate::features::observability::activity::record(

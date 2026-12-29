@@ -292,11 +292,7 @@ pub async fn update_status_config(Json(cfg): Json<StatusPageConfig>) -> impl Int
     let path = status_config_path();
     match crate::store::state_db::save("status-page", &path, &clean) {
         Ok(_) => (StatusCode::OK, Json(serde_json::json!(clean))).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e.to_string()).into_response(),
     }
 }
 
@@ -392,11 +388,10 @@ pub async fn create_monitor(Json(body): Json<CreateMonitorBody>) -> impl IntoRes
     let kind = body.kind.trim().to_ascii_lowercase();
     let target = body.target.trim().to_string();
     if name.is_empty() || !valid_monitor_target(&kind, &target) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "valid name and http(s):// URL or host:port required" })),
+        return crate::core::error::CarbonError::bad_request(
+            "valid name and http(s):// URL or host:port required",
         )
-            .into_response();
+        .into_response();
     }
     let id = format!("mon-{}", now_secs() % 1_000_000);
     let m = Monitor {
@@ -418,19 +413,12 @@ pub async fn create_monitor(Json(body): Json<CreateMonitorBody>) -> impl IntoRes
     };
     let mut list = load_monitors();
     if list.len() >= 500 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "monitor limit reached (500)" })),
-        )
+        return crate::core::error::CarbonError::bad_request("monitor limit reached (500)")
             .into_response();
     }
     list.push(m.clone());
     if let Err(e) = save_monitors(&list) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e).into_response();
     }
     Json(serde_json::json!({ "status": "created", "monitor": m })).into_response()
 }
@@ -451,11 +439,7 @@ pub async fn update_monitor(
 ) -> impl IntoResponse {
     let mut list = load_monitors();
     let Some(pos) = list.iter().position(|m| m.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "monitor not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("monitor not found").into_response();
     };
     let next_kind = body
         .kind
@@ -468,11 +452,10 @@ pub async fn update_monitor(
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|| list[pos].target.clone());
     if !valid_monitor_target(&next_kind, &next_target) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "valid http(s):// URL or host:port required" })),
+        return crate::core::error::CarbonError::bad_request(
+            "valid http(s):// URL or host:port required",
         )
-            .into_response();
+        .into_response();
     }
     if let Some(n) = body
         .name
@@ -502,11 +485,7 @@ pub async fn delete_monitor(AxumPath(id): AxumPath<String>) -> impl IntoResponse
     let before = list.len();
     list.retain(|m| m.id != id);
     if list.len() == before {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "monitor not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("monitor not found").into_response();
     }
     let _ = save_monitors(&list);
     Json(serde_json::json!({ "status": "deleted" })).into_response()
@@ -515,11 +494,7 @@ pub async fn delete_monitor(AxumPath(id): AxumPath<String>) -> impl IntoResponse
 pub async fn check_monitor_now(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let mut list = load_monitors();
     let Some(pos) = list.iter().position(|m| m.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "monitor not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("monitor not found").into_response();
     };
     let (up, lat, code) = probe_once(&list[pos]).await;
     list[pos].last_status = if up { "up" } else { "down" }.to_string();

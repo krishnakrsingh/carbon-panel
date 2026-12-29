@@ -443,7 +443,6 @@ pub(super) fn site_slug(name: &str, fallback: &str) -> String {
     }
 }
 
-
 pub fn verify_github_signature(secret: &str, payload: &[u8], header_sig: &str) -> bool {
     let Some(sig_hex) = header_sig.strip_prefix("sha256=") else {
         return false;
@@ -528,11 +527,7 @@ fn valid_deploy_id(id: &str) -> bool {
 /// Returns the public SSH deploy key for a pipeline if generated (`DEP-03`).
 pub async fn get_deploy_key(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     if !valid_deploy_id(&id) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid pipeline id" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid pipeline id").into_response();
     }
     let pub_path = deploy_key_path(&id).with_extension("pub");
     if let Ok(pub_key) = fs::read_to_string(&pub_path) {
@@ -552,11 +547,7 @@ pub async fn get_deploy_key(AxumPath(id): AxumPath<String>) -> impl IntoResponse
 /// Generates a per-project ed25519 SSH deploy key (`DEP-03`).
 pub async fn generate_deploy_key(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     if !valid_deploy_id(&id) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid pipeline id" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid pipeline id").into_response();
     }
     let key_path = deploy_key_path(&id);
     if let Some(parent) = key_path.parent() {
@@ -594,15 +585,11 @@ pub async fn generate_deploy_key(AxumPath(id): AxumPath<String>) -> impl IntoRes
             )
                 .into_response()
         }
-        Ok(Ok(o)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim() })),
-        )
-            .into_response(),
-        _ => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "ssh-keygen is unavailable on this host" })),
-        )
+        Ok(Ok(o)) => {
+            crate::core::error::CarbonError::internal(String::from_utf8_lossy(&o.stderr).trim())
+                .into_response()
+        }
+        _ => crate::core::error::CarbonError::internal("ssh-keygen is unavailable on this host")
             .into_response(),
     }
 }
@@ -610,11 +597,7 @@ pub async fn generate_deploy_key(AxumPath(id): AxumPath<String>) -> impl IntoRes
 /// Deletes a per-project SSH deploy key (`DEP-03`).
 pub async fn delete_deploy_key(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     if !valid_deploy_id(&id) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid pipeline id" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid pipeline id").into_response();
     }
     let key_path = deploy_key_path(&id);
     let _ = fs::remove_file(&key_path);

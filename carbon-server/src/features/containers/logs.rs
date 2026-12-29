@@ -25,10 +25,7 @@ pub async fn container_logs(
     Query(q): Query<LogsQuery>,
 ) -> impl IntoResponse {
     if !valid_id(&id) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid container id" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid container id")
             .into_response();
     }
     let tail = q.tail.unwrap_or(150).min(1000);

@@ -161,11 +161,7 @@ pub async fn save_access(
             // any middleware — a fake security control is worse than none.
             // Removed: use the IP allowlist above or Cloudflare Access on
             // the tunnel for entrance control.
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "secret entrance path is not supported; restrict access with the IP allowlist or Cloudflare Access instead" })),
-            )
-                .into_response();
+            return crate::core::error::CarbonError::bad_request("secret entrance path is not supported; restrict access with the IP allowlist or Cloudflare Access instead").into_response();
         }
     }
     cfg.ip_allowlist = entries;
@@ -182,11 +178,7 @@ pub async fn save_access(
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
@@ -259,11 +251,7 @@ pub async fn revoke_session_by_id(
         key.and_then(|k| map.remove(&k).map(|v| (k, v.exp)))
     };
     let Some((full_key, exp)) = removed else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "session not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("session not found").into_response();
     };
     auth.revoked_sessions
         .lock()
@@ -293,23 +281,16 @@ pub async fn totp_setup(State(auth): State<AuthState>) -> impl IntoResponse {
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     if cfg.totp_secret.is_some() {
-        return (
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({ "error": "2FA is already enabled; disable it first to re-enrol" })),
+        return crate::core::error::CarbonError::conflict(
+            "2FA is already enabled; disable it first to re-enrol",
         )
-            .into_response();
+        .into_response();
     }
     let secret = crate::features::identity::totp::generate_secret();
     cfg.totp_pending_secret = Some(secret.clone());
     match persist_and_store(&auth, &cfg) {
         Ok(()) => {}
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": e })),
-            )
-                .into_response()
-        }
+        Err(e) => return crate::core::error::CarbonError::internal(e).into_response(),
     }
     crate::features::observability::activity::record("auth.totp_setup", &cfg.username, "ok");
     let uri = crate::features::identity::totp::otpauth_uri("Carbon Panel", &cfg.username, &secret);
@@ -337,20 +318,18 @@ pub async fn totp_enable(
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let Some(pending) = cfg.totp_pending_secret.clone() else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "no pending 2FA enrolment; run setup first" })),
+        return crate::core::error::CarbonError::bad_request(
+            "no pending 2FA enrolment; run setup first",
         )
-            .into_response();
+        .into_response();
     };
     let matched_step =
         crate::features::identity::totp::verify_code_fresh(&pending, &body.code, now_secs(), None);
     let Some(matched_step) = matched_step else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": "invalid code; check your authenticator and try again" })),
+        return crate::core::error::CarbonError::unauthorized(
+            "invalid code; check your authenticator and try again",
         )
-            .into_response();
+        .into_response();
     };
     let codes: Vec<String> = (0..8)
         .map(|_| crate::features::identity::totp::generate_recovery_code())
@@ -366,11 +345,7 @@ pub async fn totp_enable(
     cfg.session_secret = random_hex(32);
     let username = cfg.username.clone();
     if let Err(e) = persist_and_store(&auth, &cfg) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e).into_response();
     }
     crate::features::observability::activity::record("auth.totp_enabled", &username, "ok");
     let cookie = session_cookie(
@@ -405,10 +380,7 @@ pub async fn totp_disable(
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     if !verify_password(&cfg.password_hash, &body.password) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": "current password is incorrect" })),
-        )
+        return crate::core::error::CarbonError::unauthorized("current password is incorrect")
             .into_response();
     }
     if cfg.totp_secret.is_some() {
@@ -416,10 +388,7 @@ pub async fn totp_disable(
         let totp_ok = verify_second_factor_fresh(&cfg, code, now_secs()).is_some();
         let recovery_ok = !totp_ok && consume_recovery(&mut cfg, code);
         if !totp_ok && !recovery_ok {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({ "error": "invalid authentication code" })),
-            )
+            return crate::core::error::CarbonError::unauthorized("invalid authentication code")
                 .into_response();
         }
     }
@@ -430,11 +399,7 @@ pub async fn totp_disable(
     cfg.session_secret = random_hex(32);
     let username = cfg.username.clone();
     if let Err(e) = persist_and_store(&auth, &cfg) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e).into_response();
     }
     crate::features::observability::activity::record("auth.totp_disabled", &username, "ok");
     let cookie = session_cookie(

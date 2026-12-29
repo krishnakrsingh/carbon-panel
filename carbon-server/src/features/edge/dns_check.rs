@@ -155,11 +155,7 @@ pub async fn check_host(host: &str) -> Result<DnsCheckResult, String> {
 pub async fn check_dns(Query(q): Query<DnsCheckQuery>) -> impl IntoResponse {
     match check_host(&q.host).await {
         Ok(res) => (StatusCode::OK, Json(serde_json::json!(res))).into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::bad_request(e).into_response(),
     }
 }
 

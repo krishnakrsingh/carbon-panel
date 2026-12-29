@@ -2,7 +2,7 @@
 //! Stores remote Carbon Panel instances (URL + scoped bearer token, `0600`)
 //! so one operator can check uptime/load across their own VPSes/boards.
 
-use axum::{extract::Path as AxumPath, http::StatusCode, response::IntoResponse, Json};
+use axum::{extract::Path as AxumPath, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
@@ -70,11 +70,10 @@ pub struct AddHostBody {
 
 pub async fn add_host(Json(body): Json<AddHostBody>) -> impl IntoResponse {
     if body.name.trim().is_empty() || !valid_host_url(&body.url) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "valid name and http(s):// URL required" })),
+        return crate::core::error::CarbonError::bad_request(
+            "valid name and http(s):// URL required",
         )
-            .into_response();
+        .into_response();
     }
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -90,10 +89,7 @@ pub async fn add_host(Json(body): Json<AddHostBody>) -> impl IntoResponse {
     };
     let mut list = load_hosts();
     if list.len() >= 50 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "host limit reached (50)" })),
-        )
+        return crate::core::error::CarbonError::bad_request("host limit reached (50)")
             .into_response();
     }
     list.push(h);

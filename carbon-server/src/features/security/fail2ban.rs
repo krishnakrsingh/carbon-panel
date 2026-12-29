@@ -1,6 +1,6 @@
 //! Fail2ban manager + persistent Carbon Panel IP ban list (`SEC-05`).
 
-use axum::{extract::Path as AxumPath, http::StatusCode, response::IntoResponse, Json};
+use axum::{extract::Path as AxumPath, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 use std::{net::IpAddr, path::PathBuf, process::Command};
 
@@ -141,11 +141,7 @@ pub struct BanBody {
 pub async fn ban_ip(Json(body): Json<BanBody>) -> impl IntoResponse {
     let ip = body.ip.trim().to_string();
     if ip.parse::<IpAddr>().is_err() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid IP address" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid IP address").into_response();
     }
     let ttl = body.ttl_hours.filter(|&h| h > 0).map(|h| h * 3600);
     let reason = body
@@ -155,11 +151,7 @@ pub async fn ban_ip(Json(body): Json<BanBody>) -> impl IntoResponse {
         .trim()
         .to_string();
     if let Err(e) = add_persistent_ban(&ip, &reason, "panel", ttl) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e).into_response();
     }
     let mut f2b_note = "panel ban recorded".to_string();
     if let Some(jail) = body.jail.as_deref().filter(|j| valid_jail_name(j)) {
@@ -188,11 +180,7 @@ pub async fn ban_ip(Json(body): Json<BanBody>) -> impl IntoResponse {
 
 pub async fn unban_ip(AxumPath(ip): AxumPath<String>) -> impl IntoResponse {
     if ip.parse::<IpAddr>().is_err() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid IP address" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid IP address").into_response();
     }
     let mut list = load_bans();
     list.retain(|b| b.ip != ip);

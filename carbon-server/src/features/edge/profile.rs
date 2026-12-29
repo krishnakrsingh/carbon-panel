@@ -126,11 +126,7 @@ pub async fn set_panel_domain(
 ) -> impl IntoResponse {
     let domain = body.domain.trim().to_ascii_lowercase();
     if !crate::features::sites::vhosts::is_valid_domain(&domain) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid domain name" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid domain name").into_response();
     }
     let dns = crate::features::edge::dns_check::check_host(&domain)
         .await
@@ -180,11 +176,7 @@ pub async fn set_panel_domain(
             .clone();
         cfg.public_url = Some(url.clone());
         if let Err(e) = save_config(&cfg) {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": e })),
-            )
-                .into_response();
+            return crate::core::error::CarbonError::internal(e).into_response();
         }
         *auth.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
     }
@@ -275,11 +267,7 @@ pub async fn update_profile(
         match validate_public_url(raw_url) {
             Ok(parsed) => cfg.public_url = parsed,
             Err(e) => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "error": e })),
-                )
-                    .into_response();
+                return crate::core::error::CarbonError::bad_request(e).into_response();
             }
         }
     }
@@ -288,11 +276,7 @@ pub async fn update_profile(
     }
 
     if let Err(e) = save_config(&cfg) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e).into_response();
     }
     let detail = format!(
         "mode={:?} cloudflare_enabled={} onboarding_done={}",

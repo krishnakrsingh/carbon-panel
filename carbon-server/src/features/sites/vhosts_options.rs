@@ -61,11 +61,7 @@ pub async fn update_site_rules(
     }
     let mut sites = load_sites();
     let Some(pos) = sites.iter().position(|s| s.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "site not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("site not found").into_response();
     };
     let prev_site = sites[pos].clone();
     sites[pos].proxy_rules = body
@@ -89,11 +85,7 @@ pub async fn update_site_rules(
             let _ = fs::create_dir_all(parent);
         }
         if let Err(e) = crate::platform::paths::atomic_write(&conf_path, rendered) {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": e.to_string() })),
-            )
-                .into_response();
+            return crate::core::error::CarbonError::internal(e.to_string()).into_response();
         }
         if nginx_installed() {
             if let Err(err) = test_and_reload() {
@@ -113,11 +105,7 @@ pub async fn update_site_rules(
         }
     }
     if let Err(e) = save_sites(&sites) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e).into_response();
     }
     crate::features::observability::activity::record(
         "site.rules",
@@ -208,10 +196,7 @@ pub async fn update_site_options(
     Json(body): Json<UpdateSiteOptionsBody>,
 ) -> impl IntoResponse {
     if body.redirects.len() > 100 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "at most 100 redirects per site" })),
-        )
+        return crate::core::error::CarbonError::bad_request("at most 100 redirects per site")
             .into_response();
     }
     for rd in &body.redirects {
@@ -232,11 +217,10 @@ pub async fn update_site_options(
                 .into_response();
         }
         if !matches!(rd.code, 301 | 302) {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "redirect status code must be 301 or 302" })),
+            return crate::core::error::CarbonError::bad_request(
+                "redirect status code must be 301 or 302",
             )
-                .into_response();
+            .into_response();
         }
     }
     if !valid_cors_origin(&body.cors_origin) {
@@ -251,11 +235,7 @@ pub async fn update_site_options(
 
     let mut sites = load_sites();
     let Some(pos) = sites.iter().position(|s| s.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "site not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("site not found").into_response();
     };
     let prev_site = sites[pos].clone();
 
@@ -278,11 +258,10 @@ pub async fn update_site_options(
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
         {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "basic auth username may only contain letters, digits, _, -, ." })),
+            return crate::core::error::CarbonError::bad_request(
+                "basic auth username may only contain letters, digits, _, -, .",
             )
-                .into_response();
+            .into_response();
         }
         let pw_owned = pw.to_string();
         let hash_res = tokio::task::spawn_blocking(move || {
@@ -308,11 +287,10 @@ pub async fn update_site_options(
         let hash = match hash_res {
             Ok(h) if !h.is_empty() => h,
             Ok(_) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": "openssl returned empty password hash" })),
+                return crate::core::error::CarbonError::internal(
+                    "openssl returned empty password hash",
                 )
-                    .into_response()
+                .into_response()
             }
             Err(e) => {
                 return (
@@ -326,11 +304,7 @@ pub async fn update_site_options(
         let _ = fs::create_dir_all(&ht_dir);
         let ht_file = ht_dir.join(format!("{}.htpasswd", sites[pos].id));
         if let Err(e) = crate::platform::paths::atomic_write(&ht_file, format!("{u}:{hash}\n")) {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": e.to_string() })),
-            )
-                .into_response();
+            return crate::core::error::CarbonError::internal(e.to_string()).into_response();
         }
         #[cfg(unix)]
         {
@@ -372,11 +346,7 @@ pub async fn update_site_options(
             let _ = fs::create_dir_all(parent);
         }
         if let Err(e) = crate::platform::paths::atomic_write(&conf_path, rendered) {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": e.to_string() })),
-            )
-                .into_response();
+            return crate::core::error::CarbonError::internal(e.to_string()).into_response();
         }
         if nginx_installed() {
             if let Err(err) = test_and_reload() {
@@ -396,11 +366,7 @@ pub async fn update_site_options(
         }
     }
     if let Err(e) = save_sites(&sites) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e).into_response();
     }
     crate::features::observability::activity::record(
         "site.options",
@@ -423,10 +389,7 @@ pub async fn upload_static_zip(
     body: Bytes,
 ) -> impl IntoResponse {
     if body.len() < 4 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "empty or invalid zip file" })),
-        )
+        return crate::core::error::CarbonError::bad_request("empty or invalid zip file")
             .into_response();
     }
     if body.len() > 100 * 1024 * 1024 {
@@ -439,19 +402,14 @@ pub async fn upload_static_zip(
     let is_zip = (body[0] == b'P' && body[1] == b'K' && body[2] == 0x03 && body[3] == 0x04)
         || (body[0] == b'P' && body[1] == b'K' && body[2] == 0x05 && body[3] == 0x06);
     if !is_zip {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "uploaded file is not a valid ZIP archive" })),
+        return crate::core::error::CarbonError::bad_request(
+            "uploaded file is not a valid ZIP archive",
         )
-            .into_response();
+        .into_response();
     }
     let mut sites = load_sites();
     let Some(pos) = sites.iter().position(|s| s.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "site not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("site not found").into_response();
     };
     let docroot = PathBuf::from(&sites[pos].docroot);
     let tmp_zip = docroot.with_file_name(format!(".carbon-upload-{}-{}.zip", id, now_secs()));
@@ -459,11 +417,7 @@ pub async fn upload_static_zip(
         let _ = fs::create_dir_all(parent);
     }
     if let Err(e) = fs::write(&tmp_zip, &body) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e.to_string()).into_response();
     }
     let tmp_str = tmp_zip.to_string_lossy().to_string();
     let list_res =
@@ -477,19 +431,15 @@ pub async fn upload_static_zip(
             .collect(),
         _ => {
             let _ = fs::remove_file(&tmp_zip);
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "failed to inspect zip archive (is unzip installed?)" })),
+            return crate::core::error::CarbonError::bad_request(
+                "failed to inspect zip archive (is unzip installed?)",
             )
-                .into_response();
+            .into_response();
         }
     };
     if entries.is_empty() {
         let _ = fs::remove_file(&tmp_zip);
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "zip archive is empty" })),
-        )
+        return crate::core::error::CarbonError::bad_request("zip archive is empty")
             .into_response();
     }
     for e in &entries {
@@ -522,11 +472,10 @@ pub async fn upload_static_zip(
         .unwrap_or(false);
         if has_links {
             let _ = fs::remove_file(&tmp_zip);
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "zip archive contains symlink entries; refusing to extract" })),
+            return crate::core::error::CarbonError::bad_request(
+                "zip archive contains symlink entries; refusing to extract",
             )
-                .into_response();
+            .into_response();
         }
     }
     let _ = fs::create_dir_all(&docroot);
@@ -589,15 +538,10 @@ pub async fn upload_static_zip(
             )
                 .into_response()
         }
-        Ok(Ok(o)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim() })),
-        )
-            .into_response(),
-        _ => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "zip extraction failed" })),
-        )
-            .into_response(),
+        Ok(Ok(o)) => {
+            crate::core::error::CarbonError::internal(String::from_utf8_lossy(&o.stderr).trim())
+                .into_response()
+        }
+        _ => crate::core::error::CarbonError::internal("zip extraction failed").into_response(),
     }
 }

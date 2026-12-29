@@ -416,11 +416,7 @@ pub async fn list_notifications() -> impl IntoResponse {
 
 pub async fn mark_read(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let Ok(_guard) = STORE_LOCK.lock() else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "lock poisoned" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal("lock poisoned").into_response();
     };
     let mut store = load();
     match store.items.iter_mut().find(|n| n.id == id) {
@@ -429,11 +425,9 @@ pub async fn mark_read(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
             let _ = save(&store);
             (StatusCode::OK, Json(serde_json::json!({ "status": "ok" }))).into_response()
         }
-        None => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "notification not found" })),
-        )
-            .into_response(),
+        None => {
+            crate::core::error::CarbonError::not_found("notification not found").into_response()
+        }
     }
 }
 
@@ -492,11 +486,7 @@ pub async fn save_settings(Json(body): Json<NotifySettingsBody>) -> impl IntoRes
         }
     }
     let Ok(_guard) = STORE_LOCK.lock() else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "lock poisoned" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal("lock poisoned").into_response();
     };
     let mut store = load();
     if let Some(v) = body.webhook_url {
@@ -549,11 +539,7 @@ pub async fn save_settings(Json(body): Json<NotifySettingsBody>) -> impl IntoRes
             );
             (StatusCode::OK, Json(serde_json::json!({ "status": "ok" }))).into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 

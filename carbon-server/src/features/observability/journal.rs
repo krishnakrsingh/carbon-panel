@@ -76,10 +76,7 @@ pub async fn get_journal(Query(q): Query<JournalQuery>) -> impl IntoResponse {
     ];
     if !unit.is_empty() {
         if !valid_unit(&unit) {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "invalid unit name" })),
-            )
+            return crate::core::error::CarbonError::bad_request("invalid unit name")
                 .into_response();
         }
         args.push("-u".to_string());
@@ -93,11 +90,7 @@ pub async fn get_journal(Query(q): Query<JournalQuery>) -> impl IntoResponse {
     let out =
         tokio::task::spawn_blocking(move || Command::new("journalctl").args(&args).output()).await;
     let Ok(Ok(o)) = out else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "journalctl failed" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal("journalctl failed").into_response();
     };
 
     let mut entries = Vec::new();

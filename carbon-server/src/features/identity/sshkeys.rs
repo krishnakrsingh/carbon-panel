@@ -234,11 +234,7 @@ pub async fn post_key(Json(body): Json<AddKeyBody>) -> impl IntoResponse {
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::bad_request(e).into_response(),
     }
 }
 
@@ -257,11 +253,7 @@ pub async fn remove_key_handler(Json(body): Json<RemoveKeyBody>) -> impl IntoRes
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::not_found(e).into_response(),
     }
 }
 

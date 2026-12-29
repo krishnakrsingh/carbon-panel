@@ -111,10 +111,7 @@ pub async fn setup(
     Json(body): Json<SetupRequest>,
 ) -> impl IntoResponse {
     if is_initialized() {
-        return (
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({ "error": "panel is already initialized" })),
-        )
+        return crate::core::error::CarbonError::conflict("panel is already initialized")
             .into_response();
     }
     let rate_key = client_rate_key("setup", addr.ip(), &headers);
@@ -138,11 +135,10 @@ pub async fn setup(
                 "invalid setup token",
                 "err",
             );
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "error": "invalid or missing setup token (check journalctl -u carbon)" })),
+            return crate::core::error::CarbonError::forbidden(
+                "invalid or missing setup token (check journalctl -u carbon)",
             )
-                .into_response();
+            .into_response();
         }
     }
     let (user, bind) =
@@ -150,11 +146,7 @@ pub async fn setup(
             Ok(v) => v,
             Err(e) => {
                 auth.record_failure(&rate_key);
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "error": e })),
-                )
-                    .into_response();
+                return crate::core::error::CarbonError::bad_request(e).into_response();
             }
         };
     let mut cfg = default_config(&user, &body.password);
@@ -169,11 +161,7 @@ pub async fn setup(
     match save_config(&cfg) {
         Ok(()) => {}
         Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": e })),
-            )
-                .into_response();
+            return crate::core::error::CarbonError::internal(e).into_response();
         }
     }
     auth.clear_setup_token();
@@ -216,10 +204,7 @@ pub async fn login(
     // arriving through a trusted proxy (loopback / CARBON_TRUSTED_PROXIES).
     let rate_key = client_rate_key("", addr.ip(), &headers);
     if crate::features::security::fail2ban::is_ip_banned(&rate_key) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "your IP is temporarily banned" })),
-        )
+        return crate::core::error::CarbonError::forbidden("your IP is temporarily banned")
             .into_response();
     }
     if !auth.check_rate_limit(&rate_key) {
@@ -242,10 +227,7 @@ pub async fn login(
             &body.username,
             "err",
         );
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": "invalid username or password" })),
-        )
+        return crate::core::error::CarbonError::unauthorized("invalid username or password")
             .into_response();
     }
     // Second factor (only when 2FA is enrolled).
@@ -296,11 +278,10 @@ pub async fn login(
                         &format!("{user} (second factor)"),
                         "err",
                     );
-                    return (
-                        StatusCode::UNAUTHORIZED,
-                        Json(serde_json::json!({ "error": "invalid authentication code" })),
+                    return crate::core::error::CarbonError::unauthorized(
+                        "invalid authentication code",
                     )
-                        .into_response();
+                    .into_response();
                 }
             }
         }
@@ -424,11 +405,7 @@ pub async fn change_password(
     Json(body): Json<ChangePasswordRequest>,
 ) -> impl IntoResponse {
     if let Err(e) = validate_password(&body.new_password) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request(e).into_response();
     }
     let mut cfg = auth
         .config
@@ -436,10 +413,7 @@ pub async fn change_password(
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     if !verify_password(&cfg.password_hash, &body.current_password) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": "current password is incorrect" })),
-        )
+        return crate::core::error::CarbonError::unauthorized("current password is incorrect")
             .into_response();
     }
     let new_name = body
@@ -449,43 +423,26 @@ pub async fn change_password(
         .filter(|s| !s.is_empty())
         .unwrap_or(&cfg.username);
     if body.new_password.eq_ignore_ascii_case(new_name) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "password must differ from the username" })),
+        return crate::core::error::CarbonError::bad_request(
+            "password must differ from the username",
         )
-            .into_response();
+        .into_response();
     }
     match hash_password(&body.new_password) {
         Ok(h) => cfg.password_hash = h,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": e })),
-            )
-                .into_response()
-        }
+        Err(e) => return crate::core::error::CarbonError::internal(e).into_response(),
     }
     if let Some(u) = body.new_username {
         if !u.trim().is_empty() {
             match validate_username(&u) {
                 Ok(v) => cfg.username = v,
-                Err(e) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        Json(serde_json::json!({ "error": e })),
-                    )
-                        .into_response()
-                }
+                Err(e) => return crate::core::error::CarbonError::bad_request(e).into_response(),
             }
         }
     }
     cfg.session_secret = random_hex(32);
     if let Err(e) = save_config(&cfg) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e).into_response();
     }
     *auth.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
     let exp = now_secs() + SESSION_TTL_SECS;

@@ -337,17 +337,11 @@ pub async fn create_site(Json(body): Json<CreateSiteBody>) -> impl IntoResponse 
         .filter(|d| !d.is_empty())
         .collect();
     if domains.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "at least one domain is required" })),
-        )
+        return crate::core::error::CarbonError::bad_request("at least one domain is required")
             .into_response();
     }
     if domains.len() > 32 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "at most 32 domains per site" })),
-        )
+        return crate::core::error::CarbonError::bad_request("at most 32 domains per site")
             .into_response();
     }
     if let Some(bad) = domains.iter().find(|d| !is_valid_domain(d)) {
@@ -368,11 +362,7 @@ pub async fn create_site(Json(body): Json<CreateSiteBody>) -> impl IntoResponse 
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| slugify(&domains[0]));
     if !is_valid_site_name(&name) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid site name" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid site name").into_response();
     }
     let docroot = body
         .docroot
@@ -469,11 +459,7 @@ pub async fn create_site(Json(body): Json<CreateSiteBody>) -> impl IntoResponse 
         );
     }
     if let Err(e) = write_site_config(&site) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e).into_response();
     }
     let note = match test_and_reload() {
         Ok(note) => note,
@@ -481,21 +467,13 @@ pub async fn create_site(Json(body): Json<CreateSiteBody>) -> impl IntoResponse 
         Err(e) => {
             // Roll back: never leave a vhost that breaks nginx.
             remove_site_config(&site.name);
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": e })),
-            )
-                .into_response();
+            return crate::core::error::CarbonError::internal(e).into_response();
         }
     };
     sites.push(site.clone());
     if let Err(e) = save_sites(&sites) {
         remove_site_config(&site.name);
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e).into_response();
     }
     crate::features::observability::activity::record(
         "sites",
@@ -581,11 +559,7 @@ pub async fn site_action(AxumPath((id, action)): AxumPath<(String, String)>) -> 
     let _guard = SITES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut sites = load_sites();
     let Some(pos) = sites.iter().position(|s| s.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "site not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("site not found").into_response();
     };
     match action.as_str() {
         "enable" | "disable" => {
@@ -593,22 +567,14 @@ pub async fn site_action(AxumPath((id, action)): AxumPath<(String, String)>) -> 
             sites[pos].enabled = enable;
             if enable {
                 if let Err(e) = write_site_config(&sites[pos]) {
-                    return (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(serde_json::json!({ "error": e })),
-                    )
-                        .into_response();
+                    return crate::core::error::CarbonError::internal(e).into_response();
                 }
             } else {
                 remove_site_config(&sites[pos].name);
             }
             let name = sites[pos].name.clone();
             if let Err(e) = save_sites(&sites) {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": e })),
-                )
-                    .into_response();
+                return crate::core::error::CarbonError::internal(e).into_response();
             }
             let note = test_and_reload().unwrap_or_else(|e| e);
             crate::features::observability::activity::record(
@@ -626,11 +592,7 @@ pub async fn site_action(AxumPath((id, action)): AxumPath<(String, String)>) -> 
             let removed = sites.remove(pos);
             remove_site_config(&removed.name);
             if let Err(e) = save_sites(&sites) {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": e })),
-                )
-                    .into_response();
+                return crate::core::error::CarbonError::internal(e).into_response();
             }
             let note = test_and_reload().unwrap_or_else(|e| e);
             crate::features::observability::activity::record(
@@ -649,11 +611,7 @@ pub async fn site_action(AxumPath((id, action)): AxumPath<(String, String)>) -> 
             )
                 .into_response()
         }
-        _ => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "unknown action" })),
-        )
-            .into_response(),
+        _ => crate::core::error::CarbonError::bad_request("unknown action").into_response(),
     }
 }
 
@@ -698,11 +656,10 @@ pub async fn update_site_config(
     Json(body): Json<UpdateSiteConfigBody>,
 ) -> impl IntoResponse {
     if body.config.trim().is_empty() || body.config.len() > 128 * 1024 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "config must be non-empty and under 128 KiB" })),
+        return crate::core::error::CarbonError::bad_request(
+            "config must be non-empty and under 128 KiB",
         )
-            .into_response();
+        .into_response();
     }
 
     let result = tokio::task::spawn_blocking(move || -> Result<String, String> {

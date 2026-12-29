@@ -5,7 +5,7 @@
 //! flags added/modified/deleted files, fires notifications on drift, and
 //! supports optional Linux `chattr +i` immutable lock per directory.
 
-use axum::{extract::Path as AxumPath, http::StatusCode, response::IntoResponse, Json};
+use axum::{extract::Path as AxumPath, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -166,20 +166,16 @@ pub struct AddWatchBody {
 pub async fn add_watch(Json(body): Json<AddWatchBody>) -> impl IntoResponse {
     let p = PathBuf::from(body.path.trim());
     if !crate::features::host::files::is_safe_path(&p) || !p.is_dir() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "directory must exist and be a safe path" })),
+        return crate::core::error::CarbonError::bad_request(
+            "directory must exist and be a safe path",
         )
-            .into_response();
+        .into_response();
     }
     {
         let existing = load_watches();
         let replacing = existing.iter().any(|x| x.path == body.path.trim());
         if !replacing && existing.len() >= 50 {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "tamper watch limit reached (50)" })),
-            )
+            return crate::core::error::CarbonError::bad_request("tamper watch limit reached (50)")
                 .into_response();
         }
     }
@@ -203,11 +199,7 @@ pub async fn add_watch(Json(body): Json<AddWatchBody>) -> impl IntoResponse {
     list.retain(|x| x.path != w.path);
     list.push(w);
     if let Err(e) = save_watches(&list) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e).into_response();
     }
     crate::features::observability::activity::record(
         "security.tamper",
@@ -220,11 +212,7 @@ pub async fn add_watch(Json(body): Json<AddWatchBody>) -> impl IntoResponse {
 pub async fn scan_watch(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let mut list = load_watches();
     let Some(pos) = list.iter().position(|w| w.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "watch not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("watch not found").into_response();
     };
     let root = PathBuf::from(&list[pos].path);
     let old = list[pos].baseline.clone();
@@ -258,11 +246,7 @@ pub async fn scan_watch(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
 pub async fn rebaseline_watch(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let mut list = load_watches();
     let Some(pos) = list.iter().position(|w| w.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "watch not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("watch not found").into_response();
     };
     let root = PathBuf::from(&list[pos].path);
     let baseline = tokio::task::spawn_blocking(move || snapshot_dir(&root))
@@ -288,11 +272,7 @@ pub async fn set_lock(
 ) -> impl IntoResponse {
     let mut list = load_watches();
     let Some(pos) = list.iter().position(|w| w.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "watch not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("watch not found").into_response();
     };
     let path = list[pos].path.clone();
     // Never allow locking Carbon's own config or backup dir.
@@ -300,11 +280,10 @@ pub async fn set_lock(
         .to_string_lossy()
         .to_string();
     if path == cfg_dir || path.starts_with(&format!("{cfg_dir}/")) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "refusing to lock Carbon config directory" })),
+        return crate::core::error::CarbonError::bad_request(
+            "refusing to lock Carbon config directory",
         )
-            .into_response();
+        .into_response();
     }
     let flag = if body.locked { "+i" } else { "-i" };
     let res = tokio::task::spawn_blocking(move || {
@@ -322,15 +301,11 @@ pub async fn set_lock(
             );
             Json(serde_json::json!({ "status": "ok", "locked": body.locked })).into_response()
         }
-        Ok(Ok(o)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim() })),
-        )
-            .into_response(),
-        _ => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "chattr unavailable on this platform" })),
-        )
+        Ok(Ok(o)) => {
+            crate::core::error::CarbonError::internal(String::from_utf8_lossy(&o.stderr).trim())
+                .into_response()
+        }
+        _ => crate::core::error::CarbonError::internal("chattr unavailable on this platform")
             .into_response(),
     }
 }
@@ -340,11 +315,7 @@ pub async fn delete_watch(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let before = list.len();
     list.retain(|w| w.id != id);
     if list.len() == before {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "watch not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("watch not found").into_response();
     }
     let _ = save_watches(&list);
     Json(serde_json::json!({ "status": "deleted" })).into_response()

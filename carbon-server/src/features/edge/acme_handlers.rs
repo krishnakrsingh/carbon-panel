@@ -30,10 +30,7 @@ pub async fn get_acme_account() -> Json<serde_json::Value> {
 pub async fn save_acme_account(Json(body): Json<SaveAccountBody>) -> impl IntoResponse {
     let email = body.email.trim().to_string();
     if email.is_empty() || !email.contains('@') {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error":"a valid email is required"})),
-        )
+        return crate::core::error::CarbonError::bad_request("a valid email is required")
             .into_response();
     }
     let dir = acme_directory_url(body.staging);
@@ -43,11 +40,7 @@ pub async fn save_acme_account(Json(body): Json<SaveAccountBody>) -> impl IntoRe
     acct.account_url = None; // force re-register when changed
     acct.created_epoch = now_secs();
     if let Err(e) = save_account(&acct) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({"error":e})),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e).into_response();
     }
     let _ = ensure_account_key();
     crate::features::observability::activity::record("certs", "updated ACME account email", "ok");

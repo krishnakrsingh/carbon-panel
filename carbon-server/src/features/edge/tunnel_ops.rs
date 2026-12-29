@@ -315,11 +315,7 @@ pub async fn bootstrap(
             }
             (StatusCode::OK, Json(data)).into_response()
         }
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::bad_gateway(e).into_response(),
     }
 }
 
@@ -335,11 +331,10 @@ pub async fn list_quick_tunnels() -> impl IntoResponse {
 pub async fn start_quick_tunnel(Json(req): Json<QuickTunnelRequest>) -> impl IntoResponse {
     let service = req.service.trim().to_string();
     if !crate::features::sites::vhosts::is_valid_proxy_target(&service) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "service must be a valid http:// or https:// URL" })),
+        return crate::core::error::CarbonError::bad_request(
+            "service must be a valid http:// or https:// URL",
         )
-            .into_response();
+        .into_response();
     }
     {
         let mut store = quick_store().lock().unwrap_or_else(|e| e.into_inner());
@@ -406,11 +401,7 @@ pub async fn start_quick_tunnel(Json(req): Json<QuickTunnelRequest>) -> impl Int
 
     match res {
         Ok(entry) => (StatusCode::OK, Json(entry)).into_response(),
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::bad_gateway(e).into_response(),
     }
 }
 
@@ -420,10 +411,7 @@ pub async fn stop_quick_tunnel(
 ) -> impl IntoResponse {
     let mut store = quick_store().lock().unwrap_or_else(|e| e.into_inner());
     let Some(idx) = store.iter().position(|p| p.entry.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "quick tunnel not found" })),
-        )
+        return crate::core::error::CarbonError::not_found("quick tunnel not found")
             .into_response();
     };
     let mut proc = store.remove(idx);
@@ -462,10 +450,7 @@ fn default_ttl() -> u32 {
 
 pub async fn list_dns_records() -> impl IntoResponse {
     let Some(cfg) = load_cf_config() else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Cloudflare API is not configured" })),
-        )
+        return crate::core::error::CarbonError::bad_request("Cloudflare API is not configured")
             .into_response();
     };
     let res = tokio::task::spawn_blocking(move || {
@@ -486,35 +471,26 @@ pub async fn list_dns_records() -> impl IntoResponse {
                 .unwrap_or_else(|| serde_json::json!([]));
             Json(serde_json::json!({ "records": records })).into_response()
         }
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": cf_permission_hint(&e) })),
-        )
-            .into_response(),
+        Err(e) => {
+            crate::core::error::CarbonError::bad_gateway(cf_permission_hint(&e)).into_response()
+        }
     }
 }
 
 pub async fn create_dns_record(Json(body): Json<DnsRecordBody>) -> impl IntoResponse {
     let rtype = body.rtype.trim().to_ascii_uppercase();
     if !valid_dns_type(&rtype) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "type must be A, AAAA, CNAME, TXT, or MX" })),
+        return crate::core::error::CarbonError::bad_request(
+            "type must be A, AAAA, CNAME, TXT, or MX",
         )
-            .into_response();
+        .into_response();
     }
     if body.name.trim().is_empty() || body.content.trim().is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "name and content are required" })),
-        )
+        return crate::core::error::CarbonError::bad_request("name and content are required")
             .into_response();
     }
     let Some(cfg) = load_cf_config() else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Cloudflare API is not configured" })),
-        )
+        return crate::core::error::CarbonError::bad_request("Cloudflare API is not configured")
             .into_response();
     };
     let mut payload = serde_json::json!({
@@ -545,11 +521,9 @@ pub async fn create_dns_record(Json(body): Json<DnsRecordBody>) -> impl IntoResp
             Json(serde_json::json!({ "ok": true, "record": v.get("result") })),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": cf_permission_hint(&e) })),
-        )
-            .into_response(),
+        Err(e) => {
+            crate::core::error::CarbonError::bad_gateway(cf_permission_hint(&e)).into_response()
+        }
     }
 }
 
@@ -557,17 +531,11 @@ pub async fn delete_dns_record(
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> impl IntoResponse {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid DNS record id" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid DNS record id")
             .into_response();
     }
     let Some(cfg) = load_cf_config() else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Cloudflare API is not configured" })),
-        )
+        return crate::core::error::CarbonError::bad_request("Cloudflare API is not configured")
             .into_response();
     };
     let res = tokio::task::spawn_blocking(move || {
@@ -582,10 +550,8 @@ pub async fn delete_dns_record(
     .unwrap_or_else(|e| Err(e.to_string()));
     match res {
         Ok(_) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response(),
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": cf_permission_hint(&e) })),
-        )
-            .into_response(),
+        Err(e) => {
+            crate::core::error::CarbonError::bad_gateway(cf_permission_hint(&e)).into_response()
+        }
     }
 }

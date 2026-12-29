@@ -1,6 +1,6 @@
 //! Docker log-rotation policy (DKR-12): persisted json-file driver limits applied to new containers/stacks.
 
-use axum::{http::StatusCode, response::IntoResponse, Json};
+use axum::{response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 
 // ---------- Docker log-rotation policy (`DKR-12`) ----------
@@ -85,17 +85,13 @@ pub struct SaveLogRotationBody {
 pub async fn save_log_rotation(Json(body): Json<SaveLogRotationBody>) -> impl IntoResponse {
     let max_size = body.max_size.trim().to_string();
     if !valid_log_size(&max_size) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "max_size must look like '10m', '50mb', or '1g'" })),
+        return crate::core::error::CarbonError::bad_request(
+            "max_size must look like '10m', '50mb', or '1g'",
         )
-            .into_response();
+        .into_response();
     }
     if body.max_file == 0 || body.max_file > 100 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "max_file must be 1..100" })),
-        )
+        return crate::core::error::CarbonError::bad_request("max_file must be 1..100")
             .into_response();
     }
     let policy = LogRotationPolicy {
@@ -103,11 +99,7 @@ pub async fn save_log_rotation(Json(body): Json<SaveLogRotationBody>) -> impl In
         max_file: body.max_file,
     };
     if let Err(e) = save_log_rotation_policy(&policy) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e).into_response();
     }
     crate::features::observability::activity::record(
         "docker",

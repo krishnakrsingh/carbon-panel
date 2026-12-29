@@ -321,13 +321,7 @@ pub async fn apply_firewall_rule(Json(body): Json<FirewallRuleBody>) -> impl Int
     // argv it builds is only executed on iptables hosts).
     let args = match build_rule_args(&body) {
         Ok(a) => a,
-        Err(e) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": e })),
-            )
-                .into_response()
-        }
+        Err(e) => return crate::core::error::CarbonError::bad_request(e).into_response(),
     };
     let spec = rule_spec(&body);
     if body.dry_run {
@@ -576,15 +570,9 @@ async fn apply_iptables(
             );
             (StatusCode::OK, Json(serde_json::json!({ "status": "applied", "command": std::iter::once("iptables".to_string()).chain(args.iter().cloned()).collect::<Vec<_>>() }))).into_response()
         }
-        Ok((false, _, stderr)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": stderr.trim().to_string() })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Ok((false, _, stderr)) => {
+            crate::core::error::CarbonError::internal(stderr.trim().to_string()).into_response()
+        }
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }

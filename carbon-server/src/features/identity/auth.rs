@@ -5,10 +5,9 @@ use argon2::{
 use axum::{
     body::Body,
     extract::State,
-    http::{header, HeaderMap, Method, Request, StatusCode},
+    http::{header, HeaderMap, Method, Request},
     middleware::Next,
     response::{IntoResponse, Response},
-    Json,
 };
 use hmac::{Hmac, Mac};
 use rand_core::{OsRng, RngCore};
@@ -558,10 +557,7 @@ pub async fn require_auth(
     next: Next,
 ) -> Response {
     if !csrf_ok(req.headers(), req.method()) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "cross-origin request refused" })),
-        )
+        return crate::core::error::CarbonError::forbidden("cross-origin request refused")
             .into_response();
     }
     // Panel exposure guardrail (SEC-04): when an allowlist is configured,
@@ -581,10 +577,7 @@ pub async fn require_auth(
             {
                 let peer = ci.0.ip();
                 if !peer.is_loopback() && !ip_allowed(peer, &allowlist) {
-                    return (
-                        StatusCode::FORBIDDEN,
-                        Json(serde_json::json!({ "error": "ip not in panel allowlist" })),
-                    )
+                    return crate::core::error::CarbonError::forbidden("ip not in panel allowlist")
                         .into_response();
                 }
             }
@@ -595,11 +588,7 @@ pub async fn require_auth(
             return next.run(req).await;
         }
     }
-    (
-        StatusCode::UNAUTHORIZED,
-        Json(serde_json::json!({ "error": "unauthorized" })),
-    )
-        .into_response()
+    crate::core::error::CarbonError::unauthorized("unauthorized").into_response()
 }
 
 #[derive(Deserialize)]

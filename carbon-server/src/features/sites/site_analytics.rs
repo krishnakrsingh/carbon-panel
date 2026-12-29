@@ -1,7 +1,7 @@
 //! Site access/error log analytics (`WEB-04`) — pure-Rust streaming parser
 //! over Nginx combined logs (free equivalent of aaPanel Pro Website Statistics).
 
-use axum::{extract::Path as AxumPath, http::StatusCode, response::IntoResponse, Json};
+use axum::{extract::Path as AxumPath, response::IntoResponse, Json};
 use serde::Serialize;
 use std::{collections::HashMap, fs, net::IpAddr};
 
@@ -90,11 +90,7 @@ pub fn analyze_access_log(text: &str) -> SiteAnalytics {
 
 pub async fn get_site_analytics(AxumPath(name): AxumPath<String>) -> impl IntoResponse {
     if !crate::features::sites::vhosts::is_valid_site_name(&name) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid site name" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid site name").into_response();
     }
     let access_path = format!("/var/log/nginx/carbon-{name}.access.log");
     let content = fs::read_to_string(&access_path).unwrap_or_default();
@@ -105,11 +101,7 @@ pub async fn get_site_analytics(AxumPath(name): AxumPath<String>) -> impl IntoRe
 
 pub async fn get_site_logs(AxumPath(name): AxumPath<String>) -> impl IntoResponse {
     if !crate::features::sites::vhosts::is_valid_site_name(&name) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid site name" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid site name").into_response();
     }
     let tail_file = |p: String| -> Vec<String> {
         fs::read_to_string(p)

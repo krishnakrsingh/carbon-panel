@@ -69,11 +69,7 @@ pub async fn list_processes(Query(q): Query<ProcessQuery>) -> impl IntoResponse 
     .await;
 
     let Ok(Ok(o)) = out else {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "failed to run ps" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal("failed to run ps").into_response();
     };
 
     let text = String::from_utf8_lossy(&o.stdout);
@@ -147,10 +143,7 @@ pub async fn signal_process(
     Json(body): Json<SignalBody>,
 ) -> impl IntoResponse {
     if pid <= 2 {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "cannot signal system PID" })),
-        )
+        return crate::core::error::CarbonError::forbidden("cannot signal system PID")
             .into_response();
     }
     let sig = body

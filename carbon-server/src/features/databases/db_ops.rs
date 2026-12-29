@@ -307,16 +307,10 @@ pub async fn get_stats(
                 }
             }
         }
-        Ok((false, _, stderr)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": stderr.trim() })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Ok((false, _, stderr)) => {
+            crate::core::error::CarbonError::internal(stderr.trim()).into_response()
+        }
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
@@ -343,11 +337,7 @@ pub async fn list_processes(AxumPath(id): AxumPath<String>) -> impl IntoResponse
         ],
         "Redis" => vec!["redis-cli".into(), "CLIENT".into(), "LIST".into()],
         _ => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "process list not supported for this engine" })),
-            )
-                .into_response()
+            return crate::core::error::CarbonError::bad_request("process list not supported for this engine").into_response()
         }
     };
     let refs: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
@@ -398,26 +388,16 @@ pub async fn list_processes(AxumPath(id): AxumPath<String>) -> impl IntoResponse
             };
             Json(serde_json::json!({ "engine": info.engine, "processes": rows })).into_response()
         }
-        Ok((false, _, stderr)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": stderr.trim() })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Ok((false, _, stderr)) => {
+            crate::core::error::CarbonError::internal(stderr.trim()).into_response()
+        }
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
 pub async fn kill_process(AxumPath((id, pid)): AxumPath<(String, u64)>) -> impl IntoResponse {
     if pid == 0 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid process id" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid process id").into_response();
     }
     let info = match container_info(&id).await {
         Ok(i) => i,
@@ -447,10 +427,7 @@ pub async fn kill_process(AxumPath((id, pid)): AxumPath<(String, u64)>) -> impl 
             pid.to_string(),
         ],
         _ => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "process kill not supported" })),
-            )
+            return crate::core::error::CarbonError::bad_request("process kill not supported")
                 .into_response()
         }
     };
@@ -464,16 +441,10 @@ pub async fn kill_process(AxumPath((id, pid)): AxumPath<(String, u64)>) -> impl 
             );
             Json(serde_json::json!({ "status": "terminated", "pid": pid })).into_response()
         }
-        Ok((false, _, stderr)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": stderr.trim() })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Ok((false, _, stderr)) => {
+            crate::core::error::CarbonError::internal(stderr.trim()).into_response()
+        }
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
@@ -525,16 +496,8 @@ pub async fn get_slow_log(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
             }))
             .into_response()
         }
-        Ok((_, raw)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": raw })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Ok((_, raw)) => crate::core::error::CarbonError::internal(raw).into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
@@ -557,18 +520,14 @@ pub async fn run_query(
     };
     let sql = body.sql.trim();
     if sql.is_empty() || sql.len() > 16_384 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "query must be 1..16384 bytes" })),
-        )
+        return crate::core::error::CarbonError::bad_request("query must be 1..16384 bytes")
             .into_response();
     }
     if !body.allow_write && !is_read_only_sql(sql) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "read-only mode blocks mutating statements; check 'Allow write' to run explicitly" })),
+        return crate::core::error::CarbonError::bad_request(
+            "read-only mode blocks mutating statements; check 'Allow write' to run explicitly",
         )
-            .into_response();
+        .into_response();
     }
     let db = body
         .database
@@ -577,10 +536,7 @@ pub async fn run_query(
         .filter(|s| !s.is_empty())
         .unwrap_or("postgres");
     if db != "postgres" && !valid_db_name(db) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid database name" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid database name")
             .into_response();
     }
     let user = pg_user(&info);
@@ -623,16 +579,21 @@ pub async fn run_query(
             let args = if db_arg.is_empty() {
                 vec!["sh".into(), "-c".into(), cmd]
             } else {
-                vec!["sh".into(), "-c".into(), cmd, "sh".into(), db_arg.to_string()]
+                vec![
+                    "sh".into(),
+                    "-c".into(),
+                    cmd,
+                    "sh".into(),
+                    db_arg.to_string(),
+                ]
             };
             (args, payload.into_bytes())
         }
         _ => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "SQL query runner supports PostgreSQL, MariaDB, and MySQL" })),
+            return crate::core::error::CarbonError::bad_request(
+                "SQL query runner supports PostgreSQL, MariaDB, and MySQL",
             )
-                .into_response()
+            .into_response()
         }
     };
     let refs: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
@@ -650,11 +611,7 @@ pub async fn run_query(
             Json(serde_json::json!({ "ok": false, "error": stderr.trim() })),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 

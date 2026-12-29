@@ -48,10 +48,7 @@ pub async fn list_containers() -> impl IntoResponse {
 
 pub async fn container_stats(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     if !valid_id(&id) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid container id" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid container id")
             .into_response();
     }
     match docker_http("GET", &format!("/containers/{id}/stats?stream=false")).await {
@@ -121,26 +118,18 @@ pub async fn create_container(Json(req): Json<CreateContainerRequest>) -> impl I
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
     {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid container name" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid container name")
             .into_response();
     }
     if image.is_empty() || image.contains(' ') || image.starts_with('-') {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid image" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid image").into_response();
     }
     let restart = req.restart.unwrap_or_else(|| "unless-stopped".to_string());
     if !valid_restart_policy(&restart) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid restart policy (no|always|unless-stopped|on-failure)" })),
+        return crate::core::error::CarbonError::bad_request(
+            "invalid restart policy (no|always|unless-stopped|on-failure)",
         )
-            .into_response();
+        .into_response();
     }
     for v in req.volumes.iter().flatten() {
         let vv = v.trim();
@@ -206,16 +195,10 @@ pub async fn create_container(Json(req): Json<CreateContainerRequest>) -> impl I
             )
                 .into_response()
         }
-        Ok((false, _, stderr)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": stderr.trim().to_string() })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Ok((false, _, stderr)) => {
+            crate::core::error::CarbonError::internal(stderr.trim().to_string()).into_response()
+        }
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
@@ -223,17 +206,10 @@ pub async fn container_action(
     AxumPath((id, action)): AxumPath<(String, String)>,
 ) -> impl IntoResponse {
     if !["start", "stop", "restart", "remove"].contains(&action.as_str()) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "unsupported action" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("unsupported action").into_response();
     }
     if !valid_id(&id) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid container id" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid container id")
             .into_response();
     }
     let (method, path) = if action == "remove" {
@@ -271,10 +247,7 @@ pub async fn container_action(
 
 pub async fn inspect_container(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     if !valid_id(&id) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid container id" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid container id")
             .into_response();
     }
     match docker_http("GET", &format!("/containers/{id}/json")).await {
@@ -315,31 +288,26 @@ pub async fn update_container_resources(
     Json(req): Json<UpdateResourcesRequest>,
 ) -> impl IntoResponse {
     if !valid_id(&id) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid container id" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid container id")
             .into_response();
     }
     let mut args = vec!["update".to_string()];
     if let Some(cpus) = req.cpus {
         if cpus <= 0.0 || cpus > 256.0 {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "cpus must be between 0.01 and 256" })),
+            return crate::core::error::CarbonError::bad_request(
+                "cpus must be between 0.01 and 256",
             )
-                .into_response();
+            .into_response();
         }
         args.push("--cpus".to_string());
         args.push(format!("{cpus:.2}"));
     }
     if let Some(mem_mb) = req.memory_mb {
         if mem_mb < 16 {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "memory_mb must be at least 16 MB" })),
+            return crate::core::error::CarbonError::bad_request(
+                "memory_mb must be at least 16 MB",
             )
-                .into_response();
+            .into_response();
         }
         args.push("--memory".to_string());
         args.push(format!("{mem_mb}m"));
@@ -350,10 +318,7 @@ pub async fn update_container_resources(
         let r = restart.trim();
         if !r.is_empty() {
             if !valid_restart_policy(r) {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "error": "invalid restart policy" })),
-                )
+                return crate::core::error::CarbonError::bad_request("invalid restart policy")
                     .into_response();
             }
             args.push("--restart".to_string());
@@ -361,11 +326,10 @@ pub async fn update_container_resources(
         }
     }
     if args.len() == 1 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "provide at least one of cpus, memory_mb, or restart" })),
+        return crate::core::error::CarbonError::bad_request(
+            "provide at least one of cpus, memory_mb, or restart",
         )
-            .into_response();
+        .into_response();
     }
     args.push(id.clone());
     match run_bounded("docker", &args, 30).await {
@@ -381,11 +345,9 @@ pub async fn update_container_resources(
             )
                 .into_response()
         }
-        Ok((false, _, stderr)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": stderr.trim().to_string() })),
-        )
-            .into_response(),
+        Ok((false, _, stderr)) => {
+            crate::core::error::CarbonError::internal(stderr.trim().to_string()).into_response()
+        }
         Err(e) => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({ "error": e })),
@@ -398,13 +360,7 @@ pub async fn update_container_resources(
 pub async fn check_container_updates() -> impl IntoResponse {
     let raw = match docker_http("GET", "/containers/json?all=1").await {
         Ok((200, body)) => body,
-        Ok((_, body)) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({ "error": body })),
-            )
-                .into_response()
-        }
+        Ok((_, body)) => return crate::core::error::CarbonError::bad_gateway(body).into_response(),
         Err(e) => {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -502,10 +458,7 @@ pub async fn check_container_updates() -> impl IntoResponse {
 /// Pulls the latest image and recreates a Compose-managed container (`DKR-03`).
 pub async fn upgrade_container_image(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     if !valid_id(&id) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid container id" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid container id")
             .into_response();
     }
     let inspect_raw = match docker_http("GET", &format!("/containers/{id}/json")).await {
@@ -537,10 +490,7 @@ pub async fn upgrade_container_image(AxumPath(id): AxumPath<String>) -> impl Int
         .unwrap_or("")
         .to_string();
     if image.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "container has no image name" })),
-        )
+        return crate::core::error::CarbonError::bad_request("container has no image name")
             .into_response();
     }
     // BKP-02: tag the current image as the rollback point before pulling a
@@ -577,10 +527,7 @@ pub async fn upgrade_container_image(AxumPath(id): AxumPath<String>) -> impl Int
     match pull {
         Ok((true, _, _)) => {}
         Ok((false, _, stderr)) => {
-            return (
-                StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({ "error": stderr.trim().to_string() })),
-            )
+            return crate::core::error::CarbonError::bad_gateway(stderr.trim().to_string())
                 .into_response()
         }
         Err(e) => {
@@ -623,10 +570,7 @@ pub async fn upgrade_container_image(AxumPath(id): AxumPath<String>) -> impl Int
                     .into_response();
             }
             Ok((false, _, stderr)) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": stderr.trim().to_string() })),
-                )
+                return crate::core::error::CarbonError::internal(stderr.trim().to_string())
                     .into_response()
             }
             Err(e) => {

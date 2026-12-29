@@ -175,18 +175,11 @@ fn cron_input_error(name: &str, command: &str) -> Option<String> {
 
 pub async fn create_cron(Json(body): Json<CreateCronRequest>) -> impl IntoResponse {
     if let Some(e) = cron_input_error(&body.name, &body.command) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request(e).into_response();
     }
     let mut jobs = load_jobs();
     if jobs.len() >= 500 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "cron job limit reached (500)" })),
-        )
+        return crate::core::error::CarbonError::bad_request("cron job limit reached (500)")
             .into_response();
     }
     let job = CronJob {
@@ -205,22 +198,14 @@ pub async fn create_cron(Json(body): Json<CreateCronRequest>) -> impl IntoRespon
     jobs.push(job.clone());
     match save_jobs(&jobs) {
         Ok(_) => (StatusCode::OK, Json(serde_json::json!(job))).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
 pub async fn run_cron_now(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let mut jobs = load_jobs();
     let Some(pos) = jobs.iter().position(|j| j.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "cron job not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("cron job not found").into_response();
     };
     exec_job(&mut jobs[pos]).await;
     let updated = jobs[pos].clone();
@@ -234,11 +219,7 @@ pub async fn update_cron(
 ) -> impl IntoResponse {
     let mut jobs = load_jobs();
     let Some(pos) = jobs.iter().position(|j| j.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "cron job not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("cron job not found").into_response();
     };
     if let Some(name) = body.name.as_deref() {
         if name.chars().count() > CRON_MAX_NAME_LEN {
@@ -284,32 +265,20 @@ pub async fn update_cron(
     let updated = job.clone();
     match save_jobs(&jobs) {
         Ok(_) => (StatusCode::OK, Json(serde_json::json!(updated))).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
 pub async fn toggle_cron(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let mut jobs = load_jobs();
     let Some(pos) = jobs.iter().position(|j| j.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "cron job not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("cron job not found").into_response();
     };
     jobs[pos].enabled = !jobs[pos].enabled;
     let updated = jobs[pos].clone();
     match save_jobs(&jobs) {
         Ok(_) => (StatusCode::OK, Json(serde_json::json!(updated))).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
@@ -318,11 +287,7 @@ pub async fn delete_cron(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let before = jobs.len();
     jobs.retain(|j| j.id != id);
     if jobs.len() == before {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "cron job not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("cron job not found").into_response();
     }
     let _ = save_jobs(&jobs);
     (

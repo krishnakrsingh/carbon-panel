@@ -25,11 +25,7 @@ pub async fn list_volumes() -> impl IntoResponse {
 
 pub async fn delete_volume(AxumPath(name): AxumPath<String>) -> impl IntoResponse {
     if !valid_id(&name) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid volume name" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid volume name").into_response();
     }
     match docker_http("DELETE", &format!("/volumes/{name}")).await {
         Ok((code, body)) if (200..400).contains(&code) => (

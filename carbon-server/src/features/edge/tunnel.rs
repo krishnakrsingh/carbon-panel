@@ -228,10 +228,7 @@ pub async fn save_config(Json(mut cfg): Json<CloudflareConfig>) -> impl IntoResp
         || cfg.tunnel_id.is_empty()
         || cfg.api_token.is_empty()
     {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "all Cloudflare fields are required" })),
-        )
+        return crate::core::error::CarbonError::bad_request("all Cloudflare fields are required")
             .into_response();
     }
     match save_cf_config(&cfg) {
@@ -240,20 +237,13 @@ pub async fn save_config(Json(mut cfg): Json<CloudflareConfig>) -> impl IntoResp
             Json(serde_json::json!({ "status": "saved", "zone_name": cfg.zone_name })),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
 pub async fn test_connection() -> impl IntoResponse {
     let Some(cfg) = load_cf_config() else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Cloudflare not configured yet" })),
-        )
+        return crate::core::error::CarbonError::bad_request("Cloudflare not configured yet")
             .into_response();
     };
     let res = tokio::task::spawn_blocking(move || {
@@ -344,27 +334,21 @@ pub async fn list_routes() -> impl IntoResponse {
 
 pub async fn publish_route(Json(req): Json<PublishRequest>) -> impl IntoResponse {
     let Some(cfg) = load_cf_config() else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Cloudflare not configured in Settings yet" })),
+        return crate::core::error::CarbonError::bad_request(
+            "Cloudflare not configured in Settings yet",
         )
-            .into_response();
+        .into_response();
     };
     let sub = req.subdomain.trim().trim_matches('.').to_ascii_lowercase();
     if sub.is_empty() || !sub.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid subdomain" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid subdomain").into_response();
     }
     let service = req.service.trim().to_string();
     if !service.starts_with("http://") && !service.starts_with("https://") {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "service must start with http:// or https://" })),
+        return crate::core::error::CarbonError::bad_request(
+            "service must start with http:// or https://",
         )
-            .into_response();
+        .into_response();
     }
     let hostname = format!("{sub}.{}", cfg.zone_name);
     let protect = req.protect_access.unwrap_or(true);
@@ -419,10 +403,7 @@ pub async fn publish_route(Json(req): Json<PublishRequest>) -> impl IntoResponse
 
 pub async fn delete_route(Query(q): Query<DeleteRouteQuery>) -> impl IntoResponse {
     let Some(cfg) = load_cf_config() else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Cloudflare not configured" })),
-        )
+        return crate::core::error::CarbonError::bad_request("Cloudflare not configured")
             .into_response();
     };
     let hostname = q.hostname.trim().to_ascii_lowercase();
@@ -479,11 +460,7 @@ pub async fn delete_route(Query(q): Query<DeleteRouteQuery>) -> impl IntoRespons
             Json(serde_json::json!({ "status": "deleted", "hostname": hostname })),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::bad_gateway(e).into_response(),
     }
 }
 
@@ -493,11 +470,10 @@ pub async fn delete_route(Query(q): Query<DeleteRouteQuery>) -> impl IntoRespons
 pub async fn discover(Json(req): Json<DiscoverRequest>) -> impl IntoResponse {
     let token = req.api_token.trim().to_string();
     if token.len() < 16 || token.contains(char::is_whitespace) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "a valid Cloudflare API token is required" })),
+        return crate::core::error::CarbonError::bad_request(
+            "a valid Cloudflare API token is required",
         )
-            .into_response();
+        .into_response();
     }
     let res = tokio::task::spawn_blocking(move || {
         let accts_raw = cf_token_request(&token, "GET", "/accounts?per_page=20", None)
@@ -571,11 +547,7 @@ pub async fn discover(Json(req): Json<DiscoverRequest>) -> impl IntoResponse {
 
     match res {
         Ok(data) => (StatusCode::OK, Json(data)).into_response(),
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::bad_gateway(e).into_response(),
     }
 }
 

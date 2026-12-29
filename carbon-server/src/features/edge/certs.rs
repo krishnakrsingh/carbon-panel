@@ -145,40 +145,31 @@ pub async fn upload_cert(Json(body): Json<UploadCertBody>) -> impl IntoResponse 
     let _guard = LOCK.lock().ok();
 
     let Some(name) = sanitise_name(body.name.trim()) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid certificate name (use letters, digits, '-' or '_', max 64)" })),
+        return crate::core::error::CarbonError::bad_request(
+            "invalid certificate name (use letters, digits, '-' or '_', max 64)",
         )
-            .into_response();
+        .into_response();
     };
     if count_pem_blocks(&body.cert_pem, "CERTIFICATE") != 1
         || count_pem_end_blocks(&body.cert_pem, "CERTIFICATE") != 1
     {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "cert_pem must contain exactly one CERTIFICATE block" })),
+        return crate::core::error::CarbonError::bad_request(
+            "cert_pem must contain exactly one CERTIFICATE block",
         )
-            .into_response();
+        .into_response();
     }
     if !has_private_key_block(&body.key_pem) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "key_pem must contain a PRIVATE KEY block" })),
+        return crate::core::error::CarbonError::bad_request(
+            "key_pem must contain a PRIVATE KEY block",
         )
-            .into_response();
+        .into_response();
     }
     let Some(expiry_epoch) = parse_pem_cert_expiry(&body.cert_pem) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "could not parse certificate expiry" })),
-        )
+        return crate::core::error::CarbonError::bad_request("could not parse certificate expiry")
             .into_response();
     };
     let Some(fingerprint_sha256) = pem_fingerprint_sha256(&body.cert_pem) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "could not decode certificate" })),
-        )
+        return crate::core::error::CarbonError::bad_request("could not decode certificate")
             .into_response();
     };
 
@@ -194,11 +185,7 @@ pub async fn upload_cert(Json(body): Json<UploadCertBody>) -> impl IntoResponse 
 
     let dir = certs_dir();
     if let Err(e) = fs::create_dir_all(&dir) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e.to_string()).into_response();
     }
     #[cfg(unix)]
     {
@@ -213,11 +200,7 @@ pub async fn upload_cert(Json(body): Json<UploadCertBody>) -> impl IntoResponse 
     {
         let _ = fs::remove_file(&cert_path);
         let _ = fs::remove_file(&key_path);
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e.to_string()).into_response();
     }
     set_private_permissions(&cert_path);
     set_private_permissions(&key_path);
@@ -238,11 +221,7 @@ pub async fn upload_cert(Json(body): Json<UploadCertBody>) -> impl IntoResponse 
     if let Err(e) = save_index(&entries) {
         let _ = fs::remove_file(&cert_path);
         let _ = fs::remove_file(&key_path);
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::internal(e).into_response();
     }
 
     crate::features::observability::activity::record(
@@ -272,20 +251,13 @@ pub fn remove_cert_entry(id: &str) -> Result<bool, String> {
 
 pub async fn delete_cert(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     if !is_valid_cert_id(&id) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid certificate id" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid certificate id")
             .into_response();
     }
     let _guard = LOCK.lock().ok();
     let mut entries = load_index();
     let Some(pos) = entries.iter().position(|e| e.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "certificate not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("certificate not found").into_response();
     };
     let entry = entries.remove(pos);
     let _ = fs::remove_file(&entry.cert_path);
@@ -303,11 +275,7 @@ pub async fn delete_cert(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 

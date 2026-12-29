@@ -107,11 +107,10 @@ pub async fn list_branches(AxumQuery(q): AxumQuery<BranchesQuery>) -> impl IntoR
     use axum::response::IntoResponse as _;
     let url = q.url.trim().to_string();
     if !url.starts_with("https://") && !url.starts_with("git@") {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "valid https:// or git@ repo URL required" })),
+        return crate::core::error::CarbonError::bad_request(
+            "valid https:// or git@ repo URL required",
         )
-            .into_response();
+        .into_response();
     }
     match crate::features::containers::run_bounded(
         "git",
@@ -137,11 +136,7 @@ pub async fn list_branches(AxumQuery(q): AxumQuery<BranchesQuery>) -> impl IntoR
             ),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
@@ -179,11 +174,10 @@ pub async fn create_deploy(Json(req): Json<CreateDeployRequest>) -> impl IntoRes
         .trim()
         .to_ascii_lowercase();
     if target_type == "static" && !crate::features::sites::vhosts::is_valid_domain(&domain) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "static target requires a valid domain" })),
+        return crate::core::error::CarbonError::bad_request(
+            "static target requires a valid domain",
         )
-            .into_response();
+        .into_response();
     }
     let compose_file = req
         .compose_file
@@ -194,29 +188,18 @@ pub async fn create_deploy(Json(req): Json<CreateDeployRequest>) -> impl IntoRes
         .clone()
         .unwrap_or_else(|| "Dockerfile".to_string());
     if !valid_relative_deploy_path(&compose_file) || !valid_relative_deploy_path(&dockerfile) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "compose_file and dockerfile must be relative paths inside the repo (no leading /, no ..)" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("compose_file and dockerfile must be relative paths inside the repo (no leading /, no ..)").into_response();
     }
     let env_vars = req.env_vars.clone().unwrap_or_default();
     if !env_vars.trim().is_empty() {
         if let Err(e) = crate::features::containers::validate_env_content(&env_vars) {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": e })),
-            )
-                .into_response();
+            return crate::core::error::CarbonError::bad_request(e).into_response();
         }
     }
     let _guard = pipelines_lock().lock().unwrap_or_else(|e| e.into_inner());
     let mut list = load_pipelines();
     if list.len() >= 200 {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "deploy pipeline limit reached (200)" })),
-        )
+        return crate::core::error::CarbonError::bad_request("deploy pipeline limit reached (200)")
             .into_response();
     }
     let p = DeployPipeline {
@@ -277,11 +260,7 @@ pub async fn create_deploy(Json(req): Json<CreateDeployRequest>) -> impl IntoRes
             Json(serde_json::json!(redacted_pipeline(p))),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
@@ -307,42 +286,27 @@ pub async fn update_deploy(
     let _guard = pipelines_lock().lock().unwrap_or_else(|e| e.into_inner());
     let mut list = load_pipelines();
     let Some(pos) = list.iter().position(|p| p.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "pipeline not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("pipeline not found").into_response();
     };
     // Same validation as create: updates must not smuggle invalid env
     // content, a non-domain host, or a malformed health path past the gate.
     if let Some(env) = req.env_vars.as_ref() {
         if !env.trim().is_empty() {
             if let Err(e) = crate::features::containers::validate_env_content(env) {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({ "error": e })),
-                )
-                    .into_response();
+                return crate::core::error::CarbonError::bad_request(e).into_response();
             }
         }
     }
     if let Some(domain) = req.domain.as_ref() {
         let d = domain.trim().to_ascii_lowercase();
         if !d.is_empty() && !crate::features::sites::vhosts::is_valid_domain(&d) {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "invalid domain" })),
-            )
-                .into_response();
+            return crate::core::error::CarbonError::bad_request("invalid domain").into_response();
         }
     }
     if let Some(hp) = req.health_path.as_ref() {
         let hp = hp.trim();
         if !hp.is_empty() && !hp.starts_with('/') {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": "health_path must start with /" })),
-            )
+            return crate::core::error::CarbonError::bad_request("health_path must start with /")
                 .into_response();
         }
     }
@@ -404,11 +368,7 @@ pub async fn update_deploy(
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
@@ -418,11 +378,7 @@ pub async fn delete_deploy(AxumPath(id): AxumPath<String>) -> impl IntoResponse 
     let before = list.len();
     list.retain(|p| p.id != id);
     if list.len() == before {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "pipeline not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("pipeline not found").into_response();
     }
     let _ = save_pipelines(&list);
     (
@@ -435,11 +391,7 @@ pub async fn delete_deploy(AxumPath(id): AxumPath<String>) -> impl IntoResponse 
 pub async fn trigger_deploy(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let mut list = load_pipelines();
     let Some(pos) = list.iter().position(|p| p.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "pipeline not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("pipeline not found").into_response();
     };
     if !try_start_live_build(&id) {
         return build_conflict(&id);
@@ -460,11 +412,7 @@ pub async fn trigger_deploy(AxumPath(id): AxumPath<String>) -> impl IntoResponse
 pub async fn trigger_deploy_async(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let exists = load_pipelines().iter().any(|p| p.id == id);
     if !exists {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "pipeline not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("pipeline not found").into_response();
     }
     if !try_start_live_build(&id) {
         return build_conflict(&id);
@@ -509,10 +457,7 @@ pub async fn cancel_deploy(AxumPath(id): AxumPath<String>) -> impl IntoResponse 
         }
     };
     if !aborted {
-        return (
-            StatusCode::CONFLICT,
-            Json(serde_json::json!({ "error": "No running build for this pipeline" })),
-        )
+        return crate::core::error::CarbonError::conflict("No running build for this pipeline")
             .into_response();
     }
     if let Some(mut p) = load_pipelines().into_iter().find(|p| p.id == id) {

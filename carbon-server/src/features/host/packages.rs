@@ -125,10 +125,7 @@ pub fn is_valid_package_name(name: &str) -> bool {
 
 async fn pkg_action(verb: &str, name: &str) -> impl IntoResponse {
     if !is_valid_package_name(name) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid package name" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid package name")
             .into_response();
     }
     let pkg = name.trim().to_string();
@@ -224,11 +221,7 @@ pub async fn get_host() -> impl IntoResponse {
             Json(serde_json::json!({ "hostname": hostname, "timezone": timezone })),
         )
             .into_response(),
-        Err(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "host query failed" })),
-        )
-            .into_response(),
+        Err(_) => crate::core::error::CarbonError::internal("host query failed").into_response(),
     }
 }
 
@@ -239,11 +232,7 @@ pub struct HostnameBody {
 
 pub async fn set_hostname(Json(body): Json<HostnameBody>) -> impl IntoResponse {
     if !is_valid_hostname(&body.hostname) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid hostname" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid hostname").into_response();
     }
     let name = body.hostname.trim().to_string();
     let name_for_cmd = name.clone();
@@ -270,11 +259,7 @@ pub struct TimezoneBody {
 
 pub async fn set_timezone(Json(body): Json<TimezoneBody>) -> impl IntoResponse {
     if !is_valid_timezone(&body.timezone) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid timezone" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid timezone").into_response();
     }
     let tz = body.timezone.trim().to_string();
     let tz_for_cmd = tz.clone();
@@ -297,10 +282,7 @@ pub async fn set_timezone(Json(body): Json<TimezoneBody>) -> impl IntoResponse {
 pub async fn system_power(Json(body): Json<PowerBody>) -> impl IntoResponse {
     let action = body.action.as_str();
     if action != "reboot" && action != "poweroff" {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "unsupported power action" })),
-        )
+        return crate::core::error::CarbonError::bad_request("unsupported power action")
             .into_response();
     }
     crate::features::observability::activity::record(

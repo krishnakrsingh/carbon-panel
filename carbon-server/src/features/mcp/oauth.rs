@@ -155,10 +155,7 @@ pub struct RegisterBody {
 /// `POST /mcp/oauth/register` — RFC 7591 dynamic client registration.
 pub async fn register_client(Json(body): Json<RegisterBody>) -> impl IntoResponse {
     if body.redirect_uris.is_empty() || !body.redirect_uris.iter().all(|u| valid_redirect_uri(u)) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid_redirect_uri" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid_redirect_uri")
             .into_response();
     }
     let client_id = format!("carbon-{}", rand_hex(8));
@@ -333,10 +330,7 @@ pub async fn token_exchange(
 ) -> impl IntoResponse {
     let f = parse_form(&body);
     if f.get("grant_type").map(|s| s.as_str()) != Some("authorization_code") {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "unsupported_grant_type" })),
-        )
+        return crate::core::error::CarbonError::bad_request("unsupported_grant_type")
             .into_response();
     }
     let code_param = f.get("code").map(|s| s.as_str()).unwrap_or("");
@@ -356,24 +350,14 @@ pub async fn token_exchange(
         found
     };
     let Some(auth_code) = matched else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid_grant" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid_grant").into_response();
     };
     if !redirect_uri.is_empty() && redirect_uri != auth_code.redirect_uri {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "redirect_uri_mismatch" })),
-        )
+        return crate::core::error::CarbonError::bad_request("redirect_uri_mismatch")
             .into_response();
     }
     if !verify_pkce_s256(code_verifier, &auth_code.code_challenge) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid_code_verifier" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid_code_verifier")
             .into_response();
     }
     let name = format!(
@@ -399,11 +383,7 @@ pub async fn token_exchange(
             }))
             .into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 

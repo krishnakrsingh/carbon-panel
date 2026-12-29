@@ -33,11 +33,7 @@ pub async fn list_images() -> impl IntoResponse {
 pub async fn pull_image(Json(body): Json<PullImageRequest>) -> impl IntoResponse {
     let image = body.image.trim().to_string();
     if image.is_empty() || image.contains(' ') || image.starts_with('-') {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid image name" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid image name").into_response();
     }
     match run_bounded("docker", &["pull".to_string(), image.clone()], 900).await {
         Ok((true, stdout, _)) => (
@@ -45,26 +41,16 @@ pub async fn pull_image(Json(body): Json<PullImageRequest>) -> impl IntoResponse
             Json(serde_json::json!({ "status": "pulled", "output": stdout })),
         )
             .into_response(),
-        Ok((false, _, stderr)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": stderr.trim().to_string() })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Ok((false, _, stderr)) => {
+            crate::core::error::CarbonError::internal(stderr.trim().to_string()).into_response()
+        }
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
 pub async fn delete_image(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     if !valid_id(&id) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid image id" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid image id").into_response();
     }
     match docker_http("DELETE", &format!("/images/{id}?force=1")).await {
         Ok((code, body)) if (200..400).contains(&code) => (

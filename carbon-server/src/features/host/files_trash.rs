@@ -111,19 +111,11 @@ pub async fn restore_trash(
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> impl IntoResponse {
     if !safe_trash_id(&id) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid trash id" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid trash id").into_response();
     }
     let mut items = load_trash();
     let Some(pos) = items.iter().position(|i| i.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "trash item not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("trash item not found").into_response();
     };
     let item = items[pos].clone();
     let src = trash_dir().join(&item.stored_name);
@@ -131,10 +123,7 @@ pub async fn restore_trash(
     if !src.exists() {
         items.remove(pos);
         let _ = save_trash(&items);
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "stored trash file no longer exists" })),
-        )
+        return crate::core::error::CarbonError::not_found("stored trash file no longer exists")
             .into_response();
     }
     if let Some(parent) = dest.parent() {
@@ -162,11 +151,7 @@ pub async fn restore_trash(
             Json(serde_json::json!({ "status": "restored", "path": item.original_path }))
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
@@ -174,19 +159,11 @@ pub async fn purge_trash_item(
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> impl IntoResponse {
     if !safe_trash_id(&id) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid trash id" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid trash id").into_response();
     }
     let mut items = load_trash();
     let Some(pos) = items.iter().position(|i| i.id == id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "trash item not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("trash item not found").into_response();
     };
     let item = items.remove(pos);
     let src = trash_dir().join(&item.stored_name);
@@ -250,10 +227,7 @@ pub async fn disk_usage(Query(q): Query<PathQuery>) -> impl IntoResponse {
     let raw = q.path.unwrap_or_else(|| "/".to_string());
     let root = PathBuf::from(&raw);
     if !is_safe_path(&root) || !root.is_dir() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid directory path" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid directory path")
             .into_response();
     }
 

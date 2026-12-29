@@ -328,19 +328,11 @@ pub async fn create_backup(Json(body): Json<CreateBackupBody>) -> impl IntoRespo
 
 pub async fn download_backup(AxumPath(name): AxumPath<String>) -> impl IntoResponse {
     if !is_valid_backup_name(&name) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid backup name" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid backup name").into_response();
     }
     let path = backup_dir().join(&name);
     if !path.exists() {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "backup not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("backup not found").into_response();
     }
     match crate::features::host::files::stream_file_body(&path).await {
         Ok(body) => (
@@ -361,11 +353,7 @@ pub async fn download_backup(AxumPath(name): AxumPath<String>) -> impl IntoRespo
 
 pub async fn delete_backup(AxumPath(name): AxumPath<String>) -> impl IntoResponse {
     if !is_valid_backup_name(&name) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid backup name" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid backup name").into_response();
     }
     let path = backup_dir().join(&name);
     match tokio::fs::remove_file(&path).await {
@@ -381,11 +369,7 @@ pub async fn delete_backup(AxumPath(name): AxumPath<String>) -> impl IntoRespons
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+        Err(e) => crate::core::error::CarbonError::not_found(e.to_string()).into_response(),
     }
 }
 
@@ -426,34 +410,22 @@ pub async fn restore_backup(
     Json(body): Json<RestoreBody>,
 ) -> impl IntoResponse {
     if !is_valid_backup_name(&name) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid backup name" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("invalid backup name").into_response();
     }
     let target = PathBuf::from(body.target_dir.trim());
     if crate::features::host::files::is_protected_canonical(&target) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "restore target is a protected system path" })),
+        return crate::core::error::CarbonError::forbidden(
+            "restore target is a protected system path",
         )
-            .into_response();
+        .into_response();
     }
     if !crate::features::host::files::is_safe_path(&target) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "unsafe restore target directory" })),
-        )
+        return crate::core::error::CarbonError::bad_request("unsafe restore target directory")
             .into_response();
     }
     let archive = backup_dir().join(&name);
     if !archive.exists() {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "backup not found" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::not_found("backup not found").into_response();
     }
     let res = tokio::task::spawn_blocking(move || -> Result<usize, String> {
         let listing = Command::new("tar")
@@ -520,16 +492,8 @@ pub async fn restore_backup(
             )
                 .into_response()
         }
-        Ok(Err(e)) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+        Ok(Err(e)) => crate::core::error::CarbonError::bad_request(e).into_response(),
+        Err(e) => crate::core::error::CarbonError::internal(e.to_string()).into_response(),
     }
 }
 

@@ -355,11 +355,10 @@ pub async fn list_database_names(AxumPath(id): AxumPath<String>) -> impl IntoRes
         Err((code, e)) => return (code, Json(serde_json::json!({ "error": e }))).into_response(),
     };
     if !sql_engine(&info.engine) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "engine does not support SQL database listing" })),
+        return crate::core::error::CarbonError::bad_request(
+            "engine does not support SQL database listing",
         )
-            .into_response();
+        .into_response();
     }
     let (args, _) = names_sql(&info.engine, &pg_user(&info));
     let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
@@ -372,16 +371,10 @@ pub async fn list_database_names(AxumPath(id): AxumPath<String>) -> impl IntoRes
                 .collect();
             Json(serde_json::json!({ "engine": info.engine, "databases": names })).into_response()
         }
-        Ok((false, _, stderr)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": stderr.trim().to_string() })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Ok((false, _, stderr)) => {
+            crate::core::error::CarbonError::internal(stderr.trim().to_string()).into_response()
+        }
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
@@ -395,10 +388,7 @@ pub async fn create_database(
         Err((code, e)) => return (code, Json(serde_json::json!({ "error": e }))).into_response(),
     };
     if !sql_engine(&info.engine) || !valid_db_name(&name) || is_reserved_db(&info.engine, &name) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "invalid or reserved database name" })),
-        )
+        return crate::core::error::CarbonError::bad_request("invalid or reserved database name")
             .into_response();
     }
     let user = pg_user(&info);
@@ -437,16 +427,10 @@ pub async fn create_database(
             )
                 .into_response()
         }
-        Ok((false, _, stderr)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": stderr.trim().to_string() })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Ok((false, _, stderr)) => {
+            crate::core::error::CarbonError::internal(stderr.trim().to_string()).into_response()
+        }
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
@@ -494,16 +478,10 @@ pub async fn drop_database(AxumPath((id, name)): AxumPath<(String, String)>) -> 
             )
                 .into_response()
         }
-        Ok((false, _, stderr)) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": stderr.trim().to_string() })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Ok((false, _, stderr)) => {
+            crate::core::error::CarbonError::internal(stderr.trim().to_string()).into_response()
+        }
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 
