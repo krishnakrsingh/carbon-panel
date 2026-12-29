@@ -158,24 +158,23 @@ async fn publish_pipeline_upstream(p: &DeployPipeline, port: u16) -> bool {
 }
 
 async fn publish_upstream_for(name: &str, domain: &str, port: u16) -> bool {
-    let Some(auth_state) = crate::profile::global_auth() else {
+    let Some(cfg) = crate::auth::read_config_snapshot() else {
         return false;
     };
     let upstream = format!("http://127.0.0.1:{port}");
-    let resp = axum::response::IntoResponse::into_response(
-        crate::publish::publish_app(
-            axum::extract::State(auth_state),
-            Json(crate::publish::UnifiedPublishRequest {
-                name: name.to_string(),
-                host: Some(domain.to_string()),
-                upstream_url: upstream,
-                mode: None,
-                protect_access: None,
-                allow_email: None,
-            }),
-        )
-        .await,
-    );
+    let resp = crate::publish::publish_with_mode(
+        cfg.exposure_mode.clone(),
+        cfg.cloudflare_enabled,
+        crate::publish::UnifiedPublishRequest {
+            name: name.to_string(),
+            host: Some(domain.to_string()),
+            upstream_url: upstream,
+            mode: None,
+            protect_access: None,
+            allow_email: None,
+        },
+    )
+    .await;
     resp.status().is_success()
 }
 

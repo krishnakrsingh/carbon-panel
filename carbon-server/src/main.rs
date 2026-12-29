@@ -490,8 +490,10 @@ async fn main() {
 
     // Install the MCP control plane: shared scoped-token store, guarded exec
     // limits and the agent workspace. Must run before any /mcp route is served.
-    profile::register_auth(auth_state.clone());
-    let mcp_state = std::sync::Arc::new(mcp::McpState::new(mcp::TokenStore::load()));
+    let mcp_state = std::sync::Arc::new(mcp::McpState::new(
+        mcp::TokenStore::load(),
+        auth_state.clone(),
+    ));
 
     let protected = Router::new()
         .route("/api/auth/password", post(auth::change_password))

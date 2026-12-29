@@ -61,3 +61,34 @@ by appending.
 - **Next:** E1.3 — `auth.rs`+`totp.rs`+`sshkeys.rs` → `features/identity/`
   using the same `git mv` + crate-root shim pattern. Then E1.4
   containers/catalog, E1.5 deploys, E1.6 sites, E1.7 edge (one commit each).
+
+---
+
+## 2026-12-29 — Session 4 (hardest-first: backend moves + both globals killed)
+
+- **Operator instruction:** hardest/foundational first. ADR-009 amended:
+  Phase 1 backend moves → Phase 2 globals → Phase 3 splits; frontend deferred.
+- **Did:** All backend Phase-1 moves E1.3–E1.13 (9 commits, 175 tests green
+  after each; one `features::mcp::mcp` re-export typo caught+fixed).
+  Flat `carbon-server/src/` now contains only `main.rs` + module dirs.
+  **E2.5b:** deleted `mcp` `MCP_STATE`/`init`/`state()`; `Arc<McpState>`
+  injected via service factory + auth middleware state + `Extension` layers
+  in `rest_router(state)`/`public_router(state)`; converted call sites in
+  `oauth.rs` (1), `pair.rs` (2), `rest.rs` (4 handlers).
+  Clippy then caught 5× `module_inception` — fixed by adopting planned
+  Phase-3 filenames now (`backups/local.rs`, `catalog/templates.rs`,
+  `databases/engines.rs`, `deploys/pipelines.rs`, `sites/vhosts.rs`),
+  aliased at the `main.rs` shim (`crate::backups` etc. unchanged).
+  **E2.5a:** deleted `profile::GLOBAL_AUTH` entirely; `publish.rs` split
+  into handler + `publish_with_mode(...)` service; `deploys` uses config
+  snapshot; `McpState` carries `auth: AuthState` and all 7 former
+  `global_auth()` sites in `tools.rs` use `self.state.auth.clone()`.
+- **Verification:** `cargo test` 175 passed after every commit; final
+  `cargo fmt --check` ✓, clippy `-D warnings` ✓; inventory `--check` ✓
+  (234/104/13 unchanged throughout — only path column moved);
+  grep: zero remaining global-state refs (only the `mcp_state` local var).
+- **Commits:** `a824d09`…`83c7ffc` (moves), `99fef2c` (E2.5b), this commit (E2.5a).
+- **Tree state:** clean, green.
+- **Next:** E2.1–E2.4/E2.6 — extract `app/{router,tasks,health,middleware,cli}`
+  from `main.rs` (213 route registrations move into per-feature `router()`s,
+  containers first as pattern), then E3.1 docker-client extraction 🔴.

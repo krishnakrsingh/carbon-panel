@@ -8,16 +8,6 @@ use std::process::Command;
 
 use crate::auth::{save_config, AuthState, ExposureMode};
 
-static GLOBAL_AUTH: std::sync::OnceLock<AuthState> = std::sync::OnceLock::new();
-
-pub fn register_auth(auth: AuthState) {
-    let _ = GLOBAL_AUTH.set(auth);
-}
-
-pub fn global_auth() -> Option<AuthState> {
-    GLOBAL_AUTH.get().cloned()
-}
-
 #[derive(Serialize)]
 pub struct ProfileResponse {
     pub exposure_mode: ExposureMode,

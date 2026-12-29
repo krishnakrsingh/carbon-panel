@@ -64,10 +64,15 @@ pub struct McpState {
     pub workspace: String,
     /// Per-token request rate limiter for the `/mcp` endpoint.
     pub rate_limit: RateLimiter,
+    /// Panel auth state, shared with the web UI. Tools that delegate to
+    /// handlers requiring `State<AuthState>` (profile, security audit,
+    /// publish, tunnel bootstrap) receive it from here — explicitly
+    /// constructed in `main()`, never via a process-global (Phase 2, E2.5a).
+    pub auth: crate::auth::AuthState,
 }
 
 impl McpState {
-    pub fn new(tokens: TokenStore) -> Self {
+    pub fn new(tokens: TokenStore, auth: crate::auth::AuthState) -> Self {
         let exec_timeout = env_secs("CARBON_MCP_EXEC_TIMEOUT", 300);
         let exec_max_timeout = env_secs("CARBON_MCP_EXEC_MAX_TIMEOUT", 1800).max(exec_timeout);
         let exec_max_output = env_usize("CARBON_MCP_EXEC_MAX_OUTPUT", 1 << 20);
@@ -89,6 +94,7 @@ impl McpState {
                 .filter(|w| Path::new(w).is_dir())
                 .unwrap_or_else(default_workspace),
             rate_limit: RateLimiter::new(rate_per_minute),
+            auth,
         }
     }
 }

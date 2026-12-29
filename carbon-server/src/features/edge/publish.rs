@@ -67,6 +67,18 @@ pub async fn publish_app(
         let cfg = auth.config.lock().unwrap_or_else(|e| e.into_inner());
         (cfg.exposure_mode.clone(), cfg.cloudflare_enabled)
     };
+    publish_with_mode(default_mode, cloudflare_enabled, req).await
+}
+
+/// Service entrypoint behind [`publish_app`]: publishing needs only the
+/// exposure defaults, not the full auth state. Internal callers (deploys)
+/// invoke this directly with a config snapshot — no process-global auth
+/// handle (reorganisation Phase 2, E2.5a).
+pub async fn publish_with_mode(
+    default_mode: ExposureMode,
+    cloudflare_enabled: bool,
+    req: UnifiedPublishRequest,
+) -> axum::response::Response {
     let mode = req.mode.unwrap_or(default_mode);
     let upstream = req.upstream_url.trim().to_string();
     if !crate::sites::is_valid_proxy_target(&upstream) {

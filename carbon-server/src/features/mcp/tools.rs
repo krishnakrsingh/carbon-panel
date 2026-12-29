@@ -2103,11 +2103,7 @@ impl CarbonMcp {
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let _auth = guard!(ctx, "read");
-        let Some(auth_state) = crate::profile::global_auth() else {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "auth state not initialised",
-            )]));
-        };
+        let auth_state = self.state.auth.clone();
         Ok(respond(crate::profile::get_profile(axum::extract::State(
             auth_state,
         )))
@@ -2136,11 +2132,7 @@ impl CarbonMcp {
         let detail = format!("mode={:?} cf={:?}", mode, input.cloudflare_enabled);
         approval_gate!(auth, "set_exposure_mode", &detail);
         audit(&auth, "set_exposure_mode", &detail);
-        let Some(auth_state) = crate::profile::global_auth() else {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "auth state not initialised",
-            )]));
-        };
+        let auth_state = self.state.auth.clone();
         Ok(respond(crate::profile::update_profile(
             axum::extract::State(auth_state),
             AxumJson(crate::profile::UpdateProfileRequest {
@@ -2193,11 +2185,7 @@ impl CarbonMcp {
         let detail = format!("{} -> {}", input.name, input.upstream_url);
         approval_gate!(auth, "publish_app", &detail);
         audit(&auth, "publish_app", &detail);
-        let Some(auth_state) = crate::profile::global_auth() else {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "auth state not initialised",
-            )]));
-        };
+        let auth_state = self.state.auth.clone();
         Ok(respond(crate::publish::publish_app(
             axum::extract::State(auth_state),
             AxumJson(crate::publish::UnifiedPublishRequest {
@@ -2262,11 +2250,7 @@ impl CarbonMcp {
         let detail = format!("zone={} account={}", input.zone_name, input.account_id);
         approval_gate!(auth, "tunnel_bootstrap", &detail);
         audit(&auth, "tunnel_bootstrap", &detail);
-        let Some(auth_state) = crate::profile::global_auth() else {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "auth state not initialised",
-            )]));
-        };
+        let auth_state = self.state.auth.clone();
         Ok(respond(crate::tunnel::bootstrap(
             axum::extract::State(auth_state),
             AxumJson(crate::tunnel::BootstrapRequest {
@@ -2402,11 +2386,7 @@ impl CarbonMcp {
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "read");
         audit(&auth, "get_security_audit", "host");
-        let Some(auth_state) = crate::profile::global_auth() else {
-            return Ok(CallToolResult::error(vec![ContentBlock::text(
-                "auth state not initialised",
-            )]));
-        };
+        let auth_state = self.state.auth.clone();
         Ok(
             respond(crate::security_audit::run_audit(axum::extract::State(
                 auth_state,
@@ -2533,13 +2513,11 @@ impl CarbonMcp {
             json_body(crate::network::list_ports()),
             json_body(crate::monitors::list_monitors()),
         );
-        let audit_score = if let Some(st) = crate::profile::global_auth() {
-            json_body(crate::security_audit::run_audit(axum::extract::State(st)))
-                .await
-                .ok()
-        } else {
-            None
-        };
+        let audit_score = json_body(crate::security_audit::run_audit(axum::extract::State(
+            self.state.auth.clone(),
+        )))
+        .await
+        .ok();
         Ok(CallToolResult::structured(serde_json::json!({
             "telemetry": telemetry.ok(),
             "security_audit": audit_score,
@@ -3216,11 +3194,10 @@ impl ServerHandler for CarbonMcp {
             RESOURCE_PORTS => json_body(crate::network::list_ports()).await,
             RESOURCE_RUNBOOK => Ok(serde_json::Value::String(super::runbook::read_runbook())),
             RESOURCE_SECURITY_AUDIT => {
-                if let Some(st) = crate::profile::global_auth() {
-                    json_body(crate::security_audit::run_audit(axum::extract::State(st))).await
-                } else {
-                    Err("auth state unavailable".to_string())
-                }
+                json_body(crate::security_audit::run_audit(axum::extract::State(
+                    self.state.auth.clone(),
+                )))
+                .await
             }
             RESOURCE_DATABASES => json_body(crate::databases::list_databases()).await,
             RESOURCE_MONITORS => json_body(crate::monitors::list_monitors()).await,

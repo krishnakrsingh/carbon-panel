@@ -9,14 +9,14 @@
 |---|---|
 | Active phase | **Phase 1 backend moves DONE → Phase 2 🔴 (hardest-first per ADR-009 amendment)** |
 | Active task | none |
-| Next task | `E2.5a` — delete `profile::GLOBAL_AUTH`; extract `publish::publish_with_mode(...)` service fn so `deploys::publish_upstream_for` reads config via `auth::read_config_snapshot()` instead of the global |
+| Next task | `E3.1` 🔴 — extract `platform/docker_client.rs` from `features/containers/docker.rs` (socket client first), then split containers feature |
 | Blockers | none |
 | Tree state | green — 175 tests after every batch; inventory 234/104/13 unchanged, diffs = paths only |
 
-> **Next exact step:** E2.5a. In `features/edge/publish.rs` split
-> `publish_app` into handler (reads `AuthState`) + `publish_with_mode(mode, cf_enabled, req)`;
-> `features/deploys/pipelines.rs::publish_upstream_for` then needs no auth state at all.
-> Delete `GLOBAL_AUTH`/`register_auth`/`global_auth` + the `main.rs` registration call.
+> **Next exact step:** E2.1/E2.2–E2.4 (extract `app/{router,tasks,health,middleware,cli}.rs`
+> from `main.rs`, per-feature `router()` — do containers first as the pattern),
+> or E3.1 docker-client extraction. Both globals are gone; `main.rs` route
+> registration is the remaining Phase 2 bulk (~213 `.route()` calls).
 
 ## Task board
 
@@ -36,8 +36,8 @@
 
 ### Phase 2 — Router & state ownership (E2.1–E2.6) 🔴
 - [x] `E2.5b` mcp global-state removal — `MCP_STATE`/`init`/`state()` deleted; `Arc<McpState>` injected via factory + middleware state + `Extension` layers (`oauth`/`pair`/`rest` call sites converted); clippy caught+fixed 5× `module_inception` by adopting planned renames (`backups/local`, `catalog/templates`, `databases/engines`, `deploys/pipelines`, `sites/vhosts`, shim-aliased in `main.rs`)
-- [ ] `E2.5a` profile GLOBAL_AUTH removal + publish service extraction ← **NEXT**
-- [ ] `E2.1`–`E2.4`, `E2.6` router/tasks/health/middleware/cli extraction from `main.rs`
+- [x] `E2.5a` profile GLOBAL_AUTH removal — deleted entirely; `publish.rs` split into handler + `publish_with_mode(default_mode, cf_enabled, req)` service (deploys uses it via `auth::read_config_snapshot()`); `McpState` now carries `auth: AuthState` (constructed in `main`) and all 7 `tools.rs` former `global_auth()` sites use `self.state.auth.clone()`
+- [ ] `E2.1`–`E2.4`, `E2.6` router/tasks/health/middleware/cli extraction from `main.rs` ← **NEXT**
 
 ### Phase 3 — Split god-files (E3.1–E3.8) 🔴 hardest
 - [ ] not started
