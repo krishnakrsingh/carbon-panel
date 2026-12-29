@@ -92,3 +92,27 @@ by appending.
 - **Next:** E2.1–E2.4/E2.6 — extract `app/{router,tasks,health,middleware,cli}`
   from `main.rs` (213 route registrations move into per-feature `router()`s,
   containers first as pattern), then E3.1 docker-client extraction 🔴.
+
+---
+
+## 2026-12-29 — Session 5 (Phase 2 completed: router ownership)
+
+- **Did:** E2.2/E2.3/E2.4/E2.6 sliced `app/{middleware,health,tasks,cli}.rs`
+  out of `main.rs` (`88c18bb`, 1007→624 LOC). E2.1: scripted extraction of
+  all route registrations — 201 protected routes into per-feature
+  `router()`s in each feature `mod.rs`, 9 public into
+  `identity/deploys/observability::public_router()`, counts asserted
+  (201+9+3 health = 213) (`94b95af`). Then `app/router.rs::build()`
+  assembly (public vs protected, MCP merges, fallback, layers) — `main.rs`
+  is now **114 LOC**: parse CLI → load auth → resolve bind → spawn tasks →
+  build MCP state → build router → bind/serve. This commit.
+- **Gotchas found+fixed:** verb-import inference counted chained `.put()`
+  (unused-import errors → trimmed per feature); 8 dead shim re-exports
+  removed; `Router::with_state` consumes state so `build()` returns
+  `Router<()>` (fixes `into_make_service_with_connect_info`).
+- **Verification:** after each commit — `cargo test` **175 passed**,
+  clippy `-D warnings` ✓, fmt ✓, inventory `--check` ✓ (234/104/13).
+- **Tree state:** clean, green.
+- **Next:** Phase 3 🔴 — E3.1 docker-client extraction from
+  `features/containers/docker.rs` (2,109 LOC), then containers split,
+  E3.2 deploys split, E3.3 `mcp/tools.rs` domain split.

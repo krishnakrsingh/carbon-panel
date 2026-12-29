@@ -5,5 +5,6 @@
 pub mod cli;
 pub mod health;
 pub mod middleware;
+pub mod router;
 pub mod static_ui;
 pub mod tasks;

@@ -51,7 +51,6 @@ pub(crate) use features::sites::vhosts as sites;
 pub(crate) use platform::paths;
 pub(crate) use store::state_db;
 
-use axum::{middleware, routing::get, Router};
 use std::net::SocketAddr;
 
 #[tokio::main]
@@ -92,38 +91,7 @@ async fn main() {
         auth_state.clone(),
     ));
 
-    let protected = Router::new()
-        .merge(crate::features::identity::router())
-        .merge(crate::features::containers::router())
-        .merge(crate::features::catalog::router())
-        .merge(crate::features::deploys::router())
-        .merge(crate::features::sites::router())
-        .merge(crate::features::edge::router())
-        .merge(crate::features::databases::router())
-        .merge(crate::features::security::router())
-        .merge(crate::features::backups::router())
-        .merge(crate::features::observability::router())
-        .merge(crate::features::host::router())
-        // MCP token management (operator-only; inherits the session guard below)
-        .merge(mcp::rest_router(mcp_state.clone()))
-        .route_layer(middleware::from_fn_with_state(
-            auth_state.clone(),
-            auth::require_auth,
-        ));
-
-    let app = Router::new()
-        .route("/healthz", get(app::health::healthz))
-        .route("/readyz", get(app::health::healthz))
-        .route("/livez", get(app::health::livez))
-        .merge(crate::features::identity::public_router())
-        .merge(crate::features::deploys::public_router())
-        .merge(crate::features::observability::public_router())
-        .merge(mcp::public_router(mcp_state.clone()))
-        .merge(mcp::router(mcp_state))
-        .merge(protected)
-        .fallback(ui::static_handler)
-        .layer(middleware::from_fn(app::middleware::security_headers))
-        .with_state(auth_state);
+    let app = app::router::build(auth_state, mcp_state);
 
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,
