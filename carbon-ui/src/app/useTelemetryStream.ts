@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { TelemetrySnapshot } from '../lib/api';
-import type { HistoryPoint } from '../pages/Overview';
+import type { HistoryPoint } from '../pages/OverviewPage';
 
 export function useTelemetryStream(enabled: boolean) {
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);

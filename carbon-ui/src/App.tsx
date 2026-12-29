@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { api, setAuthExpiredHandler, type PageId, type ToastItem } from './lib/api';
 import { StatusDot, ToastStack } from './components/UI';
-import { LoginScreen, SetupScreen, type SetupCompletion } from './components/AuthScreen';
+import { LoginScreen, SetupScreen, type SetupCompletion } from './features/auth';
 import { ErrorBoundary } from './app/ErrorBoundary';
 import { NAV_GROUPS } from './app/nav';
 import { navigateToPage, readCurrentPage } from './app/router';
@@ -46,12 +46,12 @@ interface VersionInfo {
 
 // Route-level code splitting: each page is its own chunk so the initial
 // bundle stays small on slow links / low-power boards.
-const OverviewPage = React.lazy(() => import('./pages/Overview').then((m) => ({ default: m.OverviewPage })));
-const SitesPage = React.lazy(() => import('./pages/Sites').then((m) => ({ default: m.SitesPage })));
-const AppStorePage = React.lazy(() => import('./pages/AppStore').then((m) => ({ default: m.AppStorePage })));
-const ContainersPage = React.lazy(() => import('./pages/Containers').then((m) => ({ default: m.ContainersPage })));
-const DatabasesPage = React.lazy(() => import('./pages/Databases').then((m) => ({ default: m.DatabasesPage })));
-const AgentsPage = React.lazy(() => import('./pages/Agents').then((m) => ({ default: m.AgentsPage })));
+const OverviewPage = React.lazy(() => import('./pages/OverviewPage').then((m) => ({ default: m.OverviewPage })));
+const SitesPage = React.lazy(() => import('./pages/SitesPage').then((m) => ({ default: m.SitesPage })));
+const AppStorePage = React.lazy(() => import('./pages/AppStorePage').then((m) => ({ default: m.AppStorePage })));
+const ContainersPage = React.lazy(() => import('./pages/ContainersPage').then((m) => ({ default: m.ContainersPage })));
+const DatabasesPage = React.lazy(() => import('./pages/DatabasesPage').then((m) => ({ default: m.DatabasesPage })));
+const AgentsPage = React.lazy(() => import('./pages/AgentsPage').then((m) => ({ default: m.AgentsPage })));
 const FirewallPage = React.lazy(() => import('./pages/FirewallPage').then((m) => ({ default: m.FirewallPage })));
 const PackagesPage = React.lazy(() => import('./pages/PackagesPage').then((m) => ({ default: m.PackagesPage })));
 const ProcessesPage = React.lazy(() => import('./pages/ProcessesPage').then((m) => ({ default: m.ProcessesPage })));
