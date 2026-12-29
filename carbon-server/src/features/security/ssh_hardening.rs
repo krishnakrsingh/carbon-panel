@@ -5,7 +5,7 @@
 
 use axum::{http::StatusCode, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf, process::Command};
+use std::{fs, path::PathBuf};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SshHardeningConfig {
@@ -138,8 +138,10 @@ pub async fn apply_ssh_hardening(Json(cfg): Json<SshHardeningConfig>) -> impl In
         )
             .into_response();
     }
-    if let Ok(test) = Command::new("sshd").arg("-t").output() {
-        if !test.status.success() {
+    if let Ok((ok, _, stderr)) =
+        crate::core::exec::run_bounded("sshd", &["-t".to_string()], 15).await
+    {
+        if !ok {
             match prev {
                 Some(p) => {
                     let _ = crate::platform::paths::atomic_write(&path, p);
@@ -148,18 +150,28 @@ pub async fn apply_ssh_hardening(Json(cfg): Json<SshHardeningConfig>) -> impl In
                     let _ = fs::remove_file(&path);
                 }
             }
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({
-                    "error": format!("sshd -t failed (rolled back): {}", String::from_utf8_lossy(&test.stderr).trim())
-                })),
-            )
-                .into_response();
+            return crate::core::error::CarbonError::bad_request(format!(
+                "sshd -t failed (rolled back): {}",
+                stderr.trim()
+            ))
+            .into_response();
         }
-        let _ = Command::new("systemctl")
-            .args(["reload", "ssh"])
-            .output()
-            .or_else(|_| Command::new("systemctl").args(["reload", "sshd"]).output());
+        let reloaded = crate::core::exec::run_bounded(
+            "systemctl",
+            &["reload".to_string(), "ssh".to_string()],
+            15,
+        )
+        .await
+        .map(|(ok, _, _)| ok)
+        .unwrap_or(false);
+        if !reloaded {
+            let _ = crate::core::exec::run_bounded(
+                "systemctl",
+                &["reload".to_string(), "sshd".to_string()],
+                15,
+            )
+            .await;
+        }
     }
     crate::features::observability::activity::record(
         "security.ssh",

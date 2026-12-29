@@ -163,13 +163,19 @@ pub async fn ban_ip(Json(body): Json<BanBody>) -> impl IntoResponse {
     }
     let mut f2b_note = "panel ban recorded".to_string();
     if let Some(jail) = body.jail.as_deref().filter(|j| valid_jail_name(j)) {
-        if let Ok(o) = Command::new("fail2ban-client")
-            .args(["set", jail, "banip", &ip])
-            .output()
+        if let Ok((true, _, _)) = crate::core::exec::run_bounded(
+            "fail2ban-client",
+            &[
+                "set".to_string(),
+                jail.to_string(),
+                "banip".to_string(),
+                ip.clone(),
+            ],
+            15,
+        )
+        .await
         {
-            if o.status.success() {
-                f2b_note = format!("banned in fail2ban jail '{jail}' and panel");
-            }
+            f2b_note = format!("banned in fail2ban jail '{jail}' and panel");
         }
     }
     crate::features::observability::activity::record(

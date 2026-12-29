@@ -158,44 +158,48 @@ pub async fn signal_process(
         .unwrap_or_else(|| "TERM".to_string())
         .to_ascii_uppercase();
     if !["TERM", "KILL", "HUP", "STOP", "CONT"].contains(&sig.as_str()) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "unsupported signal" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("unsupported signal").into_response();
     }
 
-    let comm = Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "comm="])
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
+    let comm = crate::core::exec::run_bounded(
+        "ps",
+        &[
+            "-p".to_string(),
+            pid.to_string(),
+            "-o".to_string(),
+            "comm=".to_string(),
+        ],
+        10,
+    )
+    .await
+    .map(|(_, out, _)| out.trim().to_string())
+    .unwrap_or_default();
 
     if is_protected_process(pid, &comm) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": format!("protected service process: {comm}") })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::forbidden(format!(
+            "protected service process: {comm}"
+        ))
+        .into_response();
     }
 
     let flag = format!("-{sig}");
-    match Command::new("kill").args([&flag, &pid.to_string()]).output() {
-        Ok(o) if o.status.success() => {
-            crate::features::observability::activity::record("process", &format!("SIG{sig} PID {pid} ({comm})"), "ok");
-            (StatusCode::OK, Json(serde_json::json!({ "status": "sent", "pid": pid, "signal": sig }))).into_response()
+    match crate::core::exec::run_bounded("kill", &[flag, pid.to_string()], 10).await {
+        Ok((true, _, _)) => {
+            crate::features::observability::activity::record(
+                "process",
+                &format!("SIG{sig} PID {pid} ({comm})"),
+                "ok",
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "status": "sent", "pid": pid, "signal": sig })),
+            )
+                .into_response()
         }
-        Ok(o) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim().to_string() })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response(),
+        Ok((false, _, stderr)) => {
+            crate::core::error::CarbonError::internal(stderr.trim().to_string()).into_response()
+        }
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
 

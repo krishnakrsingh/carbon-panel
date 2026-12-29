@@ -62,18 +62,24 @@ pub async fn service_action(
             .into_response();
     }
     if !["start", "stop", "restart"].contains(&action.as_str()) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "unsupported action" })),
-        )
-            .into_response();
+        return crate::core::error::CarbonError::bad_request("unsupported action").into_response();
     }
-    match Command::new("systemctl").args([&action, &name]).output() {
-        Ok(o) if o.status.success() => {
-            crate::features::observability::activity::record("service", &format!("{action} {name}"), "ok");
-            (StatusCode::OK, Json(serde_json::json!({ "status": "ok", "service": name, "action": action }))).into_response()
+    match crate::core::exec::run_bounded("systemctl", &[action.clone(), name.clone()], 30).await {
+        Ok((true, _, _)) => {
+            crate::features::observability::activity::record(
+                "service",
+                &format!("{action} {name}"),
+                "ok",
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "status": "ok", "service": name, "action": action })),
+            )
+                .into_response()
         }
-        Ok(o) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim().to_string() }))).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": e.to_string() }))).into_response(),
+        Ok((false, _, stderr)) => {
+            crate::core::error::CarbonError::internal(stderr.trim().to_string()).into_response()
+        }
+        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
