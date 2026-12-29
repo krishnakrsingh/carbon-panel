@@ -1,15 +1,83 @@
 //! Distro & firewall engine abstraction (`ARC-02` phase 1).
 //!
-//! Detects the host's package manager and firewall engine once (env
-//! overrides `CARBON_PKG_MANAGER` / `CARBON_FIREWALL` win for testing), and
-//! exposes command builders so package operations work on Debian/Ubuntu
-//! (`apt`/`dpkg`), RHEL-family (`dnf`/`yum`/`microdnf`), and Alpine (`apk`).
-//! Firewall rule *editing* stays iptables-shaped; on hosts without iptables
-//! the panel now says so explicitly instead of failing with confusing
-//! command-not-found errors.
+//! Carbon Panel officially targets **Ubuntu 22.04 / 24.04 LTS** (`x86_64` and
+//! `arm64`). Package manager and firewall engine detection helpers are kept
+//! intact for cross-platform development and safe degradation on other hosts
+//! (env overrides `CARBON_PKG_MANAGER` / `CARBON_FIREWALL` win for testing).
 
 use serde::Serialize;
 use std::process::Command;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OsSupport {
+    pub id: String,
+    pub version: String,
+    pub pretty_name: String,
+    pub ubuntu_supported: bool,
+    pub support_tier: &'static str,
+}
+
+/// Parse `/etc/os-release` key=value lines into [`OsSupport`]. Pure helper.
+pub fn parse_os_release(raw: &str) -> OsSupport {
+    let mut id = String::new();
+    let mut version = String::new();
+    let mut pretty = String::new();
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let val = v.trim().trim_matches('"').trim_matches('\'').to_string();
+        match k.trim() {
+            "ID" => id = val.to_ascii_lowercase(),
+            "VERSION_ID" => version = val,
+            "PRETTY_NAME" => pretty = val,
+            _ => {}
+        }
+    }
+    if id.is_empty() {
+        id = "unknown".to_string();
+    }
+    if pretty.is_empty() {
+        pretty = if version.is_empty() {
+            id.clone()
+        } else {
+            format!("{id} {version}")
+        };
+    }
+    let ubuntu_supported = id == "ubuntu";
+    let support_tier = if ubuntu_supported {
+        "official"
+    } else if id == "debian" {
+        "best-effort"
+    } else {
+        "unsupported"
+    };
+    OsSupport {
+        id,
+        version,
+        pretty_name: pretty,
+        ubuntu_supported,
+        support_tier,
+    }
+}
+
+/// Detect the current host OS support tier from `/etc/os-release`.
+pub fn detect_os_support() -> OsSupport {
+    match std::fs::read_to_string("/etc/os-release") {
+        Ok(raw) => parse_os_release(&raw),
+        Err(_) => OsSupport {
+            id: std::env::consts::OS.to_string(),
+            version: String::new(),
+            pretty_name: std::env::consts::OS.to_string(),
+            ubuntu_supported: false,
+            support_tier: "unsupported",
+        },
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -192,6 +260,26 @@ mod tests {
         assert_eq!(prog, "apk");
         assert_eq!(args, vec!["add", "hello"]);
         std::env::remove_var("CARBON_PKG_MANAGER");
+    }
+
+    #[test]
+    fn parse_os_release_identifies_ubuntu_support() {
+        let ubuntu = parse_os_release(
+            "NAME=\"Ubuntu\"\nID=ubuntu\nVERSION_ID=\"24.04\"\nPRETTY_NAME=\"Ubuntu 24.04.1 LTS\"\n",
+        );
+        assert!(ubuntu.ubuntu_supported);
+        assert_eq!(ubuntu.support_tier, "official");
+        assert_eq!(ubuntu.version, "24.04");
+        assert_eq!(ubuntu.pretty_name, "Ubuntu 24.04.1 LTS");
+
+        let debian = parse_os_release("ID=debian\nVERSION_ID=\"12\"\n");
+        assert!(!debian.ubuntu_supported);
+        assert_eq!(debian.support_tier, "best-effort");
+
+        let alpine =
+            parse_os_release("ID=alpine\nVERSION_ID=3.20\nPRETTY_NAME=\"Alpine Linux v3.20\"\n");
+        assert!(!alpine.ubuntu_supported);
+        assert_eq!(alpine.support_tier, "unsupported");
     }
 
     #[test]

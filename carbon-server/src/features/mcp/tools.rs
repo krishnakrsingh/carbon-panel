@@ -64,6 +64,15 @@ impl CarbonMcp {
             prompt_router: Self::prompt_router(),
         }
     }
+
+    /// Return the canonical list of all registered MCP tool names.
+    pub fn all_tool_names() -> Vec<String> {
+        Self::tool_router()
+            .list_all()
+            .into_iter()
+            .map(|t| t.name.to_string())
+            .collect()
+    }
 }
 
 use super::tools_inputs::*;
@@ -77,17 +86,77 @@ use super::tools_support::*;
 impl CarbonMcp {
     // ----- identity --------------------------------------------------------
 
-    #[tool(description = "Return the scopes and identity of the bearer token making this call.")]
+    #[tool(
+        description = "Return the scopes, active preset/toolsets, and identity of the bearer token making this call."
+    )]
     async fn whoami(&self, ctx: RequestContext<RoleServer>) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "");
+        let all_names: Vec<String> = self
+            .tool_router
+            .list_all()
+            .into_iter()
+            .map(|t| t.name.to_string())
+            .collect();
+        let exposed = all_names
+            .iter()
+            .filter(|name| {
+                let scope_ok = match required_scope(name) {
+                    None => true,
+                    Some(s) => auth.has_scope(s),
+                };
+                scope_ok && super::toolsets::tool_allowed_for_auth(name, &auth)
+            })
+            .count();
         Ok(CallToolResult::structured(serde_json::json!({
             "token_id": auth.token_id,
             "token_name": auth.token_name,
             "scopes": auth.scopes,
+            "preset": auth.preset,
+            "toolsets": auth.toolsets,
+            "exposed_tool_count": exposed,
+            "total_tool_count": all_names.len(),
+            "require_approval": auth.require_approval,
             "workspace": self.state.workspace,
             "exec_timeout_secs": self.state.exec.timeout.as_secs(),
             "exec_max_timeout_secs": self.state.exec.max_timeout.as_secs(),
             "exec_max_output_bytes": self.state.exec.max_output_bytes,
+        })))
+    }
+
+    #[tool(
+        description = "List available MCP toolsets and compact presets (e.g. launchpad, observer, deployer) plus how many tools this token exposes vs the full catalog.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_toolsets(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard!(ctx, "");
+        let all_names: Vec<String> = self
+            .tool_router
+            .list_all()
+            .into_iter()
+            .map(|t| t.name.to_string())
+            .collect();
+        let exposed = all_names
+            .iter()
+            .filter(|name| {
+                let scope_ok = match required_scope(name) {
+                    None => true,
+                    Some(s) => auth.has_scope(s),
+                };
+                scope_ok && super::toolsets::tool_allowed_for_auth(name, &auth)
+            })
+            .count();
+        Ok(CallToolResult::structured(serde_json::json!({
+            "active_preset": auth.preset,
+            "active_toolsets": auth.toolsets,
+            "override_preset": auth.override_preset,
+            "override_toolsets": auth.override_toolsets,
+            "exposed_tool_count": exposed,
+            "total_tool_count": all_names.len(),
+            "presets": super::toolsets::preset_catalog(&all_names),
+            "toolsets": super::toolsets::toolset_catalog(&all_names),
         })))
     }
 
@@ -1210,6 +1279,94 @@ impl CarbonMcp {
     }
 
     #[tool(
+        description = "List scheduled daily/weekly backup policies.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_backup_policies(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        guard!(ctx, "read");
+        Ok(CallToolResult::structured(serde_json::json!(
+            crate::features::backups::policies::list_policies_data()
+        )))
+    }
+
+    #[tool(
+        description = "Create a scheduled daily or weekly backup policy (supports `config`, `compose`, absolute paths, or `db:<container_id>:<db_name>`).",
+        annotations(destructive_hint = true)
+    )]
+    async fn create_backup_policy(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<BackupPolicyCreateInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard_tool!(ctx, "deploy", "create_backup_policy");
+        audit(
+            &self.state,
+            &auth,
+            "create_backup_policy",
+            &format!("{} -> {}", input.name, input.target),
+        );
+        match crate::features::backups::policies::create_policy_data(
+            crate::features::backups::policies::PolicyBody {
+                name: input.name,
+                target: input.target,
+                label: input.label,
+                interval: input.interval,
+                retention: input.retention,
+                destination: input.destination,
+                enabled: input.enabled,
+            },
+        ) {
+            Ok(policy) => Ok(CallToolResult::structured(serde_json::json!(policy))),
+            Err((_, msg)) => Ok(tool_error(msg)),
+        }
+    }
+
+    #[tool(
+        description = "Delete a scheduled backup policy by ID.",
+        annotations(destructive_hint = true)
+    )]
+    async fn delete_backup_policy(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<IdInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard_tool!(ctx, "deploy", "delete_backup_policy");
+        approval_gate!(self.state, auth, "delete_backup_policy", &input.id);
+        audit(&self.state, &auth, "delete_backup_policy", &input.id);
+        match crate::features::backups::policies::delete_policy_data(&input.id) {
+            Ok(()) => Ok(CallToolResult::structured(
+                serde_json::json!({ "status": "deleted", "id": input.id }),
+            )),
+            Err(e) => Ok(tool_error(e)),
+        }
+    }
+
+    #[tool(
+        description = "One-shot full-stack app launch: inspect repo, optionally provision loopback Postgres/MySQL/MariaDB/Redis/MongoDB (injecting connection URL into write-only 0600 .env), build & deploy pipeline, publish to domain, request Let's Encrypt SSL (graceful DNS check), schedule daily backups, and record a single composite undo snapshot. Pass dry_run=true to preview the plan first.",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
+    async fn launch_app(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<super::launch::LaunchAppInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard_tool!(ctx, "deploy", "launch_app");
+        let is_dry = input.dry_run.unwrap_or(false);
+        if !is_dry {
+            let summary = super::launch::approval_summary(&input);
+            approval_gate!(self.state, auth, "launch_app", &summary);
+            audit(&self.state, &auth, "launch_app", &summary);
+        }
+        match super::launch::execute_launch(&self.state, input).await {
+            Ok(receipt) => Ok(CallToolResult::structured(receipt)),
+            Err(e) => Ok(tool_error(e)),
+        }
+    }
+
+    #[tool(
         description = "Refresh the apt package index (apt-get update).",
         annotations(destructive_hint = true, open_world_hint = true)
     )]
@@ -2155,7 +2312,9 @@ impl CarbonMcp {
         }
     }
 
-    #[tool(description = "List recent reversible undo snapshots captured before agent file edits.")]
+    #[tool(
+        description = "List recent reversible undo snapshots captured before agent file edits or composite launches."
+    )]
     async fn list_undo_snapshots(
         &self,
         ctx: RequestContext<RoleServer>,
@@ -2168,10 +2327,13 @@ impl CarbonMcp {
             .map(|u| {
                 serde_json::json!({
                     "id": u.id,
+                    "kind": u.kind,
                     "tool": u.tool,
                     "target_path": u.target_path,
+                    "summary": u.summary,
                     "created_epoch": u.created_epoch,
                     "prev_bytes_len": u.prev_bytes_len,
+                    "steps_count": u.steps.len(),
                 })
             })
             .collect();
@@ -2179,7 +2341,7 @@ impl CarbonMcp {
     }
 
     #[tool(
-        description = "Restore a file to its previous state from an undo snapshot ID.",
+        description = "Restore a file or roll back a composite launch_app deployment from an undo snapshot ID.",
         annotations(destructive_hint = true)
     )]
     async fn undo_change(
@@ -2190,9 +2352,9 @@ impl CarbonMcp {
         let auth = guard!(ctx, "deploy");
         approval_gate!(self.state, auth, "undo_change", &input.id);
         audit(&self.state, &auth, "undo_change", &input.id);
-        match super::undo::restore_snapshot(&input.id) {
-            Ok(path) => Ok(CallToolResult::structured(
-                serde_json::json!({ "status": "restored", "path": path }),
+        match super::undo::restore_snapshot_async(&input.id).await {
+            Ok((path, actions)) => Ok(CallToolResult::structured(
+                serde_json::json!({ "status": "restored", "target": path, "actions": actions }),
             )),
             Err(e) => Ok(tool_error(e)),
         }
@@ -2324,7 +2486,7 @@ fn truncate(s: &str, max: usize) -> String {
 // ServerHandler: capabilities, scope-filtered listing, prompts and resources
 // ---------------------------------------------------------------------------
 
-const SERVER_INSTRUCTIONS: &str = "Carbon Panel controls a self-hosted Linux server. Tools are grouped by the scope of the calling bearer token: 'read' (telemetry, containers, logs, packages), 'files' (filesystem), 'deploy' (containers, services, deploy pipelines, cron, backups, tunnels), 'exec' (run_command) and 'admin' (power, signals). Only the tools, prompts and resources your token is entitled to are listed; prompts and resources require the 'read' scope. Mutating calls are audited.";
+const SERVER_INSTRUCTIONS: &str = "Carbon Panel is an AI-native control plane for an Ubuntu Linux VPS. Prefer `launch_app` (with `dry_run=true` first if unsure) to deploy a git repo with a database, SSL, and daily backups in one guarded step. Call `list_toolsets` to see your active preset and toolset limits; only tools allowed by both your token's scopes and preset are listed. Privileged actions wait for in-turn operator approval when required, and `undo_change` rolls back file edits or entire `launch_app` runs. All mutating calls are audited.";
 
 #[tool_handler(router = Self::tool_router())]
 impl ServerHandler for CarbonMcp {
@@ -2356,12 +2518,40 @@ impl ServerHandler for CarbonMcp {
             .tool_router
             .list_all()
             .into_iter()
-            .filter(|tool| match required_scope(tool.name.as_ref()) {
-                None => true,
-                Some(scope) => auth.as_ref().is_some_and(|a| a.has_scope(scope)),
+            .filter(|tool| {
+                let name = tool.name.as_ref();
+                let scope_ok = match required_scope(name) {
+                    None => true,
+                    Some(scope) => auth.as_ref().is_some_and(|a| a.has_scope(scope)),
+                };
+                scope_ok
+                    && auth
+                        .as_ref()
+                        .is_some_and(|a| super::toolsets::tool_allowed_for_auth(name, a))
             })
             .collect();
         Ok(ListToolsResult::with_all_items(tools))
+    }
+
+    /// Enforce active preset/toolset membership for *every* tool invocation
+    /// (defense-in-depth alongside `list_tools` filtering).
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        let auth = McpAuth::from_context(&context);
+        let name = request.name.as_ref();
+        if let Some(ref a) = auth {
+            if !super::toolsets::tool_allowed_for_auth(name, a) {
+                return Ok(tool_error(format!(
+                    "tool '{name}' is not enabled in this token's active toolset/preset profile (call list_toolsets to inspect)"
+                ))
+                .into());
+            }
+        }
+        let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        self.tool_router.call(tcc).await
     }
 
     async fn list_prompts(
@@ -2440,11 +2630,16 @@ mod tests {
     #[test]
     fn required_scope_enforces_least_privilege() {
         assert_eq!(required_scope("whoami"), None);
+        assert_eq!(required_scope("list_toolsets"), None);
         assert_eq!(required_scope("list_containers"), Some("read"));
+        assert_eq!(required_scope("list_backup_policies"), Some("read"));
         assert_eq!(required_scope("read_file"), Some("files"));
         assert_eq!(required_scope("write_file"), Some("files"));
         assert_eq!(required_scope("delete_path"), Some("files"));
         assert_eq!(required_scope("trigger_deploy"), Some("deploy"));
+        assert_eq!(required_scope("launch_app"), Some("deploy"));
+        assert_eq!(required_scope("create_backup_policy"), Some("deploy"));
+        assert_eq!(required_scope("delete_backup_policy"), Some("deploy"));
         assert_eq!(required_scope("create_database"), Some("deploy"));
         assert_eq!(required_scope("delete_backup"), Some("deploy"));
         assert_eq!(required_scope("run_command"), Some("exec"));
@@ -2452,5 +2647,28 @@ mod tests {
         assert_eq!(required_scope("system_power"), Some("admin"));
         assert_eq!(required_scope("signal_process"), Some("admin"));
         assert_eq!(required_scope("apply_firewall_rule"), Some("admin"));
+    }
+
+    #[test]
+    fn every_registered_tool_has_toolset() {
+        let router = super::CarbonMcp::tool_router();
+        let all = router.list_all();
+        let mut missing = Vec::new();
+        for t in &all {
+            if super::super::toolsets::tool_toolset(t.name.as_ref()).is_none() {
+                missing.push(t.name.to_string());
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "tools missing from toolsets.rs: {missing:?}"
+        );
+        let names: Vec<String> = all.iter().map(|t| t.name.to_string()).collect();
+        let launch_count = super::super::toolsets::count_exposed(&names, Some("launchpad"), &[]);
+        assert!(
+            launch_count < names.len() / 2,
+            "launchpad preset ({launch_count}) should be much smaller than full catalog ({})",
+            names.len()
+        );
     }
 }

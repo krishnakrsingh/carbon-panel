@@ -1,5 +1,10 @@
-//! Automatic Undo Snapshots for reversible MCP agent file edits.
-//! Keeps the last 50 snapshots capped at 50 MiB total in `<config-dir>/mcp-undo`.
+//! Automatic Undo Snapshots & Composite Rollbacks for MCP agent actions.
+//!
+//! Covers both reversible file edits (legacy `kind = "file"`) and high-level
+//! multi-step actions like `launch_app` (`kind = "composite"`), which can roll
+//! back created backup policies, Nginx sites / tunnel routes, and deploy
+//! pipelines in reverse order with one `undo_change` call.
+//! Keeps the last 50 snapshots in `<config-dir>/mcp-undo.json` (`0600`).
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -7,23 +12,58 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::core::time::now_secs;
+
 const MAX_SNAPSHOTS: usize = 50;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UndoKind {
+    #[default]
+    File,
+    DeployRollback,
+    SiteRemove,
+    BackupPolicyRemove,
+    Composite,
+}
+
+/// A single non-secret rollback step executed inside a composite undo.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum UndoStep {
+    RemoveBackupPolicy { policy_id: String },
+    RemoveSiteByDomain { domain: String },
+    RemoveSiteById { site_id: String },
+    DeleteDeployPipeline { pipeline_id: String },
+    RollbackDeployPipeline { pipeline_id: String },
+    RemoveTunnelSubdomain { subdomain: String },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct UndoEntry {
     pub id: String,
     pub tool: String,
     pub target_path: String,
     pub created_epoch: u64,
+    #[serde(default)]
     pub prev_bytes_len: usize,
+    #[serde(default)]
     pub prev_content: String,
+    #[serde(default)]
+    pub kind: UndoKind,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub steps: Vec<UndoStep>,
 }
 
 fn undo_path() -> PathBuf {
     crate::platform::paths::config_file("mcp-undo.json")
 }
 
-use crate::core::time::now_secs;
+fn new_undo_id() -> String {
+    format!("undo_{}", crate::features::identity::auth::random_hex(6))
+}
 
 pub fn list_undo() -> Vec<UndoEntry> {
     fs::read_to_string(undo_path())
@@ -52,34 +92,64 @@ fn save_undo(list: &[UndoEntry]) -> Result<(), String> {
     })
 }
 
-pub fn record_snapshot(tool: &str, path: &Path) -> Option<String> {
-    let content = fs::read_to_string(path).ok()?;
-    if content.len() > 1024 * 1024 {
-        return None;
-    }
-    let id = format!("undo-{}-{}", now_secs() % 1_000_000, content.len() % 997);
+fn push_entry(entry: UndoEntry) {
     let mut list = list_undo();
-    list.push(UndoEntry {
-        id: id.clone(),
-        tool: tool.to_string(),
-        target_path: path.to_string_lossy().to_string(),
-        created_epoch: now_secs(),
-        prev_bytes_len: content.len(),
-        prev_content: content,
-    });
+    list.push(entry);
     if list.len() > MAX_SNAPSHOTS {
         let drop_n = list.len() - MAX_SNAPSHOTS;
         list.drain(0..drop_n);
     }
     let _ = save_undo(&list);
+}
+
+pub fn record_snapshot(tool: &str, path: &Path) -> Option<String> {
+    let content = fs::read_to_string(path).ok()?;
+    if content.len() > 1024 * 1024 {
+        return None;
+    }
+    let id = new_undo_id();
+    let target_path = path.to_string_lossy().to_string();
+    push_entry(UndoEntry {
+        id: id.clone(),
+        tool: tool.to_string(),
+        target_path: target_path.clone(),
+        created_epoch: now_secs(),
+        prev_bytes_len: content.len(),
+        prev_content: content,
+        kind: UndoKind::File,
+        summary: format!("Restore file {target_path}"),
+        steps: Vec::new(),
+    });
     Some(id)
 }
 
+/// Record a multi-step reversible action (e.g. `launch_app`). Steps are stored
+/// in execution order and replayed in **reverse** order during rollback.
+pub fn record_composite(tool: &str, target: &str, summary: &str, steps: Vec<UndoStep>) -> String {
+    let id = new_undo_id();
+    push_entry(UndoEntry {
+        id: id.clone(),
+        tool: tool.to_string(),
+        target_path: target.to_string(),
+        created_epoch: now_secs(),
+        prev_bytes_len: 0,
+        prev_content: String::new(),
+        kind: UndoKind::Composite,
+        summary: summary.to_string(),
+        steps,
+    });
+    id
+}
+
+/// Synchronous restore for legacy file snapshots.
 pub fn restore_snapshot(id: &str) -> Result<String, String> {
     let list = list_undo();
     let Some(entry) = list.into_iter().find(|e| e.id == id) else {
         return Err("undo snapshot not found".into());
     };
+    if entry.kind != UndoKind::File {
+        return Err("this undo entry is a composite action — use restore_snapshot_async".into());
+    }
     let p = PathBuf::from(&entry.target_path);
     if !crate::features::host::files::is_safe_path(&p) {
         return Err("unsafe restore target path".into());
@@ -91,4 +161,132 @@ pub fn restore_snapshot(id: &str) -> Result<String, String> {
         "ok",
     );
     Ok(entry.target_path)
+}
+
+/// Restore any undo snapshot (file or composite multi-step rollback).
+/// Returns `(target, actions_log)`.
+pub async fn restore_snapshot_async(id: &str) -> Result<(String, Vec<String>), String> {
+    let list = list_undo();
+    let Some(entry) = list.into_iter().find(|e| e.id == id) else {
+        return Err("undo snapshot not found".into());
+    };
+    if entry.kind == UndoKind::File {
+        let target = restore_snapshot(id)?;
+        return Ok((target.clone(), vec![format!("restored file {target}")]));
+    }
+    let mut actions = Vec::new();
+    for step in entry.steps.into_iter().rev() {
+        match step {
+            UndoStep::RemoveBackupPolicy { policy_id } => {
+                match crate::features::backups::policies::delete_policy_data(&policy_id) {
+                    Ok(()) => actions.push(format!("removed backup policy {policy_id}")),
+                    Err(e) => actions.push(format!("skipped backup policy {policy_id}: {e}")),
+                }
+            }
+            UndoStep::RemoveSiteByDomain { domain } => {
+                if crate::features::sites::vhosts::delete_site_by_domain(&domain) {
+                    actions.push(format!("removed nginx site for {domain}"));
+                } else {
+                    actions.push(format!("site for {domain} already absent"));
+                }
+            }
+            UndoStep::RemoveSiteById { site_id } => {
+                match crate::features::sites::vhosts::delete_site_by_id(&site_id) {
+                    Ok(name) => actions.push(format!("removed nginx site {name}")),
+                    Err(e) => actions.push(format!("skipped nginx site {site_id}: {e}")),
+                }
+            }
+            UndoStep::DeleteDeployPipeline { pipeline_id } => {
+                let _ = crate::features::deploys::pipelines::delete_deploy(axum::extract::Path(
+                    pipeline_id.clone(),
+                ))
+                .await;
+                actions.push(format!("deleted deploy pipeline {pipeline_id}"));
+            }
+            UndoStep::RollbackDeployPipeline { pipeline_id } => {
+                let _ = crate::features::deploys::pipelines::rollback_deploy(axum::extract::Path(
+                    pipeline_id.clone(),
+                ))
+                .await;
+                actions.push(format!("rolled back deploy pipeline {pipeline_id}"));
+            }
+            UndoStep::RemoveTunnelSubdomain { subdomain } => {
+                let _ = crate::features::edge::tunnel::delete_route(axum::extract::Query(
+                    crate::features::edge::tunnel::DeleteRouteQuery {
+                        hostname: subdomain.clone(),
+                    },
+                ))
+                .await;
+                actions.push(format!("removed tunnel route {subdomain}"));
+            }
+        }
+    }
+    crate::features::observability::activity::record(
+        "mcp.undo",
+        &format!(
+            "rolled back {} ({id}): {}",
+            entry.target_path,
+            actions.join("; ")
+        ),
+        "ok",
+    );
+    Ok((entry.target_path, actions))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csprng_ids_are_unique_and_prefixed() {
+        let a = new_undo_id();
+        let b = new_undo_id();
+        assert!(a.starts_with("undo_"));
+        assert!(b.starts_with("undo_"));
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn legacy_file_undo_json_loads_safely() {
+        let raw = r#"{
+            "id": "undo-123-45",
+            "tool": "write_file",
+            "target_path": "/tmp/example.txt",
+            "created_epoch": 1700000000,
+            "prev_bytes_len": 12,
+            "prev_content": "hello world\n"
+        }"#;
+        let parsed: UndoEntry = serde_json::from_str(raw).expect("legacy undo entry parses");
+        assert_eq!(parsed.kind, UndoKind::File);
+        assert!(parsed.steps.is_empty());
+    }
+
+    #[test]
+    fn composite_undo_entry_roundtrips_steps_in_order() {
+        let entry = UndoEntry {
+            id: new_undo_id(),
+            tool: "launch_app".into(),
+            target_path: "myapp.com".into(),
+            created_epoch: 1700000000,
+            prev_bytes_len: 0,
+            prev_content: String::new(),
+            kind: UndoKind::Composite,
+            summary: "Launched myapp.com".into(),
+            steps: vec![
+                UndoStep::DeleteDeployPipeline {
+                    pipeline_id: "p1".into(),
+                },
+                UndoStep::RemoveSiteByDomain {
+                    domain: "myapp.com".into(),
+                },
+                UndoStep::RemoveBackupPolicy {
+                    policy_id: "b1".into(),
+                },
+            ],
+        };
+        let json = serde_json::to_string(&entry).expect("serialize");
+        let back: UndoEntry = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back.kind, UndoKind::Composite);
+        assert_eq!(back.steps.len(), 3);
+    }
 }

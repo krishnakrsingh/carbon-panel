@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Bot, Check, Copy } from 'lucide-react';
 import { Button, Modal } from '../../components/UI';
+import type { McpPresetInfo } from './api';
 
 export const SCOPE_INFO: Record<string, string> = {
   read: 'Inspect telemetry, containers, logs, packages, services, network and databases.',
@@ -55,6 +56,10 @@ export function CreateTokenModal({
   scopes,
   setScopes,
   toggleScope,
+  presets,
+  totalToolCount,
+  preset,
+  setPreset,
   requireApproval,
   setRequireApproval,
   days,
@@ -70,6 +75,10 @@ export function CreateTokenModal({
   scopes: string[];
   setScopes: (v: string[]) => void;
   toggleScope: (s: string) => void;
+  presets: McpPresetInfo[];
+  totalToolCount: number;
+  preset: string;
+  setPreset: (v: string) => void;
   requireApproval: boolean;
   setRequireApproval: (v: boolean) => void;
   days: string;
@@ -102,27 +111,47 @@ export function CreateTokenModal({
         </label>
 
         <div>
-          <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">Scope preset</span>
-          <div className="flex flex-wrap gap-1.5">
-            {[
-              { label: 'Observer', scopes: ['read'] },
-              { label: 'Deployer', scopes: ['read', 'files', 'deploy'] },
-              { label: 'Operator', scopes: ['read', 'files', 'deploy', 'exec'] },
-              { label: 'Full access', scopes: ['admin'] },
-            ].map((preset) => (
-              <Button
-                key={preset.label}
-                size="sm"
-                onClick={() => {
-                  setScopes(preset.scopes);
-                  if (preset.scopes.includes('exec') || preset.scopes.includes('admin')) {
-                    setRequireApproval(true);
-                  }
-                }}
-              >
-                {preset.label}
-              </Button>
-            ))}
+          <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">
+            Tool preset <span className="font-normal text-[#8f8f8f]">(keeps AI context lean &amp; sharp)</span>
+          </span>
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+            {(presets.length > 0
+              ? presets
+              : [
+                  { id: 'launchpad', label: 'Launchpad', description: 'Deploy repos with DB, SSL & daily backups', recommended_scopes: ['read', 'deploy', 'files'], toolsets: [], tool_count: 20 },
+                  { id: 'observer', label: 'Observer', description: 'Read-only diagnostics & logs', recommended_scopes: ['read'], toolsets: [], tool_count: 18 },
+                  { id: 'deployer', label: 'Deployer', description: 'Apps, containers, DBs, sites & backups', recommended_scopes: ['read', 'deploy'], toolsets: [], tool_count: 45 },
+                  { id: 'full', label: 'Full', description: 'All tools in granted scopes', recommended_scopes: ['read', 'deploy', 'files', 'exec'], toolsets: [], tool_count: totalToolCount || 109 },
+                ]
+            ).map((p) => {
+              const active = preset === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => {
+                    setPreset(p.id);
+                    if (p.recommended_scopes?.length) {
+                      setScopes(p.recommended_scopes);
+                      if (p.recommended_scopes.includes('exec') || p.recommended_scopes.includes('admin')) {
+                        setRequireApproval(true);
+                      }
+                    }
+                  }}
+                  className={`rounded-[6px] border px-2.5 py-2 text-left transition-colors ${
+                    active ? 'border-[#171717] bg-[#f7f7f7]' : 'border-[#ebebeb] hover:bg-[#fafafa]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12px] font-semibold text-[#171717]">{p.label}</span>
+                    <span className="font-mono text-[10.5px] text-[#0070f3]">
+                      {p.tool_count}{totalToolCount ? `/${totalToolCount}` : ''} tools
+                    </span>
+                  </div>
+                  <div className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-[#8f8f8f]">{p.description}</div>
+                </button>
+              );
+            })}
           </div>
         </div>
 

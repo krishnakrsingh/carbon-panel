@@ -5,7 +5,7 @@
 Pure external contract (no file paths or LOC stats — refactors must keep this diff empty).
 
 - REST routes: **234**
-- MCP tools: **104**
+- MCP tools: **109**
 - MCP resources/templates: **13**
 
 ## REST routes
@@ -264,12 +264,14 @@ Pure external contract (no file paths or LOC stats — refactors must keep this 
 | `container_logs` | read | - |
 | `container_stats` | read | - |
 | `create_backup` | deploy | deploy |
+| `create_backup_policy` | - | deploy |
 | `create_container` | deploy | deploy |
 | `create_cron_job` | deploy | deploy |
 | `create_database` | deploy | deploy |
 | `create_db_user` | deploy | deploy |
 | `create_deploy_pipeline` | deploy | deploy |
 | `delete_backup` | deploy | deploy |
+| `delete_backup_policy` | - | deploy |
 | `delete_cron_job` | deploy | deploy |
 | `delete_deploy_pipeline` | deploy | deploy |
 | `delete_image` | deploy | deploy |
@@ -299,7 +301,9 @@ Pure external contract (no file paths or LOC stats — refactors must keep this 
 | `inspect_container` | read | - |
 | `kill_db_query` | deploy | deploy |
 | `kill_job` | exec | exec |
+| `launch_app` | - | deploy |
 | `list_activity` | read | - |
+| `list_backup_policies` | read | - |
 | `list_backups` | read | - |
 | `list_containers` | read | - |
 | `list_cron_jobs` | read | - |
@@ -321,6 +325,7 @@ Pure external contract (no file paths or LOC stats — refactors must keep this 
 | `list_stack_templates` | read | - |
 | `list_stacks` | read | - |
 | `list_tamper_watches` | read | - |
+| `list_toolsets` | - | - |
 | `list_tunnel_routes` | read | - |
 | `list_undo_snapshots` | read | - |
 | `list_units` | read | - |

@@ -198,8 +198,12 @@ pub fn spawn_scheduler() {
     });
 }
 
+pub fn list_policies_data() -> Vec<BackupPolicy> {
+    load_policies()
+}
+
 pub async fn list_policies() -> impl IntoResponse {
-    Json(load_policies())
+    Json(list_policies_data())
 }
 
 #[derive(Deserialize)]
@@ -218,20 +222,21 @@ pub struct PolicyBody {
     pub enabled: Option<bool>,
 }
 
-pub async fn create_policy(Json(body): Json<PolicyBody>) -> impl IntoResponse {
+/// Pure-validation service helper shared by the REST handler and MCP tools.
+pub fn create_policy_data(body: PolicyBody) -> Result<BackupPolicy, (StatusCode, String)> {
     let interval = body.interval.clone().unwrap_or_else(|| "daily".to_string());
     if interval != "daily" && interval != "weekly" {
-        return crate::core::error::CarbonError::bad_request("interval must be daily or weekly")
-            .into_response();
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "interval must be daily or weekly".to_string(),
+        ));
     }
     let retention = body.retention.unwrap_or(7).clamp(1, 50);
     if resolve_source(&body.target).is_err() {
-        return crate::core::error::CarbonError::bad_request("invalid backup target")
-            .into_response();
+        return Err((StatusCode::BAD_REQUEST, "invalid backup target".to_string()));
     }
     if body.name.trim().is_empty() {
-        return crate::core::error::CarbonError::bad_request("policy name required")
-            .into_response();
+        return Err((StatusCode::BAD_REQUEST, "policy name required".to_string()));
     }
     if let Some(dest) = &body.destination {
         // Either an scp-style `user@host:/path` target or the name/id of a
@@ -245,10 +250,11 @@ pub async fn create_policy(Json(body): Json<PolicyBody>) -> impl IntoResponse {
                 || d.chars()
                     .any(|c| matches!(c, ';' | '|' | '&' | '`' | '$' | '\n')))
         {
-            return crate::core::error::CarbonError::bad_request(
-                "destination must be a cloud destination name or look like user@host:/path",
-            )
-            .into_response();
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "destination must be a cloud destination name or look like user@host:/path"
+                    .to_string(),
+            ));
         }
     }
     let now = SystemTime::now()
@@ -275,32 +281,43 @@ pub async fn create_policy(Json(body): Json<PolicyBody>) -> impl IntoResponse {
         last_run_epoch: 0,
     };
     policies.push(policy.clone());
-    match save_policies(&policies) {
-        Ok(()) => {
-            crate::features::observability::activity::record(
-                "backup.policy",
-                &format!("created policy {}", policy.name),
-                "ok",
-            );
-            (StatusCode::OK, Json(serde_json::json!(policy))).into_response()
-        }
-        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
+    save_policies(&policies).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    crate::features::observability::activity::record(
+        "backup.policy",
+        &format!("created policy {}", policy.name),
+        "ok",
+    );
+    Ok(policy)
+}
+
+pub async fn create_policy(Json(body): Json<PolicyBody>) -> impl IntoResponse {
+    match create_policy_data(body) {
+        Ok(policy) => (StatusCode::OK, Json(serde_json::json!(policy))).into_response(),
+        Err((status, msg)) => crate::core::error::CarbonError::new(status, msg).into_response(),
     }
 }
 
-pub async fn delete_policy(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+/// Service helper shared by the REST handler, MCP tools, and composite undo.
+pub fn delete_policy_data(id: &str) -> Result<(), String> {
     let mut policies = load_policies();
     let before = policies.len();
     policies.retain(|p| p.id != id);
     if policies.len() == before {
-        return crate::core::error::CarbonError::not_found("policy not found").into_response();
+        return Err("policy not found".to_string());
     }
-    match save_policies(&policies) {
+    save_policies(&policies)
+}
+
+pub async fn delete_policy(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+    match delete_policy_data(&id) {
         Ok(()) => (
             StatusCode::OK,
             Json(serde_json::json!({ "status": "deleted" })),
         )
             .into_response(),
+        Err(e) if e == "policy not found" => {
+            crate::core::error::CarbonError::not_found(e).into_response()
+        }
         Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }

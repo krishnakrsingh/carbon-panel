@@ -79,6 +79,14 @@ pub struct ApiToken {
     /// (see `super::approvals`) before they execute.
     #[serde(default)]
     pub require_approval: bool,
+    /// Optional curated tool preset (`launchpad`, `observer`, `deployer`,
+    /// `files`, `operator`, `full`). `None` + empty `toolsets` preserves
+    /// legacy behavior (all tools matching `scopes`).
+    #[serde(default)]
+    pub preset: Option<String>,
+    /// Optional explicit domain toolsets (overrides `preset` when non-empty).
+    #[serde(default)]
+    pub toolsets: Vec<String>,
 }
 
 impl ApiToken {
@@ -198,8 +206,9 @@ impl TokenStore {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Mint a new token. Returns the record plus the plaintext token, which is
-    /// the last time the secret is available in cleartext.
+    /// Mint a new token with no preset/toolset restriction (used by unit tests;
+    /// production paths call [`Self::create_with_profile`]).
+    #[cfg(test)]
     pub fn create(
         &self,
         name: &str,
@@ -207,11 +216,26 @@ impl TokenStore {
         expires_epoch: Option<u64>,
         require_approval: bool,
     ) -> Result<(ApiToken, String), String> {
+        self.create_with_profile(name, scopes, expires_epoch, require_approval, None, vec![])
+    }
+
+    /// Mint a new token restricted to a specific MCP `preset` and/or `toolsets`.
+    pub fn create_with_profile(
+        &self,
+        name: &str,
+        scopes: Vec<String>,
+        expires_epoch: Option<u64>,
+        require_approval: bool,
+        preset: Option<String>,
+        toolsets: Vec<String>,
+    ) -> Result<(ApiToken, String), String> {
         let name = name.trim();
         if name.is_empty() {
             return Err("token name is required".into());
         }
         let clean = clean_scopes(scopes)?;
+        let clean_preset = super::toolsets::normalize_preset(preset.as_deref())?;
+        let clean_ts = super::toolsets::clean_toolsets(toolsets)?;
 
         let id = random_hex(6);
         let secret = random_hex(32);
@@ -227,6 +251,8 @@ impl TokenStore {
             expires_epoch,
             revoked: false,
             require_approval,
+            preset: clean_preset,
+            toolsets: clean_ts,
         };
 
         crate::platform::paths::with_file_lock(&tokens_path(), || {
@@ -345,6 +371,8 @@ mod tests {
                 expires_epoch: None,
                 revoked: false,
                 require_approval: false,
+                preset: None,
+                toolsets: Vec::new(),
             };
             store
                 .inner
@@ -382,6 +410,8 @@ mod tests {
             expires_epoch: None,
             revoked: false,
             require_approval: false,
+            preset: None,
+            toolsets: Vec::new(),
         };
         store
             .inner
@@ -488,6 +518,8 @@ mod tests {
             expires_epoch: None,
             revoked: false,
             require_approval: false,
+            preset: None,
+            toolsets: Vec::new(),
         };
         assert!(active.is_active());
 
@@ -498,5 +530,20 @@ mod tests {
         let mut expired = active.clone();
         expired.expires_epoch = Some(now_secs() - 1);
         assert!(!expired.is_active());
+    }
+
+    #[test]
+    fn legacy_token_json_deserializes_with_default_profile() {
+        let raw = r#"{
+            "id": "abc123",
+            "name": "old-agent",
+            "display": "cbn_abc123_0000",
+            "hash": "deadbeef",
+            "scopes": ["read", "deploy"],
+            "created_epoch": 1700000000
+        }"#;
+        let parsed: ApiToken = serde_json::from_str(raw).expect("legacy json should parse");
+        assert_eq!(parsed.preset, None);
+        assert!(parsed.toolsets.is_empty());
     }
 }

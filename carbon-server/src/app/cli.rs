@@ -130,6 +130,8 @@ fn run_mcp_token_cli(args: &[String]) -> i32 {
             let mut scopes: Vec<String> = Vec::new();
             let mut days: Option<u64> = None;
             let mut explicit_approval: Option<bool> = None;
+            let mut preset: Option<String> = None;
+            let mut toolsets: Vec<String> = Vec::new();
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_str() {
@@ -139,6 +141,18 @@ fn run_mcp_token_cli(args: &[String]) -> i32 {
                     }
                     "--scopes" if i + 1 < args.len() => {
                         scopes = args[i + 1]
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        i += 2;
+                    }
+                    "--preset" if i + 1 < args.len() => {
+                        preset = Some(args[i + 1].clone());
+                        i += 2;
+                    }
+                    "--toolsets" if i + 1 < args.len() => {
+                        toolsets = args[i + 1]
                             .split(',')
                             .map(|s| s.trim().to_string())
                             .filter(|s| !s.is_empty())
@@ -171,16 +185,34 @@ fn run_mcp_token_cli(args: &[String]) -> i32 {
                 );
             }
             let expires = mcp::TokenStore::expiry_from_days(days);
-            match store.create(&name, scopes, expires, require_approval) {
+            match store.create_with_profile(
+                &name,
+                scopes,
+                expires,
+                require_approval,
+                preset,
+                toolsets,
+            ) {
                 Ok((record, token)) => {
                     activity::record(
                         "mcp.token.create",
-                        &format!("CLI created MCP token '{}'", record.name),
+                        &format!(
+                            "CLI created MCP token '{}' (preset={})",
+                            record.name,
+                            record.preset.as_deref().unwrap_or("full")
+                        ),
                         "ok",
                     );
                     println!("MCP token created for '{}'", record.name);
                     println!("  id:               {}", record.id);
                     println!("  scopes:           {}", record.scopes.join(", "));
+                    println!(
+                        "  preset:           {}",
+                        record.preset.as_deref().unwrap_or("full")
+                    );
+                    if !record.toolsets.is_empty() {
+                        println!("  toolsets:         {}", record.toolsets.join(", "));
+                    }
                     println!("  require_approval: {}", record.require_approval);
                     match record.expires_epoch {
                         Some(exp) => println!("  expires: {exp} (epoch)"),
@@ -259,7 +291,7 @@ fn run_mcp_token_cli(args: &[String]) -> i32 {
         _ => {
             eprintln!("Usage: carbon mcp-token <create|list|revoke>");
             eprintln!(
-                "  create --name NAME [--scopes read,deploy] [--days N] [--require-approval | --no-approval]"
+                "  create --name NAME [--scopes read,deploy] [--preset launchpad|observer|deployer|files|operator|full] [--toolsets a,b] [--days N] [--require-approval | --no-approval]"
             );
             eprintln!("  list");
             eprintln!("  revoke --id ID");

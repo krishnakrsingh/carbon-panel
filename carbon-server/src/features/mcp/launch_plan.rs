@@ -1,0 +1,415 @@
+//! Pure validation, DB specs, and dry-run planning helpers for `launch_app`.
+//! Split from `launch.rs` to keep both modules concise and unit-testable.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+use crate::features::identity::auth::ExposureMode;
+
+#[derive(Debug, Clone, Deserialize, rmcp::schemars::JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+pub struct LaunchAppInput {
+    /// HTTPS or git@ repository URL to deploy.
+    pub repo_url: String,
+    /// Optional git branch (default: `main`).
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// Short app slug (inferred from `repo_url` if omitted).
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Public domain to publish to (e.g. `myapp.com`).
+    #[serde(default)]
+    pub domain: Option<String>,
+    /// Optional database engine: `postgres`, `mariadb`, `mysql`, `redis`, `mongodb`, or `none`.
+    #[serde(default)]
+    pub database: Option<String>,
+    /// Issue & attach Let's Encrypt SSL in `direct` mode (default: `true` when `domain` is set).
+    #[serde(default)]
+    pub ssl: Option<bool>,
+    /// Optional ACME challenge: `"http-01"` (default) or `"dns-01"`.
+    #[serde(default)]
+    pub ssl_challenge: Option<String>,
+    /// Create a daily backup schedule (default: `true` when a database is requested).
+    #[serde(default)]
+    pub daily_backup: Option<bool>,
+    /// Backup retention count (default: `7`, range 1..=50).
+    #[serde(default)]
+    pub backup_retention: Option<usize>,
+    /// Optional app port override (auto-detected from repo if omitted).
+    #[serde(default)]
+    pub port: Option<u16>,
+    /// Publishing mode override: `"direct"` or `"tunnel"`. Defaults to server profile.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Optional extra environment variables written to the pipeline's `0600` `.env`.
+    #[serde(default)]
+    pub env: Option<HashMap<String, String>>,
+    /// Preview the exact launch plan & risk summary without changing anything.
+    #[serde(default)]
+    pub dry_run: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DbSpec {
+    pub engine: &'static str,
+    pub image: &'static str,
+    pub container_port: u16,
+    pub default_host_port: u16,
+    pub env_key: &'static str,
+}
+
+/// Derive a clean URL-safe app slug from an explicit name or git repository URL.
+pub fn derive_app_name(explicit: Option<&str>, repo_url: &str) -> String {
+    let raw = explicit
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let tail = repo_url
+                .trim()
+                .trim_end_matches('/')
+                .rsplit(['/', ':'])
+                .next()
+                .unwrap_or("app");
+            tail.strip_suffix(".git").unwrap_or(tail).to_string()
+        });
+    let slug: String = raw
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = slug.trim_matches('-').to_string();
+    if trimmed.is_empty() {
+        "app".to_string()
+    } else {
+        trimmed.chars().take(40).collect()
+    }
+}
+
+/// Map a requested database alias to its loopback-bound container spec.
+pub fn resolve_db_spec(raw: Option<&str>) -> Result<Option<DbSpec>, String> {
+    let Some(v) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    match v.to_ascii_lowercase().as_str() {
+        "none" | "false" | "no" => Ok(None),
+        "postgres" | "postgresql" | "pg" => Ok(Some(DbSpec {
+            engine: "postgres",
+            image: "postgres:16-alpine",
+            container_port: 5432,
+            default_host_port: 5432,
+            env_key: "DATABASE_URL",
+        })),
+        "mariadb" => Ok(Some(DbSpec {
+            engine: "mariadb",
+            image: "mariadb:11",
+            container_port: 3306,
+            default_host_port: 3306,
+            env_key: "DATABASE_URL",
+        })),
+        "mysql" => Ok(Some(DbSpec {
+            engine: "mysql",
+            image: "mysql:8.4",
+            container_port: 3306,
+            default_host_port: 3307,
+            env_key: "DATABASE_URL",
+        })),
+        "redis" | "valkey" => Ok(Some(DbSpec {
+            engine: "redis",
+            image: "redis:7-alpine",
+            container_port: 6379,
+            default_host_port: 6379,
+            env_key: "REDIS_URL",
+        })),
+        "mongo" | "mongodb" => Ok(Some(DbSpec {
+            engine: "mongodb",
+            image: "mongo:7",
+            container_port: 27017,
+            default_host_port: 27017,
+            env_key: "MONGODB_URL",
+        })),
+        other => Err(format!(
+            "unsupported database '{other}' (supported: postgres, mariadb, mysql, redis, mongodb, none)"
+        )),
+    }
+}
+
+pub fn db_name_for_app(app_name: &str) -> String {
+    let cleaned: String = app_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('_');
+    if trimmed.is_empty() {
+        "app_db".to_string()
+    } else {
+        trimmed.chars().take(32).collect()
+    }
+}
+
+pub fn db_env_and_url(spec: &DbSpec, db_name: &str, password: &str) -> (Vec<String>, String) {
+    match spec.engine {
+        "postgres" => (
+            vec![
+                format!("POSTGRES_PASSWORD={password}"),
+                format!("POSTGRES_DB={db_name}"),
+            ],
+            format!(
+                "postgresql://postgres:{password}@127.0.0.1:{}/{db_name}",
+                spec.default_host_port
+            ),
+        ),
+        "mariadb" => (
+            vec![
+                format!("MARIADB_ROOT_PASSWORD={password}"),
+                format!("MARIADB_DATABASE={db_name}"),
+            ],
+            format!(
+                "mysql://root:{password}@127.0.0.1:{}/{db_name}",
+                spec.default_host_port
+            ),
+        ),
+        "mysql" => (
+            vec![
+                format!("MYSQL_ROOT_PASSWORD={password}"),
+                format!("MYSQL_DATABASE={db_name}"),
+            ],
+            format!(
+                "mysql://root:{password}@127.0.0.1:{}/{db_name}",
+                spec.default_host_port
+            ),
+        ),
+        "redis" => (
+            vec![],
+            format!("redis://127.0.0.1:{}", spec.default_host_port),
+        ),
+        "mongodb" => (
+            vec![
+                "MONGO_INITDB_ROOT_USERNAME=root".to_string(),
+                format!("MONGO_INITDB_ROOT_PASSWORD={password}"),
+            ],
+            format!(
+                "mongodb://root:{password}@127.0.0.1:{}/{db_name}?authSource=admin",
+                spec.default_host_port
+            ),
+        ),
+        _ => (vec![], String::new()),
+    }
+}
+
+/// Human-readable one-line risk summary shown in the operator approval prompt.
+pub fn approval_summary(input: &LaunchAppInput) -> String {
+    let name = derive_app_name(input.name.as_deref(), &input.repo_url);
+    let domain = input.domain.as_deref().unwrap_or("(no domain)");
+    let db = input.database.as_deref().unwrap_or("none");
+    let backup = if input.daily_backup.unwrap_or(db != "none") {
+        "daily-backup"
+    } else {
+        "no-backup"
+    };
+    format!("launch {name} -> {domain} (db={db}, {backup})")
+}
+
+/// Build a safe, deterministic dry-run plan without mutating the host.
+pub fn build_launch_plan(
+    input: &LaunchAppInput,
+    default_mode: &ExposureMode,
+) -> Result<Value, String> {
+    let repo = input.repo_url.trim();
+    if !repo.starts_with("https://") && !repo.starts_with("git@") {
+        return Err("repo_url must start with https:// or git@".to_string());
+    }
+    let name = derive_app_name(input.name.as_deref(), repo);
+    let domain = input
+        .domain
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+    let mode = match input.mode.as_deref().map(|s| s.trim().to_ascii_lowercase()) {
+        Some(ref m) if m == "direct" => "direct",
+        Some(ref m) if m == "tunnel" => "tunnel",
+        Some(m) => {
+            return Err(format!(
+                "invalid mode '{m}' (expected 'direct' or 'tunnel')"
+            ))
+        }
+        None => match default_mode {
+            ExposureMode::Direct => "direct",
+            ExposureMode::Tunnel => "tunnel",
+        },
+    };
+    if mode == "direct" {
+        if let Some(ref d) = domain {
+            if !crate::features::sites::vhosts::is_valid_domain(d) {
+                return Err(format!("invalid domain '{d}'"));
+            }
+        }
+    }
+    let db_spec = resolve_db_spec(input.database.as_deref())?;
+    let want_ssl = input.ssl.unwrap_or(domain.is_some());
+    let want_backup = input.daily_backup.unwrap_or(db_spec.is_some());
+    let retention = input.backup_retention.unwrap_or(7).clamp(1, 50);
+    let branch = input
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main");
+    let db_name = db_spec.as_ref().map(|_| db_name_for_app(&name));
+
+    let mut steps = vec![format!(
+        "Inspect {repo} (branch '{branch}') with detect_repo_stack"
+    )];
+    if let Some(ref spec) = db_spec {
+        steps.push(format!(
+            "Provision loopback-bound {} container ({}) and inject {} into 0600 .env",
+            spec.engine, spec.image, spec.env_key
+        ));
+    }
+    steps.push(format!(
+        "Create & trigger deploy pipeline '{name}'{}",
+        input
+            .port
+            .map(|p| format!(" on port {p}"))
+            .unwrap_or_else(|| " (auto-detected port)".to_string())
+    ));
+    if let Some(ref d) = domain {
+        steps.push(format!("Publish '{name}' to {d} via {mode} mode"));
+        if want_ssl && mode == "direct" {
+            steps.push(format!(
+                "Request & attach Let's Encrypt TLS cert for {d} ({})",
+                input.ssl_challenge.as_deref().unwrap_or("http-01")
+            ));
+        }
+    }
+    if want_backup {
+        let target_desc = db_spec
+            .as_ref()
+            .zip(db_name.as_ref())
+            .map(|(s, dn)| format!("daily {} dump ({dn})", s.engine))
+            .unwrap_or_else(|| "daily compose stack backup".to_string());
+        steps.push(format!("Schedule {target_desc} with retention={retention}"));
+    }
+    steps.push("Record a single composite undo snapshot for 1-click rollback".to_string());
+
+    Ok(json!({
+        "dry_run": true,
+        "app_name": name,
+        "repo_url": repo,
+        "branch": branch,
+        "domain": domain,
+        "mode": mode,
+        "database": db_spec.as_ref().map(|s| json!({
+            "engine": s.engine,
+            "image": s.image,
+            "db_name": db_name,
+            "env_key": s.env_key,
+            "bound": format!("127.0.0.1:{}", s.default_host_port),
+        })),
+        "ssl": want_ssl && domain.is_some(),
+        "daily_backup": want_backup,
+        "backup_retention": retention,
+        "steps": steps,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derive_app_name_handles_urls_and_explicit_names() {
+        assert_eq!(
+            derive_app_name(None, "https://github.com/acme/My_Cool.App.git"),
+            "my-cool-app"
+        );
+        assert_eq!(
+            derive_app_name(Some("My SaaS!"), "https://github.com/acme/x.git"),
+            "my-saas"
+        );
+        assert_eq!(
+            derive_app_name(None, "git@github.com:acme/api-server.git"),
+            "api-server"
+        );
+    }
+
+    #[test]
+    fn resolve_db_spec_supports_common_engines_and_rejects_unknown() {
+        assert!(resolve_db_spec(None).unwrap().is_none());
+        assert!(resolve_db_spec(Some("none")).unwrap().is_none());
+        assert_eq!(
+            resolve_db_spec(Some("postgres")).unwrap().unwrap().engine,
+            "postgres"
+        );
+        assert_eq!(
+            resolve_db_spec(Some("pg")).unwrap().unwrap().env_key,
+            "DATABASE_URL"
+        );
+        assert_eq!(
+            resolve_db_spec(Some("redis")).unwrap().unwrap().env_key,
+            "REDIS_URL"
+        );
+        assert!(resolve_db_spec(Some("oracle")).is_err());
+    }
+
+    #[test]
+    fn dry_run_builds_complete_plan_without_mutating() {
+        let input = LaunchAppInput {
+            repo_url: "https://github.com/acme/saas-app.git".into(),
+            branch: Some("main".into()),
+            name: None,
+            domain: Some("myapp.com".into()),
+            database: Some("postgres".into()),
+            ssl: Some(true),
+            ssl_challenge: None,
+            daily_backup: Some(true),
+            backup_retention: Some(14),
+            port: None,
+            mode: Some("direct".into()),
+            env: None,
+            dry_run: Some(true),
+        };
+        let plan = build_launch_plan(&input, &ExposureMode::Direct).expect("dry run plan");
+        assert_eq!(plan["dry_run"], true);
+        assert_eq!(plan["app_name"], "saas-app");
+        assert_eq!(plan["domain"], "myapp.com");
+        assert_eq!(plan["database"]["engine"], "postgres");
+        assert_eq!(plan["ssl"], true);
+        assert_eq!(plan["backup_retention"], 14);
+        assert!(plan["steps"].as_array().unwrap().len() >= 5);
+    }
+
+    #[test]
+    fn dry_run_rejects_bad_repo_or_domain() {
+        let bad_repo = LaunchAppInput {
+            repo_url: "ftp://evil.example/repo".into(),
+            branch: None,
+            name: None,
+            domain: None,
+            database: None,
+            ssl: None,
+            ssl_challenge: None,
+            daily_backup: None,
+            backup_retention: None,
+            port: None,
+            mode: None,
+            env: None,
+            dry_run: Some(true),
+        };
+        assert!(build_launch_plan(&bad_repo, &ExposureMode::Direct).is_err());
+    }
+}

@@ -1,10 +1,30 @@
 import { api } from '../../lib/api';
 
+export interface McpPresetInfo {
+  id: string;
+  label: string;
+  description: string;
+  recommended_scopes: string[];
+  toolsets: string[];
+  tool_count: number;
+}
+
+export interface McpToolsetInfo {
+  id: string;
+  label: string;
+  description: string;
+  tool_count: number;
+}
+
 export interface McpTokenRecord {
   id: string;
   name: string;
   display: string;
   scopes: string[];
+  preset?: string | null;
+  toolsets?: string[];
+  exposed_tool_count?: number;
+  total_tool_count?: number;
   created_epoch: number;
   last_used_epoch: number;
   expires_epoch: number | null;
@@ -27,6 +47,12 @@ export interface McpInfo {
   endpoint: string;
   transport: string;
   scopes: string[];
+  presets?: McpPresetInfo[];
+  toolsets?: McpToolsetInfo[];
+  total_tool_count?: number;
+  default_preset?: string;
+  ubuntu_supported?: boolean;
+  support_tier?: string;
   workspace: string;
   exec_enabled: boolean;
   exec_timeout_secs: number;
@@ -43,13 +69,20 @@ export interface McpSession {
 
 export interface McpUndoSnapshot {
   id: string;
+  kind?: string;
+  tool?: string;
   target_path: string;
+  summary?: string;
+  created_epoch?: number;
+  steps_count?: number;
 }
 
 export interface McpPairCode {
   code: string;
   setup_command: string;
   expires_epoch: number;
+  preset?: string | null;
+  toolsets?: string[];
 }
 
 const jsonHeaders = { 'Content-Type': 'application/json' };
@@ -57,7 +90,7 @@ const jsonHeaders = { 'Content-Type': 'application/json' };
 export const agentsApi = {
   getInfo: () => api<McpInfo>('/api/mcp/info'),
   listTokens: () => api<McpTokenRecord[]>('/api/mcp/tokens'),
-  createToken: (body: { name: string; scopes: string[]; expires_days: number; require_approval: boolean }) =>
+  createToken: (body: { name: string; scopes: string[]; expires_days: number; require_approval: boolean; preset?: string }) =>
     api<{ token: string; record: McpTokenRecord }>('/api/mcp/tokens', { method: 'POST', body: JSON.stringify(body), headers: jsonHeaders }),
   revokeToken: (id: string) => api<void>(`/api/mcp/tokens/${id}`, { method: 'DELETE' }),
   listApprovals: () => api<McpApprovalRecord[]>('/api/mcp/approvals'),
@@ -67,8 +100,8 @@ export const agentsApi = {
   getPauseState: () => api<{ paused_all?: boolean }>('/api/mcp/pause'),
   setPaused: (paused_all: boolean) =>
     api<{ paused_all?: boolean }>('/api/mcp/pause', { method: 'POST', body: JSON.stringify({ paused_all }), headers: jsonHeaders }),
-  createPair: (name: string, scopes: string[]) =>
-    api<McpPairCode>('/api/mcp/pair', { method: 'POST', body: JSON.stringify({ name, scopes }), headers: jsonHeaders }),
+  createPair: (name: string, scopes: string[], preset = 'launchpad') =>
+    api<McpPairCode>('/api/mcp/pair', { method: 'POST', body: JSON.stringify({ name, scopes, preset }), headers: jsonHeaders }),
   listSessions: () => api<McpSession[]>('/api/mcp/sessions'),
   listUndos: () => api<McpUndoSnapshot[]>('/api/mcp/undo'),
   restoreUndo: (id: string) => api<void>(`/api/mcp/undo/${id}/restore`, { method: 'POST' }),

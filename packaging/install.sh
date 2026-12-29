@@ -25,6 +25,20 @@ if [ "$(id -u)" -ne 0 ]; then
   echo "error: run with sudo" >&2; exit 1
 fi
 
+# Carbon Panel officially targets Ubuntu 22.04 / 24.04 LTS.
+if [ -r /etc/os-release ]; then
+  # shellcheck disable=SC1091
+  . /etc/os-release
+  if [ "${ID:-}" != "ubuntu" ]; then
+    if [ "${CARBON_ALLOW_NON_UBUNTU:-0}" = "1" ]; then
+      echo "warning: detected '${PRETTY_NAME:-${ID:-unknown}}' — Carbon Panel officially targets Ubuntu 22.04/24.04 LTS; continuing because CARBON_ALLOW_NON_UBUNTU=1" >&2
+    else
+      echo "error: Carbon Panel officially supports Ubuntu 22.04/24.04 LTS (detected '${PRETTY_NAME:-${ID:-unknown}}'). Set CARBON_ALLOW_NON_UBUNTU=1 to override." >&2
+      exit 1
+    fi
+  fi
+fi
+
 case "$MODE" in
   auto|release|source) ;;
   *) echo "error: CARBON_INSTALL_MODE must be auto, release, or source" >&2; exit 1 ;;

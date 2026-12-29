@@ -16,14 +16,20 @@ use super::McpAuth;
 // ---------------------------------------------------------------------------
 
 /// Pull the authenticated principal off the request and assert it carries
-/// `scope`. An empty `scope` means "any authenticated token".
-///
-/// Authorization failures are returned as *tool* errors (not protocol errors)
-/// so the agent's client renders the message to the user instead of swallowing
-/// it as an opaque `-32603`.
+/// `scope` (and optional toolset membership when calling `tool`). An empty
+/// `scope` means "any authenticated token".
 pub(super) fn authorize(
     ctx: &RequestContext<RoleServer>,
     scope: &str,
+) -> Result<McpAuth, CallToolResult> {
+    authorize_tool(ctx, scope, None)
+}
+
+/// Like [`authorize`], additionally enforcing the token's toolset/preset profile.
+pub(super) fn authorize_tool(
+    ctx: &RequestContext<RoleServer>,
+    scope: &str,
+    tool: Option<&str>,
 ) -> Result<McpAuth, CallToolResult> {
     let Some(auth) = McpAuth::from_context(ctx) else {
         return Err(tool_error(
@@ -41,6 +47,13 @@ pub(super) fn authorize(
             }
         )));
     }
+    if let Some(t) = tool {
+        if !super::toolsets::tool_allowed_for_auth(t, &auth) {
+            return Err(tool_error(format!(
+                "tool '{t}' is not enabled in this token's active toolset/preset profile (call list_toolsets to inspect)"
+            )));
+        }
+    }
     Ok(auth)
 }
 
@@ -55,16 +68,30 @@ macro_rules! guard {
     };
 }
 
+/// `let auth = guard_tool!(ctx, "deploy", "launch_app");` — enforces both
+/// scope and active toolset/preset membership.
+macro_rules! guard_tool {
+    ($ctx:expr, $scope:expr, $tool:expr) => {
+        match crate::features::mcp::tools_support::authorize_tool(&$ctx, $scope, Some($tool)) {
+            Ok(auth) => auth,
+            Err(result) => return Ok(result),
+        }
+    };
+}
+
 /// `approval_gate!(self.state, auth, "run_command", &input.command);` — when
-/// the calling token requires approval, records a pending request and returns
-/// an `approval_required` tool error; retrying the identical call after the
-/// operator approves consumes the one-time pass.
+/// the calling token requires approval, records a pending request and waits
+/// up to `wait_for_approval_secs` (default 60s) so the operator can approve
+/// in Carbon UI and the agent continues *in the same turn*. Falls back cleanly
+/// to an `approval_required` tool error with the approval ID on timeout/deny.
 macro_rules! approval_gate {
     ($state:expr, $auth:expr, $tool:expr, $detail:expr) => {
-        if let Some(approval_id) = $state.approvals.needs_approval(&$auth, $tool, $detail) {
-            return Ok(crate::features::mcp::tools_support::tool_error(format!(
-                "approval_required: this call needs operator approval before it runs. Approval ID: {approval_id}. Ask the operator to approve it in Carbon Panel (Admin -> AI Agents), then retry the identical call within 10 minutes."
-            )));
+        if let Err(msg) = $state
+            .approvals
+            .wait_or_return(&$auth, $tool, $detail)
+            .await
+        {
+            return Ok(crate::features::mcp::tools_support::tool_error(msg));
         }
     };
 }
@@ -182,15 +209,16 @@ pub(super) async fn overview_json() -> serde_json::Value {
 /// Build the host-capabilities value shared by the `host_capabilities` tool and
 /// the `carbon://system/capabilities` resource.
 pub(super) async fn capabilities_json() -> serde_json::Value {
-    let probes: [(&str, Vec<&str>); 11] = [
+    let probes: [(&str, Vec<&str>); 12] = [
         ("docker", vec!["--version"]),
         ("docker_compose", vec!["compose", "version"]),
+        ("nginx", vec!["-v"]),
+        ("git", vec!["--version"]),
+        ("rclone", vec!["version"]),
         ("python3", vec!["--version"]),
         ("node", vec!["--version"]),
         ("go", vec!["version"]),
         ("rustc", vec!["--version"]),
-        ("java", vec!["-version"]),
-        ("arduino_cli", vec!["version"]),
         ("systemctl", vec!["--version"]),
         ("cloudflared", vec!["--version"]),
         ("apt_get", vec!["--version"]),
@@ -201,11 +229,15 @@ pub(super) async fn capabilities_json() -> serde_json::Value {
         runtimes.insert(name.to_string(), probe_version(&binary, &args).into());
     }
 
+    let os_support = crate::platform::distro::detect_os_support();
     let telemetry = json_body(crate::features::observability::telemetry::get_telemetry())
         .await
         .unwrap_or(serde_json::Value::Null);
     serde_json::json!({
         "os_name": telemetry.get("os_name"),
+        "ubuntu_supported": os_support.ubuntu_supported,
+        "ubuntu_version": if os_support.ubuntu_supported { Some(os_support.version) } else { None },
+        "support_tier": os_support.support_tier,
         "kernel": telemetry.get("kernel"),
         "arch": telemetry.get("arch"),
         "runtimes": runtimes,
@@ -262,6 +294,9 @@ pub(super) fn required_scope(tool: &str) -> Option<&'static str> {
         | "delete_cron_job"
         | "create_backup"
         | "delete_backup"
+        | "create_backup_policy"
+        | "delete_backup_policy"
+        | "launch_app"
         | "refresh_package_index"
         | "publish_tunnel_route"
         | "delete_tunnel_route"
@@ -288,8 +323,8 @@ pub(super) fn required_scope(tool: &str) -> Option<&'static str> {
         "system_power" | "signal_process" | "apply_firewall_rule" | "ban_ip" | "unban_ip" => {
             "admin"
         }
-        // Identity probe: any authenticated token.
-        "whoami" => return None,
+        // Identity & toolset discovery: any authenticated token.
+        "whoami" | "list_toolsets" => return None,
         // Everything else is a read.
         _ => "read",
     })

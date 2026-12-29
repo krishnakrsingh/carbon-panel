@@ -1,0 +1,351 @@
+//! 1-Prompt App Launch Orchestrator (`launch_app`).
+//!
+//! Turns a single prompt — *"Deploy this repo to myapp.com with Postgres, SSL,
+//! and daily backups"* — into a guarded, auditable, reversible sequence backed
+//! by the pure planner in [`super::launch_plan`] and composite rollbacks in
+//! [`super::undo`].
+
+use axum::{body::to_bytes, response::IntoResponse, Json as AxumJson};
+use serde_json::{json, Value};
+
+pub use super::launch_plan::{approval_summary, build_launch_plan, LaunchAppInput};
+use super::launch_plan::{db_env_and_url, db_name_for_app, resolve_db_spec};
+use super::undo::{record_composite, UndoStep};
+use super::McpState;
+use crate::features::identity::auth::{random_hex, ExposureMode};
+
+async fn response_json<F, R>(fut: F) -> (bool, Value)
+where
+    F: std::future::Future<Output = R>,
+    R: IntoResponse,
+{
+    let r = fut.await.into_response();
+    let ok = r.status().is_success();
+    let bytes = to_bytes(r.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap_or_default();
+    let val = serde_json::from_slice(&bytes)
+        .unwrap_or_else(|_| json!(String::from_utf8_lossy(&bytes).into_owned()));
+    (ok, val)
+}
+
+/// Execute the full 1-prompt launch flow and return a structured Launch Receipt.
+pub async fn execute_launch(state: &McpState, input: LaunchAppInput) -> Result<Value, String> {
+    let (default_mode, cloudflare_enabled) = {
+        let cfg = state.auth.config.lock().unwrap_or_else(|e| e.into_inner());
+        (cfg.exposure_mode.clone(), cfg.cloudflare_enabled)
+    };
+    let plan = build_launch_plan(&input, &default_mode)?;
+    if input.dry_run.unwrap_or(false) {
+        return Ok(plan);
+    }
+
+    let app_name = plan["app_name"].as_str().unwrap_or("app").to_string();
+    let branch = plan["branch"].as_str().unwrap_or("main").to_string();
+    let domain = input
+        .domain
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+    let mode_str = plan["mode"].as_str().unwrap_or("direct").to_string();
+    let mode = if mode_str == "tunnel" {
+        ExposureMode::Tunnel
+    } else {
+        ExposureMode::Direct
+    };
+    let db_spec = resolve_db_spec(input.database.as_deref())?;
+    let want_ssl = input.ssl.unwrap_or(domain.is_some());
+    let want_backup = input.daily_backup.unwrap_or(db_spec.is_some());
+    let retention = input.backup_retention.unwrap_or(7).clamp(1, 50);
+
+    let mut warnings: Vec<String> = Vec::new();
+    let mut undo_steps: Vec<UndoStep> = Vec::new();
+
+    // Step 1: Detect stack & port (if omitted).
+    let detected = crate::features::deploys::pipelines::detect_repo_url(
+        &input.repo_url,
+        Some(branch.as_str()),
+    )
+    .await
+    .ok();
+    let port = input
+        .port
+        .or_else(|| detected.as_ref().map(|d| d.port).filter(|p| *p > 0))
+        .unwrap_or(3000);
+    let target_type = detected
+        .as_ref()
+        .map(|d| d.target_type.clone())
+        .unwrap_or_else(|| "dockerfile".to_string());
+    let compose_file = detected.as_ref().and_then(|d| d.compose_file.clone());
+    let detected_stack = detected
+        .as_ref()
+        .map(|d| d.framework.clone())
+        .unwrap_or_else(|| "unknown".to_string());
+    let generated_dockerfile = detected
+        .as_ref()
+        .and_then(|d| d.generated_dockerfile.clone())
+        .filter(|s| !s.trim().is_empty());
+
+    // Step 2: Build env lines & optionally provision loopback-bound DB.
+    let mut env_lines: Vec<String> = input
+        .env
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    let mut db_receipt = Value::Null;
+    let mut backup_target = "compose".to_string();
+
+    if let Some(spec) = db_spec {
+        let ct_name = format!("carbon-db-{app_name}");
+        let db_name = db_name_for_app(&app_name);
+        let password = random_hex(16);
+        let (ct_env, conn_url) = db_env_and_url(&spec, &db_name, &password);
+        let (ok, ct_resp) = response_json(crate::features::containers::create_container(AxumJson(
+            crate::features::containers::CreateContainerRequest {
+                name: ct_name.clone(),
+                image: spec.image.to_string(),
+                ports: Some(vec![format!(
+                    "127.0.0.1:{}:{}",
+                    spec.default_host_port, spec.container_port
+                )]),
+                env: Some(ct_env),
+                volumes: Some(vec![format!(
+                    "carbon_{app_name}_{}_data:/data",
+                    spec.engine
+                )]),
+                restart: Some("unless-stopped".to_string()),
+            },
+        )))
+        .await;
+        if ok {
+            let ct_id = ct_resp
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&ct_name)
+                .chars()
+                .take(12)
+                .collect::<String>();
+            if !conn_url.is_empty() {
+                env_lines.push(format!("{}={conn_url}", spec.env_key));
+            }
+            backup_target = format!("db:{ct_id}:{db_name}");
+            db_receipt = json!({
+                "engine": spec.engine,
+                "container": ct_name,
+                "container_id": ct_id,
+                "database": db_name,
+                "env_key_injected": spec.env_key,
+                "bound": format!("127.0.0.1:{}", spec.default_host_port),
+            });
+        } else {
+            warnings.push(format!(
+                "database provisioning ({}) returned an error: {} — continuing without DB",
+                spec.engine, ct_resp
+            ));
+        }
+    }
+
+    // Step 3: Create & trigger deploy pipeline.
+    let (create_ok, created) = response_json(crate::features::deploys::pipelines::create_deploy(
+        AxumJson(crate::features::deploys::pipelines::CreateDeployRequest {
+            name: app_name.clone(),
+            repo_url: input.repo_url.trim().to_string(),
+            branch: Some(branch.clone()),
+            compose_file,
+            target_type: Some(target_type.clone()),
+            env_vars: if env_lines.is_empty() {
+                None
+            } else {
+                Some(env_lines.join("\n"))
+            },
+            app_port: Some(port),
+            build_command: None,
+            domain: domain.clone(),
+            dockerfile: None,
+            health_path: Some("/".to_string()),
+            auto_publish: Some(false),
+            blue_green: Some(false),
+            preview_enabled: Some(false),
+            preview_base_domain: None,
+            generated_dockerfile,
+        }),
+    ))
+    .await;
+    if !create_ok {
+        return Err(format!("failed to create deploy pipeline: {created}"));
+    }
+    let pipeline_id = created
+        .get("id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "deploy pipeline created without id".to_string())?
+        .to_string();
+    undo_steps.push(UndoStep::DeleteDeployPipeline {
+        pipeline_id: pipeline_id.clone(),
+    });
+
+    let (trig_ok, trig_resp) = response_json(crate::features::deploys::pipelines::trigger_deploy(
+        axum::Extension(state.live_builds.clone()),
+        axum::extract::Path(pipeline_id.clone()),
+    ))
+    .await;
+    let deploy_status = trig_resp
+        .get("last_status")
+        .and_then(|v| v.as_str())
+        .unwrap_or(if trig_ok { "ok" } else { "error" })
+        .to_string();
+    if !trig_ok || deploy_status == "error" || deploy_status == "failed" {
+        warnings.push(format!(
+            "build reported status '{deploy_status}' — inspect pipeline '{pipeline_id}' logs or call undo_change"
+        ));
+    }
+
+    // Step 4: Publish to domain (direct Nginx or Cloudflare Tunnel).
+    let mut published_url = format!("http://127.0.0.1:{port}");
+    let mut ssl_status = "skipped".to_string();
+
+    if let Some(ref d) = domain {
+        let (pub_ok, pub_resp) = response_json(crate::features::edge::publish::publish_with_mode(
+            default_mode,
+            cloudflare_enabled,
+            crate::features::edge::publish::UnifiedPublishRequest {
+                name: app_name.clone(),
+                host: Some(d.clone()),
+                upstream_url: format!("http://127.0.0.1:{port}"),
+                mode: Some(mode.clone()),
+                protect_access: None,
+                allow_email: None,
+            },
+        ))
+        .await;
+        if pub_ok {
+            if mode == ExposureMode::Tunnel {
+                ssl_status = "tunnel_managed".to_string();
+                let hostname = pub_resp
+                    .get("hostname")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(d)
+                    .to_string();
+                undo_steps.push(UndoStep::RemoveTunnelSubdomain {
+                    subdomain: hostname,
+                });
+                published_url = format!("https://{d}");
+            } else {
+                let site_id = pub_resp
+                    .pointer("/site/id")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                if let Some(ref sid) = site_id {
+                    undo_steps.push(UndoStep::RemoveSiteById {
+                        site_id: sid.clone(),
+                    });
+                } else {
+                    undo_steps.push(UndoStep::RemoveSiteByDomain { domain: d.clone() });
+                }
+                published_url = format!("http://{d}");
+                // Step 5: Attempt automated Let's Encrypt TLS in direct mode.
+                if want_ssl {
+                    let challenge = input
+                        .ssl_challenge
+                        .clone()
+                        .unwrap_or_else(|| "http-01".to_string());
+                    let dom_clone = d.clone();
+                    let sid_clone = site_id.clone();
+                    let acme_res = tokio::task::spawn_blocking(move || {
+                        crate::features::edge::acme::issue_certificate(
+                            crate::features::edge::acme::IssueBody {
+                                domains: vec![dom_clone],
+                                challenge,
+                                site_id: sid_clone,
+                                staging: false,
+                            },
+                        )
+                    })
+                    .await;
+                    match acme_res {
+                        Ok(Ok(_)) => {
+                            ssl_status = "active".to_string();
+                            published_url = format!("https://{d}");
+                        }
+                        Ok(Err(e)) => {
+                            ssl_status = "pending".to_string();
+                            warnings.push(format!(
+                                "SSL cert not issued yet ({e}). Point {d} A-record to this server IP and retry certificate issuance."
+                            ));
+                        }
+                        Err(_) => {
+                            ssl_status = "pending".to_string();
+                            warnings
+                                .push("ACME task panicked while issuing SSL certificate.".into());
+                        }
+                    }
+                }
+            }
+        } else {
+            warnings.push(format!("publishing to {d} failed: {pub_resp}"));
+        }
+    }
+
+    // Step 6: Daily backup policy (DB dump when DB exists, otherwise compose).
+    let mut backup_policy_id: Option<String> = None;
+    if want_backup {
+        match crate::features::backups::policies::create_policy_data(
+            crate::features::backups::policies::PolicyBody {
+                name: format!("{app_name}-daily"),
+                target: backup_target.clone(),
+                label: Some(format!("{app_name}-db")),
+                interval: Some("daily".to_string()),
+                retention: Some(retention),
+                destination: None,
+                enabled: Some(true),
+            },
+        ) {
+            Ok(policy) => {
+                backup_policy_id = Some(policy.id.clone());
+                undo_steps.push(UndoStep::RemoveBackupPolicy {
+                    policy_id: policy.id,
+                });
+            }
+            Err((_, e)) => warnings.push(format!("could not create daily backup policy: {e}")),
+        }
+    }
+
+    // Step 7: Record a single composite undo entry for 1-click rollback.
+    let target_label = domain.clone().unwrap_or_else(|| app_name.clone());
+    let summary =
+        format!("Launched {app_name} -> {target_label} (pipeline {pipeline_id}, ssl={ssl_status})");
+    let undo_id = record_composite("launch_app", &target_label, &summary, undo_steps);
+
+    let mut next_steps: Vec<String> = Vec::new();
+    if ssl_status == "pending" {
+        if let Some(ref d) = domain {
+            next_steps.push(format!(
+                "Add DNS A record for {d} pointing to this VPS IP, then check with check_dns_propagation."
+            ));
+        }
+    }
+    next_steps.push(format!(
+        "If anything looks wrong, roll back the entire launch with undo_change(id=\"{undo_id}\")."
+    ));
+
+    Ok(json!({
+        "status": if warnings.is_empty() { "launched" } else { "partial" },
+        "app_name": app_name,
+        "url": published_url,
+        "domain": domain,
+        "mode": mode_str,
+        "ssl_status": ssl_status,
+        "detected_stack": detected_stack,
+        "target_type": target_type,
+        "port": port,
+        "pipeline_id": pipeline_id,
+        "deploy_status": deploy_status,
+        "database": db_receipt,
+        "backup_policy_id": backup_policy_id,
+        "backup_target": if backup_policy_id.is_some() { Some(backup_target) } else { None },
+        "undo_id": undo_id,
+        "warnings": warnings,
+        "next_steps": next_steps,
+    }))
+}

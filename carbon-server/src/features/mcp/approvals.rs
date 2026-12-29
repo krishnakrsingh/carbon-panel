@@ -96,36 +96,59 @@ impl ApprovalStore {
         }
     }
 
-    /// Optional blocking wait-for-approval helper: polls/awaits `notify` up to
-    /// `wait_secs` (configured in `mcp-settings.json`, default 60s) so an operator
-    /// can approve from the browser/phone and the agent proceeds in the same turn.
-    #[allow(dead_code)]
-    pub async fn wait_or_return(&self, auth: &McpAuth, tool: &str, detail: &str) -> Option<String> {
-        let first = self.needs_approval(auth, tool, detail)?;
+    /// Blocking wait-for-approval helper: waits up to `wait_secs` (configured
+    /// in `mcp-settings.json`, default 60s) so an operator can click Approve
+    /// in the browser/phone and the agent proceeds *in the same turn*.
+    /// Returns `Ok(())` when approved/allowed, or `Err(user_facing_message)`.
+    pub async fn wait_or_return(
+        &self,
+        auth: &McpAuth,
+        tool: &str,
+        detail: &str,
+    ) -> Result<(), String> {
+        let Some(id) = self.needs_approval(auth, tool, detail) else {
+            return Ok(());
+        };
         let wait_secs = super::policy::load_settings()
             .wait_for_approval_secs
             .min(120);
         if wait_secs == 0 {
-            return Some(first);
+            return Err(format!(
+                "approval_required: this call needs operator approval before it runs. Approval ID: {id}. Approve it in Carbon Panel (AI Agents), then retry the identical call within 10 minutes."
+            ));
         }
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(wait_secs);
         loop {
             if tokio::time::Instant::now() >= deadline {
-                return Some(first);
+                return Err(format!(
+                    "approval_required: timed out waiting {wait_secs}s for operator approval. Approval ID: {id}. Approve it in Carbon Panel (AI Agents), then retry the identical call within 10 minutes."
+                ));
             }
             let notified = self.notify.notified();
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), notified).await;
             if let Some(status) = self
                 .list_approvals()
                 .into_iter()
-                .find(|a| a.id == first)
+                .find(|a| a.id == id)
                 .map(|a| a.status)
             {
                 if status == "approved" {
-                    return self.needs_approval(auth, tool, detail);
+                    return match self.needs_approval(auth, tool, detail) {
+                        None => Ok(()),
+                        Some(next_id) => Err(format!(
+                            "approval_required: pass could not be consumed. Approval ID: {next_id}."
+                        )),
+                    };
                 }
-                if status == "denied" || status == "expired" {
-                    return Some(first);
+                if status == "denied" {
+                    return Err(format!(
+                        "approval_denied: operator denied '{tool}' (Approval ID: {id}). Do not retry without changing the plan."
+                    ));
+                }
+                if status == "expired" {
+                    return Err(format!(
+                        "approval_expired: approval request {id} expired before execution."
+                    ));
                 }
             }
         }

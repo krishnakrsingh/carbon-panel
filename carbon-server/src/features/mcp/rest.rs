@@ -24,14 +24,39 @@ pub struct CreateTokenRequest {
     /// Defaults to `true` when omitted and scopes include `exec` or `admin`.
     #[serde(default)]
     pub require_approval: Option<bool>,
+    /// Optional curated preset (`launchpad`, `observer`, `deployer`, `files`, `operator`, `full`).
+    #[serde(default)]
+    pub preset: Option<String>,
+    /// Optional explicit domain toolsets (overrides `preset` when non-empty).
+    #[serde(default)]
+    pub toolsets: Vec<String>,
 }
 
-fn token_json(t: &super::ApiToken) -> serde_json::Value {
+fn all_tool_names() -> Vec<String> {
+    super::tools::CarbonMcp::all_tool_names()
+}
+
+fn token_json(t: &super::ApiToken, all_tools: &[String]) -> serde_json::Value {
+    let exposed_tool_count = all_tools
+        .iter()
+        .filter(|name| {
+            let scope_ok = match super::tools_support::required_scope(name) {
+                None => true,
+                Some(s) => t.scopes.iter().any(|gs| gs == "admin" || gs == s),
+            };
+            scope_ok
+                && super::toolsets::tool_allowed_by_profile(name, t.preset.as_deref(), &t.toolsets)
+        })
+        .count();
     json!({
         "id": t.id,
         "name": t.name,
         "display": t.display,
         "scopes": t.scopes,
+        "preset": t.preset,
+        "toolsets": t.toolsets,
+        "exposed_tool_count": exposed_tool_count,
+        "total_tool_count": all_tools.len(),
         "created_epoch": t.created_epoch,
         "last_used_epoch": t.last_used_epoch,
         "expires_epoch": t.expires_epoch,
@@ -45,10 +70,18 @@ fn token_json(t: &super::ApiToken) -> serde_json::Value {
 pub async fn info(
     axum::Extension(st): axum::Extension<std::sync::Arc<super::McpState>>,
 ) -> impl IntoResponse {
+    let all_tools = all_tool_names();
+    let os_support = crate::platform::distro::detect_os_support();
     Json(json!({
         "endpoint": "/mcp",
         "transport": "streamable-http",
         "scopes": SCOPES,
+        "presets": super::toolsets::preset_catalog(&all_tools),
+        "toolsets": super::toolsets::toolset_catalog(&all_tools),
+        "total_tool_count": all_tools.len(),
+        "default_preset": super::toolsets::DEFAULT_PAIR_PRESET,
+        "ubuntu_supported": os_support.ubuntu_supported,
+        "support_tier": os_support.support_tier,
         "workspace": st.workspace,
         "exec_enabled": true,
         "exec_timeout_secs": st.exec.timeout.as_secs(),
@@ -62,7 +95,13 @@ pub async fn info(
 pub async fn list_tokens(
     axum::Extension(state): axum::Extension<std::sync::Arc<super::McpState>>,
 ) -> impl IntoResponse {
-    let list: Vec<_> = state.tokens.list().iter().map(token_json).collect();
+    let all_tools = all_tool_names();
+    let list: Vec<_> = state
+        .tokens
+        .list()
+        .iter()
+        .map(|t| token_json(t, &all_tools))
+        .collect();
     Json(list)
 }
 
@@ -75,19 +114,29 @@ pub async fn create_token(
     let expires = super::TokenStore::expiry_from_days(body.expires_days);
     let require_approval =
         super::tokens::resolve_require_approval(&body.scopes, body.require_approval);
-    match state
-        .tokens
-        .create(&body.name, body.scopes, expires, require_approval)
-    {
+    match state.tokens.create_with_profile(
+        &body.name,
+        body.scopes,
+        expires,
+        require_approval,
+        body.preset,
+        body.toolsets,
+    ) {
         Ok((record, token)) => {
+            let all_tools = all_tool_names();
             activity::record(
                 "mcp.token.create",
-                &format!("created MCP token '{}' ({})", record.name, record.display),
+                &format!(
+                    "created MCP token '{}' ({}, preset={})",
+                    record.name,
+                    record.display,
+                    record.preset.as_deref().unwrap_or("full")
+                ),
                 "ok",
             );
             (
                 StatusCode::CREATED,
-                Json(json!({ "token": token, "record": token_json(&record) })),
+                Json(json!({ "token": token, "record": token_json(&record, &all_tools) })),
             )
                 .into_response()
         }
@@ -223,10 +272,13 @@ pub async fn list_undo() -> impl IntoResponse {
         .map(|u| {
             json!({
                 "id": u.id,
+                "kind": u.kind,
                 "tool": u.tool,
                 "target_path": u.target_path,
+                "summary": u.summary,
                 "created_epoch": u.created_epoch,
                 "prev_bytes_len": u.prev_bytes_len,
+                "steps_count": u.steps.len(),
             })
         })
         .collect();
@@ -234,8 +286,10 @@ pub async fn list_undo() -> impl IntoResponse {
 }
 
 pub async fn restore_undo(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
-    match super::undo::restore_snapshot(&id) {
-        Ok(path) => Json(json!({ "status": "restored", "path": path })).into_response(),
+    match super::undo::restore_snapshot_async(&id).await {
+        Ok((path, actions)) => {
+            Json(json!({ "status": "restored", "path": path, "actions": actions })).into_response()
+        }
         Err(e) => crate::core::error::CarbonError::new(StatusCode::BAD_REQUEST, e).into_response(),
     }
 }

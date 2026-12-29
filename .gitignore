@@ -25,6 +25,8 @@
 
 # Local runtime state & scratch space
 .tmp/
+/carbon-server/.dev-config/
+/carbon-server/.dev-data/
 
 # Local secrets & config (never commit)
 *.token

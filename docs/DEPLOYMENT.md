@@ -1,10 +1,10 @@
 # Deployment Guide
 
-Carbon Panel is a single static Rust binary with the React UI embedded at compile time. It runs as root on Debian/Ubuntu (`x86_64` or `aarch64`) so it can manage Docker, systemd, Nginx, firewall rules, and files.
+Carbon Panel is a single static Rust binary with the React UI embedded at compile time. It officially targets **Ubuntu 22.04 / 24.04 LTS** (`x86_64` or `aarch64`) and runs as root so it can manage Docker, systemd, Nginx, firewall rules, and files.
 
 ## Requirements
 
-- Debian 12+ or Ubuntu 22.04+ on `x86_64` or `aarch64`
+- Ubuntu 22.04 or 24.04 LTS on `x86_64` or `aarch64` (set `CARBON_ALLOW_NON_UBUNTU=1` to bypass the installer check on other Debian-family hosts)
 - Root / `sudo`
 - `curl`, `systemd`
 - For **source-build installation** (used automatically when no GitHub release is published): `git`/`tar`, `build-essential`, `pkg-config`, `libssl-dev`, `nodejs`, `npm`, `rustc`, `cargo`. The installer installs these via `apt` and `rustup` when needed.

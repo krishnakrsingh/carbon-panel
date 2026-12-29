@@ -20,7 +20,9 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
 
   const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
-  const [scopes, setScopes] = useState<string[]>(['read']);
+  const [scopes, setScopes] = useState<string[]>(['read', 'deploy', 'files']);
+  const [preset, setPreset] = useState('launchpad');
+  const [pairPreset, setPairPreset] = useState('launchpad');
   const [days, setDays] = useState('');
   const [requireApproval, setRequireApproval] = useState(true);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
@@ -39,9 +41,11 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
   const endpoint = `${base}${info?.endpoint || '/mcp'}`;
   const isLoopback = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?(\/|$)/i.test(endpoint);
   const availableScopes = info?.scopes?.length ? info.scopes : ['read', 'deploy', 'files', 'exec', 'admin'];
+  const presets = info?.presets ?? [];
+  const totalToolCount = info?.total_tool_count ?? 0;
   const tok = revealed?.token || '<YOUR_TOKEN>';
   const starterPrompt =
-    'Use the carbon MCP server: first call get_server_profile to check whether this host uses direct VPS HTTPS or Cloudflare Tunnel, then detect the stack of my repo with detect_repo_stack, deploy it, and publish it with publish_app.';
+    'Use the carbon MCP server to deploy my repo to myapp.com with Postgres, SSL, and daily backups using launch_app (run dry_run=true first so I can review the plan).';
 
   const load = async () => {
     setLoading(true);
@@ -101,14 +105,21 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
     }
     setBusy(true);
     try {
-      const res = await agentsApi.createToken({ name: name.trim(), scopes, expires_days: days ? Number(days) : 0, require_approval: requireApproval });
+      const res = await agentsApi.createToken({
+        name: name.trim(),
+        scopes,
+        expires_days: days ? Number(days) : 0,
+        require_approval: requireApproval,
+        preset,
+      });
       setRevealed(res);
       setCreateOpen(false);
       setName('');
-      setScopes(['read']);
+      setScopes(['read', 'deploy', 'files']);
+      setPreset('launchpad');
       setDays('');
       setRequireApproval(true);
-      toast(`Token "${res.record.name}" created`);
+      toast(`Token "${res.record.name}" created (${res.record.preset || 'full'})`);
       await load();
     } catch (e: unknown) {
       toast(errMsg(e), 'err');
@@ -150,9 +161,11 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
 
   const createPair = async () => {
     try {
-      const r = await agentsApi.createPair('paired-agent', ['read', 'files', 'deploy']);
+      const selected = presets.find((p) => p.id === pairPreset);
+      const pairScopes = selected?.recommended_scopes?.length ? selected.recommended_scopes : ['read', 'files', 'deploy'];
+      const r = await agentsApi.createPair('paired-agent', pairScopes, pairPreset);
       setPairCode(r);
-      toast(`Pairing code ${r.code} ready (5m TTL)`);
+      toast(`Pairing code ${r.code} ready (${pairPreset} · 5m TTL)`);
     } catch (e: unknown) {
       toast(errMsg(e), 'err');
     }
@@ -233,6 +246,18 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
             <Button size="sm" variant={pausedAll ? 'primary' : 'danger'} onClick={togglePauseAll}>
               {pausedAll ? 'Resume All Agents' : 'Pause All Agents'}
             </Button>
+            <select
+              aria-label="Pairing preset"
+              value={pairPreset}
+              onChange={(e) => setPairPreset(e.target.value)}
+              className="rounded-[6px] border border-[#ebebeb] bg-white px-2 py-1 text-[12px] text-[#171717] outline-none"
+            >
+              {(presets.length > 0 ? presets : [{ id: 'launchpad', label: 'Launchpad', tool_count: 20 }]).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.label} ({p.tool_count} tools)
+                </option>
+              ))}
+            </select>
             <Button size="sm" onClick={createPair}>
               <KeyRound className="h-3.5 w-3.5" />
               Pair in 10s
@@ -257,8 +282,8 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
 
       {pairCode && (
         <Panel
-          title={`One-Command Pairing Code: ${pairCode.code}`}
-          subtitle="Single-use, expires in 5 minutes. Auto-detects Antigravity & Cursor and merges cleanly with a .bak backup."
+          title={`One-Command Pairing Code: ${pairCode.code} (${pairCode.preset || 'launchpad'})`}
+          subtitle="Single-use, 5-minute TTL. Auto-detects Antigravity, Cursor, Claude Code, VS Code & Windsurf and merges cleanly with a .bak backup."
           className="mb-4 border-[#a7f3d0]"
           actions={<Button size="sm" onClick={() => setPairCode(null)}>Dismiss</Button>}
         >
@@ -335,6 +360,14 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
             <CopyButton text={revealed.token} label="Copy token" />
           </div>
           <div className="mb-2 flex flex-wrap gap-1.5">
+            {revealed.record.preset && (
+              <Badge tone="ok">
+                preset: {revealed.record.preset}
+                {revealed.record.exposed_tool_count != null && totalToolCount > 0
+                  ? ` (${revealed.record.exposed_tool_count}/${totalToolCount} tools)`
+                  : ''}
+              </Badge>
+            )}
             {revealed.record.scopes.map((s) => (
               <Badge key={s} tone="blue">
                 {s}
@@ -380,14 +413,14 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
           </div>
         )}
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[#ebebeb] bg-[#fafafa] px-3 py-2">
-          <span className="text-[12px] text-[#4d4d4d]">Starter prompt: detect stack → deploy → publish via active mode</span>
+          <span className="text-[12px] text-[#4d4d4d]">Hero prompt: deploy repo → domain + Postgres + SSL + daily backups</span>
           <CopyButton text={starterPrompt} label="Copy prompt" />
         </div>
       </Panel>
 
       <Panel
         title="Approval Requests"
-        subtitle="Tokens with “require approval” pause before gated tools (exec, deploys, power, firewall) run. Approve here, then the agent retries the identical call."
+        subtitle="Risky calls (launch_app, exec, deploys, power, firewall) pause here in-turn — click Approve and the agent continues immediately."
         className="mt-4"
         actions={<Button size="sm" onClick={load}><RefreshCw className="h-3.5 w-3.5" /> Refresh</Button>}
       >
@@ -460,6 +493,12 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
                       <td className="px-4 py-2.5 font-mono text-[11.5px] text-[#666]">{t.display}</td>
                       <td className="px-4 py-2.5">
                         <div className="flex flex-wrap gap-1">
+                          <Badge tone={t.preset && t.preset !== 'full' ? 'blue' : 'neutral'}>
+                            {t.preset || 'full'}
+                            {t.exposed_tool_count != null && t.total_tool_count
+                              ? ` · ${t.exposed_tool_count}/${t.total_tool_count}`
+                              : ''}
+                          </Badge>
                           {t.scopes.map((s) => (
                             <Badge key={s}>{s}</Badge>
                           ))}
@@ -513,13 +552,19 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
           </div>
           <div>
             <div className="mb-2 text-[11.5px] font-semibold uppercase tracking-wide text-[#8f8f8f]">Undo Snapshots ({undos.length})</div>
-            {undos.length === 0 ? <p className="text-[12.5px] text-[#8f8f8f]">No reversible agent edits yet.</p> : (
+            {undos.length === 0 ? <p className="text-[12.5px] text-[#8f8f8f]">No reversible agent edits or launches yet.</p> : (
               <div className="divide-y divide-[#ebebeb] text-[12px]">
                 {undos.slice(0, 6).map((u) => (
                   <div key={u.id} className="flex items-center justify-between gap-2 py-1.5">
-                    <span className="truncate font-mono">{u.target_path}</span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <Badge tone={u.kind === 'composite' ? 'blue' : 'neutral'}>{u.kind || 'file'}</Badge>
+                        <span className="truncate font-mono">{u.target_path}</span>
+                      </div>
+                      {u.summary && <div className="truncate text-[11px] text-[#8f8f8f]">{u.summary}</div>}
+                    </div>
                     <Button size="sm" onClick={async () => {
-                      try { await agentsApi.restoreUndo(u.id); toast('Restored snapshot'); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
+                      try { await agentsApi.restoreUndo(u.id); toast('Rolled back snapshot'); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
                     }}>Undo</Button>
                   </div>
                 ))}
@@ -558,6 +603,10 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
         scopes={scopes}
         setScopes={setScopes}
         toggleScope={toggleScope}
+        presets={presets}
+        totalToolCount={totalToolCount}
+        preset={preset}
+        setPreset={setPreset}
         requireApproval={requireApproval}
         setRequireApproval={setRequireApproval}
         days={days}

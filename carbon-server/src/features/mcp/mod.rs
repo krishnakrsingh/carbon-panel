@@ -14,6 +14,8 @@
 pub mod approvals;
 pub mod exec;
 pub mod jobs;
+pub mod launch;
+mod launch_plan;
 pub mod oauth;
 pub mod pair;
 pub mod policy;
@@ -25,6 +27,7 @@ mod tools_support;
 pub mod tools;
 mod tools_inputs;
 mod tools_resources;
+pub mod toolsets;
 pub mod undo;
 
 pub use tokens::{ApiToken, TokenStore, SCOPES};
@@ -193,6 +196,12 @@ pub struct McpAuth {
     pub token_name: String,
     pub scopes: Vec<String>,
     pub require_approval: bool,
+    pub preset: Option<String>,
+    pub toolsets: Vec<String>,
+    /// Optional narrow-only per-connection override (`?preset=` / `?toolsets=`
+    /// or `X-Carbon-Preset` / `X-Carbon-Toolsets`). Cannot widen past token grants.
+    pub override_preset: Option<String>,
+    pub override_toolsets: Vec<String>,
 }
 
 impl McpAuth {
@@ -262,11 +271,16 @@ pub async fn require_mcp_auth(
                 return resp;
             }
             state.sessions.record_request(&token.id, &token.name, &ua);
+            let (override_preset, override_toolsets) = extract_profile_override(&req);
             req.extensions_mut().insert(McpAuth {
                 token_id: token.id,
                 token_name: token.name,
                 scopes: token.scopes,
                 require_approval: token.require_approval,
+                preset: token.preset,
+                toolsets: token.toolsets,
+                override_preset,
+                override_toolsets,
             });
             next.run(req).await
         }
@@ -275,6 +289,64 @@ pub async fn require_mcp_auth(
             "invalid, expired or revoked token",
         ),
     }
+}
+
+fn extract_profile_override(req: &Request) -> (Option<String>, Vec<String>) {
+    let mut ov_preset: Option<String> = None;
+    let mut ov_toolsets: Vec<String> = Vec::new();
+    if let Some(q) = req.uri().query() {
+        for pair in q.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                let v = v.trim();
+                if v.is_empty() {
+                    continue;
+                }
+                match k {
+                    "preset" => {
+                        if let Ok(Some(p)) = toolsets::normalize_preset(Some(v)) {
+                            ov_preset = Some(p);
+                        }
+                    }
+                    "toolsets" => {
+                        let raw: Vec<String> = v
+                            .replace("%2C", ",")
+                            .replace("%2c", ",")
+                            .split(',')
+                            .map(|s| s.to_string())
+                            .collect();
+                        if let Ok(clean) = toolsets::clean_toolsets(raw) {
+                            ov_toolsets = clean;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if ov_preset.is_none() {
+        if let Some(v) = req
+            .headers()
+            .get("x-carbon-preset")
+            .and_then(|h| h.to_str().ok())
+        {
+            if let Ok(Some(p)) = toolsets::normalize_preset(Some(v)) {
+                ov_preset = Some(p);
+            }
+        }
+    }
+    if ov_toolsets.is_empty() {
+        if let Some(v) = req
+            .headers()
+            .get("x-carbon-toolsets")
+            .and_then(|h| h.to_str().ok())
+        {
+            let raw: Vec<String> = v.split(',').map(|s| s.to_string()).collect();
+            if let Ok(clean) = toolsets::clean_toolsets(raw) {
+                ov_toolsets = clean;
+            }
+        }
+    }
+    (ov_preset, ov_toolsets)
 }
 
 fn reject(status: StatusCode, message: &str) -> Response {

@@ -27,6 +27,7 @@ struct AuthCode {
     redirect_uri: String,
     code_challenge: String,
     scopes: Vec<String>,
+    preset: Option<String>,
     require_approval: bool,
     expires_epoch: u64,
     used: bool,
@@ -229,6 +230,15 @@ label{{display:flex;gap:8px;align-items:center;font-size:13px;margin:6px 0}}</st
 <input type="hidden" name="redirect_uri" value="{}">
 <input type="hidden" name="state" value="{}">
 <input type="hidden" name="code_challenge" value="{}">
+<label style="flex-direction:column;align-items:flex-start;margin-bottom:10px"><span><strong>Tool preset</strong> (smaller = smarter agent, fewer tokens)</span>
+<select name="preset" style="width:100%;padding:8px;border:1px solid #ebebeb;border-radius:6px;font-size:13px">
+<option value="launchpad" selected>Launchpad (~20 tools — deploy, DB, SSL, backups, undo)</option>
+<option value="observer">Observer (~18 tools — read-only diagnostics &amp; logs)</option>
+<option value="deployer">Deployer (apps, containers, DBs, sites, backups, tunnels)</option>
+<option value="files">Files (file editor, search, archives, undo)</option>
+<option value="operator">Operator (full ops + security + shell)</option>
+<option value="full">Full (all tools in granted scopes — highest context)</option>
+</select></label>
 <label><input type="checkbox" name="scope_read" value="1" checked> read (telemetry, logs, DB stats)</label>
 <label><input type="checkbox" name="scope_files" value="1" checked> files (read/write/patch files)</label>
 <label><input type="checkbox" name="scope_deploy" value="1" checked> deploy (stacks, deploys, DBs, backups)</label>
@@ -308,6 +318,11 @@ pub async fn authorize_approve(
     if scopes.is_empty() {
         scopes.push("read".to_string());
     }
+    let preset = f
+        .get("preset")
+        .map(|s| s.as_str())
+        .and_then(|s| super::toolsets::normalize_preset(Some(s)).ok().flatten())
+        .or_else(|| Some(super::toolsets::DEFAULT_PAIR_PRESET.to_string()));
     let code = rand_hex(16);
     {
         let mut list = state_ext
@@ -323,6 +338,7 @@ pub async fn authorize_approve(
             redirect_uri: redirect_uri.clone(),
             code_challenge: f.get("code_challenge").cloned().unwrap_or_default(),
             scopes,
+            preset,
             require_approval: f.contains_key("require_approval"),
             expires_epoch: now + 60,
             used: false,
@@ -380,22 +396,30 @@ pub async fn token_exchange(
         "oauth-{}",
         auth_code.client_id.chars().take(12).collect::<String>()
     );
-    match state.tokens.create(
+    match state.tokens.create_with_profile(
         &name,
         auth_code.scopes.clone(),
         None,
         auth_code.require_approval,
+        auth_code.preset.clone(),
+        Vec::new(),
     ) {
         Ok((record, token)) => {
             crate::features::observability::activity::record(
                 "mcp.oauth.token",
-                &format!("issued OAuth token '{}' ({})", record.name, record.display),
+                &format!(
+                    "issued OAuth token '{}' ({}, preset={})",
+                    record.name,
+                    record.display,
+                    record.preset.as_deref().unwrap_or("full")
+                ),
                 "ok",
             );
             Json(serde_json::json!({
                 "access_token": token,
                 "token_type": "Bearer",
                 "scope": auth_code.scopes.join(" "),
+                "preset": record.preset,
             }))
             .into_response()
         }

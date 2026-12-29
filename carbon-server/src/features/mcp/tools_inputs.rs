@@ -522,6 +522,30 @@ input!(
 );
 
 input!(
+    /// Scheduled backup policy (`daily` or `weekly`) with retention pruning.
+    BackupPolicyCreateInput {
+        /// Human-readable policy name (e.g. `myapp-daily`).
+        pub name: String,
+        /// Target: `config`, `compose`, absolute path, or `db:<container_id>:<db_name>`.
+        pub target: String,
+        /// Optional archive filename label.
+        #[serde(default)]
+        pub label: Option<String>,
+        /// `"daily"` (default) or `"weekly"`.
+        #[serde(default)]
+        pub interval: Option<String>,
+        /// Number of snapshots to retain (default 7, range 1..=50).
+        #[serde(default)]
+        pub retention: Option<usize>,
+        /// Optional cloud destination name or `user@host:/path`.
+        #[serde(default)]
+        pub destination: Option<String>,
+        #[serde(default)]
+        pub enabled: Option<bool>,
+    }
+);
+
+input!(
     /// Arguments for the `diagnose_host` prompt.
     DiagnoseHostArgs {
         /// Service, unit, port, container or path to focus the investigation on.

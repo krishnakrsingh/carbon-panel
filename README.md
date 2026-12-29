@@ -2,7 +2,7 @@
 
 # Carbon Panel
 
-An open-source, self-hosted Linux server control panel with a built-in MCP server for AI coding tools.
+An AI-native, single-binary **Ubuntu VPS control plane** — built so your AI agent can deploy, secure, back up, and roll back production apps over one guarded MCP endpoint.
 
 [![Release](https://img.shields.io/github/v/release/krishnakrsingh/carbon-panel?style=flat-square&label=release)](https://github.com/krishnakrsingh/carbon-panel/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/krishnakrsingh/carbon-panel/build.yml?branch=main&style=flat-square&label=build)](https://github.com/krishnakrsingh/carbon-panel/actions)
@@ -14,7 +14,11 @@ An open-source, self-hosted Linux server control panel with a built-in MCP serve
 
 ![Carbon Panel](docs/assets/dashboard.jpg)
 
-Carbon Panel manages Docker stacks, databases, Nginx sites, SSL certificates, security controls, backups, and host monitoring through a web UI and a Streamable-HTTP [Model Context Protocol (MCP)](https://modelcontextprotocol.io) endpoint at `/mcp`. It is written in Rust (Axum) with an embedded React UI and compiles to a single static binary for `x86_64` and `arm64` Linux.
+Carbon Panel turns a fresh Ubuntu VPS into an AI-operable production server: paste your panel URL, pair your AI agent in one command (lean `launchpad` preset with **~20 tools instead of 109** to save context tokens), and ask:
+
+> *"Deploy this repo to `myapp.com` with Postgres, SSL, and daily backups."*
+
+Under the hood, `launch_app` inspects your repo, provisions a loopback-bound database (injecting `DATABASE_URL` into a write-only `0600` `.env`), builds and deploys, configures Nginx/Cloudflare Tunnel + Let's Encrypt SSL, schedules daily backups, waits for **in-turn operator approval** on risky calls, and records a **single composite undo snapshot** if anything goes wrong. Written in Rust (Axum) with an embedded React UI and `redb`, it compiles to a single static binary for Ubuntu `x86_64` and `arm64`.
 
 ## Features
 
@@ -23,13 +27,13 @@ Carbon Panel manages Docker stacks, databases, Nginx sites, SSL certificates, se
 - **Websites & SSL** — Nginx virtual host management, automated Let's Encrypt certificates (HTTP-01 and DNS-01) with renewal, access log analytics, and optional Cloudflare Tunnel support alongside direct HTTPS.
 - **Security** — Argon2id authentication, TOTP 2FA with recovery codes, revocable server-side sessions, IP/CIDR allowlist, native Nginx WAF, Fail2ban integration, `chattr` tamper protection, SSH hardening, security audit checks, and an iptables firewall editor with dry-run and SSH lockout guard.
 - **Backups & Monitoring** — Local and `rclone` cloud backups (S3, R2, etc.) with optional AES-256 encryption, host migration export, uptime monitors with a public `/status` page, PTY web terminal, cron jobs, `journald` viewer, Telegram/webhook alerts, and multi-server switching.
-- **MCP Server** — 104 tools and 12 live resources at `/mcp`, OAuth 2.1 with PKCE (`S256`) and Dynamic Client Registration, one-command pairing, scoped bearer tokens (`read`, `files`, `deploy`, `exec`, `admin`), per-token rate limiting, approval gates for privileged calls, global pause kill-switch, undo snapshots, async jobs, and a server runbook.
+- **MCP Server** — 109 tools and 12 live resources at `/mcp`, **scoped toolsets & presets** (`launchpad` ~20 tools, `observer` ~18 tools, `deployer`, `files`, `operator`, `full`) with narrow-only per-connection overrides (`?preset=` / `?toolsets=`), 1-shot `launch_app` orchestrator (repo + DB + SSL + daily backups), OAuth 2.1 with PKCE (`S256`) and Dynamic Client Registration, 1-command multi-client pairing, scoped bearer tokens (`read`, `files`, `deploy`, `exec`, `admin`), per-token rate limiting, **in-turn approval gates**, global pause kill-switch, **composite undo snapshots**, async jobs, and a server runbook.
 
 ## Quick Start
 
 ### Requirements
 
-- Debian or Ubuntu Linux (`x86_64` or `arm64`)
+- **Ubuntu 22.04 or 24.04 LTS** (`x86_64` or `arm64`) — officially supported target (set `CARBON_ALLOW_NON_UBUNTU=1` to override in `install.sh`)
 - Root or `sudo` access
 
 ### Install
