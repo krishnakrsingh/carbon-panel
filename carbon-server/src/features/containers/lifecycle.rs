@@ -20,8 +20,6 @@ pub struct CreateContainerRequest {
     pub restart: Option<String>,
 }
 
-pub use crate::features::catalog::templates::list_templates;
-
 pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id

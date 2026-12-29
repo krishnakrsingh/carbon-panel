@@ -1,12 +1,7 @@
 //! Feature `containers`: Docker containers, images, stacks, volumes,
-//! networks, registries, and log-rotation policy. Split from the monolithic
-//! `docker.rs` in Phase 3 (E3.1); the socket client lives in
-//! `crate::platform::docker_client`, the bounded runner in `crate::core::exec`.
-//!
-//! The glob re-exports below are the transitional facade: existing
-//! `crate::*` call sites (mcp tools, deploys, databases, sites)
-//! keep resolving through the `main.rs` shim (`features::containers as
-//! docker`) until Phase 4 rewires them to the owning modules directly.
+//! networks, registries, and log-rotation policy. The socket client lives in
+//! `crate::platform::docker_client` and the bounded runner in
+//! `crate::core::exec`.
 
 pub mod images;
 pub mod lifecycle;
@@ -18,17 +13,28 @@ pub mod stacks;
 pub mod validate;
 pub mod volumes;
 
-pub use images::*;
-pub use lifecycle::*;
-pub use log_rotation::*;
-pub use logs::*;
-pub use networks::*;
-pub use registries::*;
-pub use stacks::*;
-pub use volumes::*;
-
+// Explicit public surface (no wildcard globs).
 pub use crate::core::exec::run_bounded;
+pub use crate::features::catalog::templates::list_templates;
 pub use crate::platform::docker_client::{docker_http_raw, strip_docker_stream_headers};
+pub use images::{
+    delete_image, list_images, prune_images, pull_image, system_df, PullImageRequest,
+};
+pub use lifecycle::{
+    check_container_updates, container_action, container_stats, create_container,
+    inspect_container, list_containers, update_container_resources, upgrade_container_image,
+    CreateContainerRequest,
+};
+pub use log_rotation::{get_log_rotation, save_log_rotation};
+pub use logs::{container_logs, container_logs_ws, LogsQuery};
+pub use networks::{delete_network, list_networks};
+pub use registries::{add_registry, delete_registry, list_registries};
+pub use stacks::{
+    compose_deploy, delete_stack, list_stacks, parse_env_keys, publish_stack_site, set_stack_env,
+    stack_action, stack_env_keys, stack_env_path, update_stack_yaml, validate_env_content,
+    ComposeDeployRequest, PublishStackBody, StackEnvBody,
+};
+pub use volumes::{delete_volume, list_volumes};
 
 /// router routes owned by this feature (assembled in `app::router`).
 pub fn router() -> axum::Router<crate::features::identity::auth::AuthState> {
