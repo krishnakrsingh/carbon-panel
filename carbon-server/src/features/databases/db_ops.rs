@@ -1127,7 +1127,7 @@ pub async fn run_query(
         Ok((true, stdout, _)) => {
             let mut out = String::from_utf8_lossy(&stdout).to_string();
             if out.len() > 256 * 1024 {
-                out.truncate(256 * 1024);
+                crate::core::exec::truncate_utf8(&mut out, 256 * 1024);
                 out.push_str("\n… [truncated at 256 KiB]");
             }
             Json(serde_json::json!({ "ok": true, "output": out })).into_response()

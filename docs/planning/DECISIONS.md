@@ -114,3 +114,23 @@ Phase order is overridden — foundational-hard work is pulled forward:
 starting with the Docker client extraction. Frontend moves/typing (E1.14+,
 Phase 5) defer behind backend foundations. Phase 0's golden inventory remains
 the non-negotiable precondition that makes hardest-first safe.
+
+## ADR-010 — Foundations before remaining splits, separated contract/structure gates
+
+**Status:** accepted (2026-12-29) · **Supersedes:** ADR-009 amendment order for remaining work.
+**Context:** Full audit after E3.1 found that splitting god-files before `core/{time,error,exec}`
+and a real `app::AppState` existed caused avoidable churn (e.g., the uncommitted E3.2 split of
+`deploys/pipelines.rs` broke compilation, orphaned a doc comment, kept lock races, and duplicated
+helpers). In addition, `baseline/INVENTORY.md` mixed volatile file paths and LOC stats with the
+frozen API contract, causing guaranteed diffs on every move.
+**Decision:**
+1. Split inventory into `baseline/CONTRACT.md` (pure routes/verbs/tools/scopes/resources — zero
+   paths or LOC) and `baseline/STRUCTURE.md` (live structural report).
+2. Add `scripts/check_boundaries.py` + `baseline/boundaries.json` ratchet so debt metrics can
+   only decrease.
+3. Execution order: Phase A (stabilize + bug fixes + `platform/distro.rs`) → Phase B (safety
+   net v2 + tracker sync) → Phase C (`core/{time,error,exec,validate}` + `store::Repository` +
+   real `app::AppState`) → Phase D (surgical splits, cycle breaking, shim/glob removal) →
+   Phase E (frontend tokens, History API routing, mirrored features, `any` burn-down, untrack
+   `dist/`) → Phase F (contract tests, security hardening, blocking CI gates) → Phase G (docs
+   consolidation).

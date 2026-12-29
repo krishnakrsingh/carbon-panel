@@ -105,7 +105,9 @@ fn is_private_path(path: &std::path::Path) -> bool {
         .file_name()
         .map(|n| n.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    path.extension().map(|e| e == "json").unwrap_or(false)
+    path.extension()
+        .map(|e| e == "json" || e == "redb")
+        .unwrap_or(false)
         || name.contains("key")
         || name.contains("secret")
         || name.contains("token")
@@ -148,7 +150,12 @@ pub fn atomic_write(path: &std::path::Path, data: impl AsRef<[u8]>) -> Result<()
             } else {
                 0o644
             };
-            let _ = f.set_permissions(std::fs::Permissions::from_mode(mode));
+            if let Err(e) = f.set_permissions(std::fs::Permissions::from_mode(mode)) {
+                crate::log::error(
+                    "paths",
+                    &format!("failed to set mode {mode:o} on {}: {e}", tmp.display()),
+                );
+            }
         }
         f.write_all(data).map_err(|e| e.to_string())?;
         f.sync_all().map_err(|e| e.to_string())?;
@@ -247,6 +254,7 @@ mod tests {
     #[test]
     fn private_detection() {
         assert!(is_private_path(std::path::Path::new("config.json")));
+        assert!(is_private_path(std::path::Path::new("state.redb")));
         assert!(is_private_path(std::path::Path::new("/x/server.key")));
         assert!(!is_private_path(std::path::Path::new("/x/index.html")));
     }

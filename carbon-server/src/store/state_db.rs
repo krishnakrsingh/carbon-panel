@@ -39,12 +39,30 @@ fn database() -> Option<&'static Database> {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
+        // Pre-create with 0o600 on Unix so state.redb is never briefly
+        // world-readable under a permissive umask before chmod runs.
+        #[cfg(unix)]
+        if !path.exists() {
+            use std::os::unix::fs::OpenOptionsExt;
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path);
+        }
         match Database::create(&path) {
             Ok(db) => {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                    if let Err(e) =
+                        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                    {
+                        crate::log::error(
+                            "state-db",
+                            &format!("failed to set mode 0600 on {}: {e}", path.display()),
+                        );
+                    }
                 }
                 crate::log::info(
                     "state-db",
@@ -53,7 +71,11 @@ fn database() -> Option<&'static Database> {
                 Some(db)
             }
             Err(e) => {
-                eprintln!("warning: state.redb unavailable ({e}); falling back to JSON files");
+                crate::log::event(
+                    "warn",
+                    "state-db",
+                    &format!("state.redb unavailable ({e}); falling back to JSON files"),
+                );
                 None
             }
         }
@@ -86,13 +108,21 @@ pub fn load<T: DeserializeOwned>(name: &str, json_path: &Path) -> Option<T> {
         if let Ok(v) = serde_json::from_slice::<T>(&bytes) {
             return Some(v);
         }
-        eprintln!("warning: state.redb entry '{name}' is corrupt; falling back to JSON file");
+        crate::log::event(
+            "warn",
+            "state-db",
+            &format!("state.redb entry '{name}' is corrupt; falling back to JSON file"),
+        );
     }
     let bytes = std::fs::read(json_path).ok()?;
     let value: T = serde_json::from_slice(&bytes).ok()?;
     // Backfill so subsequent loads are DB-served (best-effort).
     if let Err(e) = db_put(name, &bytes) {
-        eprintln!("warning: state.redb backfill for '{name}' failed: {e}");
+        crate::log::event(
+            "warn",
+            "state-db",
+            &format!("state.redb backfill for '{name}' failed: {e}"),
+        );
     } else {
         crate::log::info(
             "state-db",
@@ -111,12 +141,23 @@ pub fn save<T: Serialize>(name: &str, json_path: &Path, value: &T) -> Result<(),
         let _ = std::fs::create_dir_all(parent);
     }
     if let Err(e) = crate::paths::atomic_write(json_path, &bytes) {
-        eprintln!("warning: JSON mirror for '{name}' failed: {e}");
+        crate::log::event(
+            "warn",
+            "state-db",
+            &format!("JSON mirror for '{name}' failed: {e}"),
+        );
     } else {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(json_path, std::fs::Permissions::from_mode(0o600));
+            if let Err(e) =
+                std::fs::set_permissions(json_path, std::fs::Permissions::from_mode(0o600))
+            {
+                crate::log::error(
+                    "state-db",
+                    &format!("failed to set mode 0600 on {}: {e}", json_path.display()),
+                );
+            }
         }
     }
     Ok(())

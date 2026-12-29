@@ -132,10 +132,11 @@ fn normalize_for_protected(s: &str) -> String {
     if s.len() >= 2 && s.as_bytes()[1] == b':' {
         s = s[2..].to_string();
     }
-    if s.is_empty() {
+    let trimmed = s.trim_end_matches('/');
+    if trimmed.is_empty() {
         "/".to_string()
     } else {
-        s.trim_end_matches('/').to_string()
+        trimmed.to_string()
     }
 }
 

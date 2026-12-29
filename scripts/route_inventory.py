@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
-"""Generate the golden API inventory for the module reorganisation.
+"""Generate contract and structure inventories for Carbon Panel.
 
-Scans carbon-server/src/**/*.rs and emits docs/planning/baseline/INVENTORY.md:
-  - every Axum `.route("path", ...)` with its HTTP verbs + owning file
-  - every MCP `#[tool]` fn with its guard scope and required_scope() mapping
-  - MCP resource URI constants (RESOURCE_* / TEMPLATE_*)
-  - per-file LOC and #[test] counts (drift detector for the moves)
+Emits two separate files so refactoring moves/splits never cause false
+contract diffs:
+  1. docs/planning/baseline/CONTRACT.md   — FROZEN external contract:
+     REST routes + exact HTTP verbs, MCP tool names + guard/required scopes,
+     MCP resource constants. Zero file paths or LOC numbers.
+  2. docs/planning/baseline/STRUCTURE.md  — LIVE structural report:
+     per-file LOC, test counts (#[test] + #[tokio::test]), static globals,
+     shim count, and large-file watchlist.
 
 Stdlib only. Usage:
-  python scripts/route_inventory.py            # regenerate INVENTORY.md
-  python scripts/route_inventory.py --check    # exit 1 if INVENTORY.md is stale
+  python scripts/route_inventory.py                    # regenerate both
+  python scripts/route_inventory.py --check-contract   # exit 1 if CONTRACT.md differs
+  python scripts/route_inventory.py --check            # alias for --check-contract
 """
 import re
 import sys
@@ -17,7 +21,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "carbon-server" / "src"
-OUT = ROOT / "docs" / "planning" / "baseline" / "INVENTORY.md"
+CONTRACT_OUT = ROOT / "docs" / "planning" / "baseline" / "CONTRACT.md"
+STRUCTURE_OUT = ROOT / "docs" / "planning" / "baseline" / "STRUCTURE.md"
 
 ROUTE_RE = re.compile(r'\.route\(\s*"([^"]+)"')
 VERB_RE = re.compile(r'\b(get|post|put|delete|patch|head|options)\s*\(')
@@ -25,88 +30,169 @@ TOOL_RE = re.compile(r'#\[tool\(')
 FN_RE = re.compile(r'(?:pub\s+)?async\s+fn\s+(\w+)\s*\(')
 GUARD_RE = re.compile(r'guard!\(\s*ctx\s*,\s*"(\w+)"')
 CONST_RE = re.compile(r'(?:pub\s+)?const\s+((?:RESOURCE|TEMPLATE)_\w+)\s*:\s*&str\s*=\s*"([^"]+)"')
-TEST_RE = re.compile(r'#\[test\]')
+TEST_RE = re.compile(r'#\[(?:tokio::)?test\]')
+STATIC_RE = re.compile(r'^\s*(?:pub(?:\([^)]+\))?\s+)?static\s+', re.M)
 
 
-def scope_map(text: str) -> dict:
-    """Parse required_scope(): `"a" | "b" => "scope"` arms (multi-line ok)."""
-    m = re.search(r'fn required_scope.*?Some\(match tool \{(.*?)\n\s*\}\)', text, re.S)
+def extract_balanced_call(text: str, open_paren_idx: int) -> str:
+    """Return substring inside matching parentheses starting at '('."""
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(open_paren_idx, len(text)):
+        ch = text[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return text[open_paren_idx + 1 : i]
+    return text[open_paren_idx + 1 :]
+
+
+def build_global_scope_map(mcp_dir: Path) -> dict:
+    """Parse required_scope() across ALL files in features/mcp/."""
     out = {}
-    if not m:
+    if not mcp_dir.exists():
         return out
-    for arm_names, scope in re.findall(r'((?:(?:"[^"]+"|\||\s)+))=>\s*"(\w+)"', m.group(1)):
-        for name in re.findall(r'"([^"]+)"', arm_names):
-            out[name] = scope
+    for path in sorted(mcp_dir.rglob("*.rs")):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        m = re.search(r'fn required_scope.*?Some\(match tool \{(.*?)\n\s*\}\)', text, re.S)
+        if not m:
+            continue
+        for arm_names, scope in re.findall(r'((?:(?:"[^"]+"|\||\s)+))=>\s*"(\w+)"', m.group(1)):
+            for name in re.findall(r'"([^"]+)"', arm_names):
+                out[name] = scope
     return out
 
 
-def scan() -> str:
-    routes, tools, resources, stats = [], [], {}, []
+def scan():
+    routes, tools, resources, stats = set(), [], {}, []
+    global_scopes = build_global_scope_map(SRC / "features" / "mcp")
+    total_lines = 0
+    total_tests = 0
+    total_statics = 0
+
     for path in sorted(SRC.rglob("*.rs")):
         text = path.read_text(encoding="utf-8", errors="replace")
         rel = path.relative_to(ROOT).as_posix()
         lines = text.count("\n") + 1
-        stats.append((rel, lines, len(TEST_RE.findall(text))))
+        tests = len(TEST_RE.findall(text))
+        statics = len(STATIC_RE.findall(text))
+        total_lines += lines
+        total_tests += tests
+        total_statics += statics
+        stats.append((rel, lines, tests, statics))
 
-        hits = [(m.start(), m.group(1)) for m in ROUTE_RE.finditer(text)]
-        for i, (pos, route) in enumerate(hits):
-            end = hits[i + 1][0] if i + 1 < len(hits) else len(text)
-            verbs = sorted({v.upper() for v in VERB_RE.findall(text[pos:end])})
-            routes.append((route, ",".join(verbs) or "?", rel))
+        for m in ROUTE_RE.finditer(text):
+            route = m.group(1)
+            open_idx = text.find("(", m.start())
+            call_body = extract_balanced_call(text, open_idx)
+            # Only inspect verbs after the route string literal comma
+            comma_idx = call_body.find(",")
+            arg_expr = call_body[comma_idx + 1 :] if comma_idx != -1 else call_body
+            verbs = sorted({v.upper() for v in VERB_RE.findall(arg_expr)})
+            routes.add((route, ",".join(verbs) or "?"))
 
-        scopes = scope_map(text)
         for m in TOOL_RE.finditer(text):
             fn = FN_RE.search(text, m.end())
             if not fn:
                 continue
             body_end = text.find("#[tool(", fn.end())
             guard = GUARD_RE.search(text, fn.end(), body_end if body_end != -1 else len(text))
-            tools.append((fn.group(1), guard.group(1) if guard else "-",
-                          scopes.get(fn.group(1), "-"), rel))
+            name = fn.group(1)
+            tools.append((name, guard.group(1) if guard else "-", global_scopes.get(name, "-")))
 
         for name, uri in CONST_RE.findall(text):
             resources[name] = uri
 
-    routes.sort(key=lambda r: (r[0], r[1], r[2]))
+    sorted_routes = sorted(routes, key=lambda r: (r[0], r[1]))
     tools.sort(key=lambda t: t[0])
-    out = [
+
+    contract = [
         "<!-- GENERATED by scripts/route_inventory.py — do not hand-edit. "
         "Regenerate: python scripts/route_inventory.py -->",
         "",
-        "# Baseline API Inventory (golden snapshot)",
+        "# Frozen API & MCP Contract",
         "",
-        f"- REST routes: **{len(routes)}**",
+        "Pure external contract (no file paths or LOC stats — refactors must keep this diff empty).",
+        "",
+        f"- REST routes: **{len(sorted_routes)}**",
         f"- MCP tools: **{len(tools)}**",
         f"- MCP resources/templates: **{len(resources)}**",
-        f"- Rust files scanned: **{len(stats)}**",
         "",
         "## REST routes",
         "",
-        "| Route | Verbs | Defined in |",
+        "| Route | Verbs |",
+        "|---|---|",
+    ]
+    contract += [f"| `{r}` | {v} |" for r, v in sorted_routes]
+    contract += [
+        "",
+        "## MCP tools",
+        "",
+        "| Tool | Guard scope | required_scope |",
         "|---|---|---|",
     ]
-    out += [f"| `{r}` | {v} | `{f}` |" for r, v, f in routes]
-    out += ["", "## MCP tools", "", "| Tool | Guard scope | required_scope | Defined in |", "|---|---|---|---|"]
-    out += [f"| `{t}` | {g} | {s} | `{f}` |" for t, g, s, f in tools]
-    out += ["", "## MCP resources", "", "| Constant | URI |", "|---|---|"]
-    out += [f"| `{k}` | `{resources[k]}` |" for k in sorted(resources)]
-    out += ["", "## File stats (LOC / #[test] count)", "", "| File | Lines | Tests |", "|---|---|---|"]
-    out += [f"| `{f}` | {n} | {t} |" for f, n, t in sorted(stats, key=lambda s: -s[1])]
-    out.append("")
-    return "\n".join(out)
+    contract += [f"| `{t}` | {g} | {s} |" for t, g, s in tools]
+    contract += ["", "## MCP resources", "", "| Constant | URI |", "|---|---|"]
+    contract += [f"| `{k}` | `{resources[k]}` |" for k in sorted(resources)]
+    contract.append("")
+
+    large = [s for s in stats if s[1] > 700]
+    structure = [
+        "<!-- GENERATED by scripts/route_inventory.py — do not hand-edit. "
+        "Regenerate: python scripts/route_inventory.py -->",
+        "",
+        "# Live Structure Report",
+        "",
+        f"- Rust files: **{len(stats)}**",
+        f"- Total Rust lines: **{total_lines}**",
+        f"- Total Rust tests (`#[test]` + `#[tokio::test]`): **{total_tests}**",
+        f"- Total `static` declarations: **{total_statics}**",
+        f"- Rust files > 700 LOC: **{len(large)}**",
+        "",
+        "## File stats (sorted by LOC)",
+        "",
+        "| File | Lines | Tests | Statics |",
+        "|---|---|---|---|",
+    ]
+    structure += [
+        f"| `{f}` | {n} | {t} | {st} |"
+        for f, n, t, st in sorted(stats, key=lambda s: -s[1])
+    ]
+    structure.append("")
+
+    return "\n".join(contract), "\n".join(structure)
 
 
 def main() -> int:
-    content = scan()
-    if "--check" in sys.argv:
-        if not OUT.exists() or OUT.read_text(encoding="utf-8") != content:
-            print("INVENTORY STALE: regenerate with `python scripts/route_inventory.py`", file=sys.stderr)
+    contract_md, structure_md = scan()
+    check_mode = "--check-contract" in sys.argv or "--check" in sys.argv
+    if check_mode:
+        if not CONTRACT_OUT.exists() or CONTRACT_OUT.read_text(encoding="utf-8") != contract_md:
+            print(
+                "CONTRACT DRIFT: regenerate and review with `python scripts/route_inventory.py`",
+                file=sys.stderr,
+            )
             return 1
-        print("inventory up to date")
+        print("contract up to date")
         return 0
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(content, encoding="utf-8")
-    print(f"wrote {OUT.relative_to(ROOT)} ({len(content.splitlines())} lines)")
+    CONTRACT_OUT.parent.mkdir(parents=True, exist_ok=True)
+    CONTRACT_OUT.write_text(contract_md, encoding="utf-8")
+    STRUCTURE_OUT.write_text(structure_md, encoding="utf-8")
+    print(f"wrote {CONTRACT_OUT.relative_to(ROOT)} ({len(contract_md.splitlines())} lines)")
+    print(f"wrote {STRUCTURE_OUT.relative_to(ROOT)} ({len(structure_md.splitlines())} lines)")
     return 0
 
 

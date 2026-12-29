@@ -138,3 +138,31 @@ by appending.
   inventory `--check` ✓ (234/104/13).
 - **Next:** E3.2 🔴 split `deploys/pipelines.rs` (engine/webhook/live_logs/
   validate), then E3.3 `mcp/tools.rs` domain split.
+
+---
+
+## 2026-12-29 — Session 7 (Full audit, Phase A stabilize + Phase B safety net v2)
+
+- **Audit findings (ADR-010):** The uncommitted E3.2 split of `deploys/pipelines.rs`
+  left `main.rs:21` dangling, orphaned a doc comment on `deploys/store.rs`,
+  dropped `pipelines_lock()` in `routes.rs`, and ran blocking `ssh-keygen` in
+  an async handler. Also found 26 `static` globals (19 in `features/`), 42
+  `main.rs` shims, 13 Rust files >700 LOC, 112 `Command::new` outside
+  `core/platform`, 18 duplicate `fn now_secs()`, 549 raw `"error":` literals,
+  404 explicit UI `any`s, 251 direct page `api()` calls, 104 tracked `dist/`
+  files, and stale docs/trackers across the repo.
+- **Phase A:** Reverted uncommitted `features/deploys/` to `42ccdce` so it can
+  be split cleanly once on top of `core/` + `AppState`. Moved `host/distro.rs`
+  → `platform/distro.rs`. Added UTF-8-safe `core::exec::truncate_utf8` (and
+  used it in `db_ops.rs`). Hardened `paths.rs` (`.redb` private, log chmod
+  errors) and `state_db.rs` (pre-create `0o600`, structured `core::log`).
+  Enabled immutable caching for `assets/*` in `static_ui.rs`. Fixed real bug
+  in `host/files.rs::normalize_for_protected("/")` returning `""`.
+- **Phase B:** Split `scripts/route_inventory.py` into `baseline/CONTRACT.md`
+  (234 routes, 104 MCP tools, 13 resources — zero paths/LOC) and
+  `baseline/STRUCTURE.md`. Fixed balanced `.route()` verb parsing, cross-file
+  MCP `required_scope()` parsing, and `#[tokio::test]` counting. Added
+  `scripts/check_boundaries.py` + `baseline/boundaries.json` ratchet.
+  Appended ADR-010 to `DECISIONS.md`.
+- **Next:** Phase C — `core/{time,error,validate}.rs`, `store::update` /
+  `Repository`, and `app::AppState`.

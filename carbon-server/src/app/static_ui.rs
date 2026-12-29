@@ -28,14 +28,19 @@ pub async fn static_handler(uri: Uri) -> Response {
     if !path.is_empty() {
         if let Some(content) = Assets::get(path) {
             let mime = mime_guess::from_path(path).first_or_octet_stream();
+            // Vite emits content-hashed bundles under `assets/`, so they can
+            // be cached immutably. Unhashed public files (sw.js, manifest,
+            // logos, vendor scripts) revalidate on each load.
+            let cache_control = if path.starts_with("assets/") {
+                "public, max-age=31536000, immutable"
+            } else {
+                "no-cache, must-revalidate"
+            };
             return (
                 StatusCode::OK,
                 [
                     (header::CONTENT_TYPE, mime.as_ref().to_string()),
-                    (
-                        header::CACHE_CONTROL,
-                        "no-cache, must-revalidate".to_string(),
-                    ),
+                    (header::CACHE_CONTROL, cache_control.to_string()),
                 ],
                 content.data.into_owned(),
             )

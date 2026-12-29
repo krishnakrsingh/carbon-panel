@@ -1,7 +1,6 @@
 //! Feature `host` (Phase-1 move; layering split in Phase 3 — see docs/planning/FILE_MAP.md).
 
 pub mod cron;
-pub mod distro;
 pub mod files;
 pub mod hosts;
 pub mod network;

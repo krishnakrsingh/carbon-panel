@@ -26,7 +26,6 @@ pub(crate) use features::edge::profile;
 pub(crate) use features::edge::publish;
 pub(crate) use features::edge::tunnel;
 pub(crate) use features::host::cron;
-pub(crate) use features::host::distro;
 pub(crate) use features::host::files;
 pub(crate) use features::host::network;
 pub(crate) use features::host::packages;
@@ -48,6 +47,7 @@ pub(crate) use features::security::tamper;
 pub(crate) use features::security::waf;
 pub(crate) use features::sites::site_analytics;
 pub(crate) use features::sites::vhosts as sites;
+pub(crate) use platform::distro;
 pub(crate) use platform::paths;
 pub(crate) use store::state_db;
 

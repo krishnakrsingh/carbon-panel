@@ -1,17 +1,17 @@
 # Tracker — Live Status Board
 
 **Last updated:** 2026-12-29 · **Branch:** `refactor/module-based-reorg`
-**Currently:** Phase 0 — Safety net · **Updated by:** every session, in the same commit as the work (see README.md protocol).
+**Currently:** Phase A (stabilize + bug fixes) & Phase B (contract/structure split + boundary ratchet) · **Updated by:** every session, in the same commit as the work (see README.md protocol).
 
 ## Current position
 
 | | |
 |---|---|
-| Active phase | **Phase 2 🔴 DONE → Phase 3 god-file splits (hardest-first)** |
-| Active task | none |
-| Next task | `E3.2` 🔴 — split `features/deploys/pipelines.rs` into `engine/webhook/live_logs/validate`, keep `crate::deploys::*` facade |
+| Active phase | **Phase A/B → Phase C (`core/` kernel + real `AppState`) per ADR-010** |
+| Active task | Phase A/B verification |
+| Next task | Phase C — `core/{time,error,validate}.rs`, `store::update`/`Repository`, `app/state.rs` |
 | Blockers | none |
-| Tree state | green — 175 tests after every batch; inventory 234/104/13 unchanged, diffs = paths only |
+| Tree state | fixing `files.rs::normalize_for_protected("/")` (real bug found on Windows test run); 175/176 passed prior |
 
 > **Next exact step:** E3.2 🔴 deploys split. Slice `features/deploys/pipelines.rs`
 > by section (inventory its fns first): pure helpers (ports/preview/webhook-parse)
