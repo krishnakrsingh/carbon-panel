@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     sync::{Arc, Mutex},
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Instant, UNIX_EPOCH},
 };
 
 use crate::auth::{constant_time_eq, random_hex};
@@ -27,12 +27,7 @@ pub const TOKEN_PREFIX: &str = "cbn_";
 /// All scopes a token may carry. `admin` implies every other scope.
 pub const SCOPES: [&str; 5] = ["read", "deploy", "files", "exec", "admin"];
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::core::time::now_secs;
 
 fn sha256_hex(input: &str) -> String {
     let mut hasher = Sha256::new();

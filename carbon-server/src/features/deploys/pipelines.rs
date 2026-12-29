@@ -18,7 +18,6 @@ use std::{
     fs,
     path::Path,
     sync::{Mutex, OnceLock},
-    time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::broadcast;
 
@@ -450,12 +449,7 @@ fn site_slug(name: &str, fallback: &str) -> String {
     }
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::core::time::now_secs;
 
 pub fn verify_github_signature(secret: &str, payload: &[u8], header_sig: &str) -> bool {
     let Some(sig_hex) = header_sig.strip_prefix("sha256=") else {

@@ -24,7 +24,6 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::Mutex,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 static SITES_LOCK: Mutex<()> = Mutex::new(());
@@ -117,12 +116,7 @@ fn sites_root() -> PathBuf {
         .unwrap_or_else(crate::paths::sites_root_dir)
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::core::time::now_secs;
 
 pub(crate) fn load_sites() -> Vec<Site> {
     crate::state_db::load("sites", &sites_path()).unwrap_or_default()

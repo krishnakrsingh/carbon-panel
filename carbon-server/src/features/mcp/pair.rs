@@ -15,7 +15,6 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     sync::{Mutex, OnceLock},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -38,12 +37,7 @@ fn pairs() -> &'static Mutex<Vec<PendingPair>> {
     PAIRS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::core::time::now_secs;
 
 fn hash_code(code: &str) -> String {
     let norm: String = code

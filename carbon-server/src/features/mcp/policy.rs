@@ -7,7 +7,6 @@ use std::{
     net::IpAddr,
     path::PathBuf,
     sync::{Mutex, OnceLock},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[allow(dead_code)]
@@ -163,12 +162,7 @@ fn sessions_map() -> &'static Mutex<HashMap<String, LiveSession>> {
     SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::core::time::now_secs;
 
 pub fn record_request(token_id: &str, token_name: &str, ua: &str) {
     let now = now_secs();

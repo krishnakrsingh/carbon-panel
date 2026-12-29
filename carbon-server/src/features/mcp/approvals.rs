@@ -14,11 +14,7 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{
-    fs,
-    sync::Mutex,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{fs, sync::Mutex};
 
 use super::McpAuth;
 
@@ -86,12 +82,7 @@ fn approvals_path() -> std::path::PathBuf {
     crate::paths::config_file("mcp-approvals.json")
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::core::time::now_secs;
 
 pub fn digest_for(tool: &str, detail: &str) -> String {
     let mut h = Sha256::new();

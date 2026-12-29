@@ -6,7 +6,6 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Mutex,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 static ACME_LOCK: Mutex<()> = Mutex::new(());
@@ -52,12 +51,7 @@ fn default_challenge() -> String {
     "http-01".to_string()
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::core::time::now_secs;
 fn acme_dir() -> PathBuf {
     crate::paths::config_dir().join("acme")
 }

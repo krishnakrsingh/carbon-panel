@@ -7,7 +7,6 @@ use std::{
     path::Path,
     process::Stdio,
     sync::{Arc, Mutex, OnceLock},
-    time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::{io::AsyncReadExt, process::Command};
 
@@ -37,12 +36,7 @@ fn store() -> &'static Arc<Mutex<HashMap<String, JobEntry>>> {
     JOBS.get_or_init(|| Arc::new(Mutex::new(HashMap::new())))
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::core::time::now_secs;
 
 pub fn start_job(command: String, cwd: String) -> Result<JobSnapshot, String> {
     if command.trim().is_empty() {

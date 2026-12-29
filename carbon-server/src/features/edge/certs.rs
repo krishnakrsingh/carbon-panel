@@ -12,12 +12,7 @@
 use axum::{extract::Path as AxumPath, http::StatusCode, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{
-    fs,
-    path::PathBuf,
-    sync::Mutex,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{fs, path::PathBuf, sync::Mutex};
 
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -58,12 +53,7 @@ fn index_path() -> PathBuf {
     certs_dir().join("index.json")
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::core::time::now_secs;
 
 fn load_index() -> Vec<CertEntry> {
     fs::read_to_string(index_path())

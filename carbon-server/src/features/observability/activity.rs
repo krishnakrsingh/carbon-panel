@@ -1,10 +1,6 @@
 use axum::Json;
 use serde::{Deserialize, Serialize};
-use std::{
-    fs,
-    sync::Mutex,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{fs, sync::Mutex};
 
 /// Path to the bounded JSONL activity log (`<config-dir>/activity.log`).
 fn activity_path() -> std::path::PathBuf {
@@ -23,12 +19,7 @@ pub struct ActivityEvent {
     pub status: String,
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::core::time::now_secs;
 
 /// Append-only audit log (one JSON line per event) with single-generation
 /// rotation at ~1 MiB. Appending avoids rewriting the whole history on

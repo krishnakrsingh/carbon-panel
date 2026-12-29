@@ -14,7 +14,6 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     sync::{Mutex, OnceLock},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -47,12 +46,7 @@ fn codes() -> &'static Mutex<Vec<AuthCode>> {
     CODES.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::core::time::now_secs;
 
 fn rand_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];

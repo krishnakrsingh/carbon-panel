@@ -16,7 +16,7 @@ use std::{
     io::Write,
     process::{Command, Stdio},
     sync::Mutex,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime},
 };
 
 static STORE_LOCK: Mutex<()> = Mutex::new(());
@@ -89,12 +89,7 @@ fn store_path() -> std::path::PathBuf {
     crate::paths::config_file("notifications.json")
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::core::time::now_secs;
 
 fn load() -> Store {
     crate::state_db::load("notifications", &store_path()).unwrap_or_default()

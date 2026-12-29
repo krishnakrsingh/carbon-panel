@@ -9,7 +9,7 @@ use std::{
     io::Write,
     path::PathBuf,
     process::Command,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::Instant,
 };
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -55,12 +55,7 @@ fn history_path() -> PathBuf {
     crate::paths::config_file("monitors.jsonl")
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::core::time::now_secs;
 
 pub fn valid_monitor_target(kind: &str, target: &str) -> bool {
     let t = target.trim();

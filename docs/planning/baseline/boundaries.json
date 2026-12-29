@@ -4,7 +4,7 @@
   "feature_static_globals": 19,
   "mod_glob_reexports": 8,
   "main_rs_shims": 42,
-  "duplicate_now_secs": 18,
+  "duplicate_now_secs": 0,
   "command_new_outside_exec_platform": 112,
   "raw_error_json_literals": 549,
   "ui_explicit_any": 404,

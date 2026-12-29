@@ -2,12 +2,7 @@
 
 use axum::{extract::Path as AxumPath, http::StatusCode, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
-use std::{
-    net::IpAddr,
-    path::PathBuf,
-    process::Command,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{net::IpAddr, path::PathBuf, process::Command};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct BannedIp {
@@ -22,12 +17,7 @@ fn bans_path() -> PathBuf {
     crate::paths::config_file("banned-ips.json")
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::core::time::now_secs;
 
 pub fn load_bans() -> Vec<BannedIp> {
     let now = now_secs();

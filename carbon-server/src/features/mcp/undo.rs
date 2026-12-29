@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const MAX_SNAPSHOTS: usize = 50;
@@ -24,12 +23,7 @@ fn undo_path() -> PathBuf {
     crate::paths::config_file("mcp-undo.json")
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::core::time::now_secs;
 
 pub fn list_undo() -> Vec<UndoEntry> {
     fs::read_to_string(undo_path())

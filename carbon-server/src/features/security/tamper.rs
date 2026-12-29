@@ -14,7 +14,6 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::Command,
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 const MAX_FILES_PER_WATCH: usize = 5000;
@@ -42,12 +41,7 @@ fn store_path() -> PathBuf {
     crate::paths::config_file("tamper.json")
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::core::time::now_secs;
 
 fn load_watches() -> Vec<TamperWatch> {
     crate::state_db::load("tamper", &store_path()).unwrap_or_default()

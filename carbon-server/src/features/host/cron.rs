@@ -1,6 +1,5 @@
 use axum::{extract::Path as AxumPath, http::StatusCode, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Path to the persisted cron jobs (`<config-dir>/crons.json`).
 fn cron_path() -> std::path::PathBuf {
@@ -58,12 +57,7 @@ pub struct UpdateCronRequest {
     pub schedule_label: Option<String>,
 }
 
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::core::time::now_secs;
 
 pub fn load_jobs() -> Vec<CronJob> {
     crate::state_db::load("crons", &cron_path()).unwrap_or_default()

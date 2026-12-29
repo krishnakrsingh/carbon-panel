@@ -32,12 +32,7 @@ fn save_records(list: &[WpRecord]) -> Result<(), String> {
     crate::state_db::save("wordpress", &wp_path(), &list.to_vec())
 }
 
-fn now_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
+use crate::core::time::now_secs;
 
 #[derive(Deserialize)]
 pub struct ProvisionBody {
