@@ -28,7 +28,7 @@ pub use tokens::{ApiToken, TokenStore, SCOPES};
 use std::{
     collections::{HashMap, VecDeque},
     path::Path,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -46,25 +46,11 @@ use serde_json::json;
 
 use tools::CarbonMcp;
 
-/// Process-wide MCP state. Carbon Panel is a single-instance daemon, so a
-/// process-global handle keeps the axum router's state type unchanged while the
-/// MCP endpoint, REST handlers and CLI all share one token store.
-static MCP_STATE: OnceLock<Arc<McpState>> = OnceLock::new();
-
-/// Install the global MCP state. Called once during startup (and in tests).
-pub fn init(state: Arc<McpState>) {
-    let _ = MCP_STATE.set(state);
-}
-
-/// Access the global MCP state. Panics only if called before [`init`], which
-/// is a programming error: every route that needs it is mounted after startup
-/// wiring.
-pub fn state() -> Arc<McpState> {
-    MCP_STATE
-        .get()
-        .expect("mcp state not initialised; call mcp::init() during startup")
-        .clone()
-}
+// MCP state is constructed once in `main()` and injected explicitly:
+// the Streamable-HTTP service captures it in its factory, the auth
+// middleware receives it via `from_fn_with_state`, and the REST/public
+// routers carry it as an axum `Extension` (see `rest_router` /
+// `public_router`). No process-global handle (reorganisation Phase 2).
 
 /// Shared, cheaply-clonable state for the MCP control plane.
 pub struct McpState {
@@ -318,7 +304,7 @@ pub fn router(state: Arc<McpState>) -> axum::Router<crate::auth::AuthState> {
 
 /// REST routes for managing MCP tokens. Mounted inside the cookie-protected
 /// router so only a logged-in operator can mint or revoke agent credentials.
-pub fn rest_router() -> axum::Router<crate::auth::AuthState> {
+pub fn rest_router(state: Arc<McpState>) -> axum::Router<crate::auth::AuthState> {
     use axum::routing::{delete, get, post};
     axum::Router::new()
         .route("/api/mcp/info", get(rest::info))
@@ -350,10 +336,11 @@ pub fn rest_router() -> axum::Router<crate::auth::AuthState> {
             "/mcp/oauth/authorize/approve",
             post(oauth::authorize_approve),
         )
+        .layer(axum::Extension(state))
 }
 
 /// Public MCP discovery, OAuth 2.1, and 1-command pairing endpoints.
-pub fn public_router() -> axum::Router<crate::auth::AuthState> {
+pub fn public_router(state: Arc<McpState>) -> axum::Router<crate::auth::AuthState> {
     use axum::routing::{get, post};
     axum::Router::new()
         .route(
@@ -369,4 +356,5 @@ pub fn public_router() -> axum::Router<crate::auth::AuthState> {
         .route("/mcp/oauth/token", post(oauth::token_exchange))
         .route("/mcp/pair/exchange", post(pair::exchange_pair))
         .route("/mcp/setup.sh", get(pair::setup_script))
+        .layer(axum::Extension(state))
 }

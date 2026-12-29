@@ -175,6 +175,7 @@ pub struct ExchangeBody {
 }
 
 pub async fn exchange_pair(
+    axum::Extension(state): axum::Extension<std::sync::Arc<super::McpState>>,
     headers: HeaderMap,
     Json(body): Json<ExchangeBody>,
 ) -> impl IntoResponse {
@@ -186,7 +187,7 @@ pub async fn exchange_pair(
             .into_response();
     };
     let expires = super::TokenStore::expiry_from_days(days);
-    match super::state()
+    match state
         .tokens
         .create(&name, scopes, expires, require_approval)
     {
@@ -292,8 +293,9 @@ pub async fn setup_script(
 }
 
 /// Internal self-test returning endpoint readiness, visible tool count & auth state.
-pub async fn test_endpoint() -> impl IntoResponse {
-    let st = super::state();
+pub async fn test_endpoint(
+    axum::Extension(st): axum::Extension<std::sync::Arc<super::McpState>>,
+) -> impl IntoResponse {
     Json(serde_json::json!({
         "ok": true,
         "endpoint": "/mcp",

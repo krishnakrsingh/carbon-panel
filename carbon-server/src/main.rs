@@ -10,15 +10,15 @@ mod store;
 
 pub(crate) use app::static_ui as ui;
 pub(crate) use core::log;
-pub(crate) use features::backups::backups;
 pub(crate) use features::backups::cloud_backup;
+pub(crate) use features::backups::local as backups;
 pub(crate) use features::backups::migration;
-pub(crate) use features::catalog::catalog;
+pub(crate) use features::catalog::templates as catalog;
 pub(crate) use features::containers::docker;
-pub(crate) use features::databases::databases;
 pub(crate) use features::databases::db_ops;
-pub(crate) use features::deploys::deploys;
+pub(crate) use features::databases::engines as databases;
 pub(crate) use features::deploys::detect;
+pub(crate) use features::deploys::pipelines as deploys;
 pub(crate) use features::edge::acme;
 pub(crate) use features::edge::certs;
 pub(crate) use features::edge::dns_check;
@@ -54,7 +54,7 @@ pub(crate) use features::security::ssh_hardening;
 pub(crate) use features::security::tamper;
 pub(crate) use features::security::waf;
 pub(crate) use features::sites::site_analytics;
-pub(crate) use features::sites::sites;
+pub(crate) use features::sites::vhosts as sites;
 pub(crate) use features::sites::wordpress;
 pub(crate) use platform::paths;
 pub(crate) use store::state_db;
@@ -491,9 +491,7 @@ async fn main() {
     // Install the MCP control plane: shared scoped-token store, guarded exec
     // limits and the agent workspace. Must run before any /mcp route is served.
     profile::register_auth(auth_state.clone());
-    mcp::init(std::sync::Arc::new(mcp::McpState::new(
-        mcp::TokenStore::load(),
-    )));
+    let mcp_state = std::sync::Arc::new(mcp::McpState::new(mcp::TokenStore::load()));
 
     let protected = Router::new()
         .route("/api/auth/password", post(auth::change_password))
@@ -963,7 +961,7 @@ async fn main() {
         // PTY Terminal (xterm.js)
         .route("/api/terminal/ws", get(terminal::terminal_ws))
         // MCP token management (operator-only; inherits the session guard below)
-        .merge(mcp::rest_router())
+        .merge(mcp::rest_router(mcp_state.clone()))
         .route_layer(middleware::from_fn_with_state(
             auth_state.clone(),
             auth::require_auth,
@@ -987,8 +985,8 @@ async fn main() {
         // Public HMAC-verified GitHub webhook endpoint
         .route("/api/hooks/deploy/{id}", post(deploys::webhook_deploy))
         // MCP discovery, OAuth 2.1, magic pairing, and Streamable-HTTP endpoint.
-        .merge(mcp::public_router())
-        .merge(mcp::router(mcp::state()))
+        .merge(mcp::public_router(mcp_state.clone()))
+        .merge(mcp::router(mcp_state))
         .merge(protected)
         .fallback(ui::static_handler)
         .layer(middleware::from_fn(security_headers))

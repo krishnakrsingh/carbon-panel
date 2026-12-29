@@ -9,14 +9,14 @@
 |---|---|
 | Active phase | **Phase 1 backend moves DONE → Phase 2 🔴 (hardest-first per ADR-009 amendment)** |
 | Active task | none |
-| Next task | `E2.5b` — delete `mcp::init()/state()` global; inject `Arc<McpState>` via axum `Extension` in `public_router(state)`/`rest_router(state)`; fix `oauth.rs`/`pair.rs` call sites |
+| Next task | `E2.5a` — delete `profile::GLOBAL_AUTH`; extract `publish::publish_with_mode(...)` service fn so `deploys::publish_upstream_for` reads config via `auth::read_config_snapshot()` instead of the global |
 | Blockers | none |
 | Tree state | green — 175 tests after every batch; inventory 234/104/13 unchanged, diffs = paths only |
 
-> **Next exact step:** E2.5b. `mcp/router(state)` already receives state;
-> `public_router`/`rest_router` do not — add the parameter + `.layer(Extension(state.clone()))`,
-> handlers take `Extension<Arc<McpState>>`, delete `MCP_STATE`/`init`/`state()`,
-> `main.rs` builds `Arc<McpState>` once and passes it to all three routers.
+> **Next exact step:** E2.5a. In `features/edge/publish.rs` split
+> `publish_app` into handler (reads `AuthState`) + `publish_with_mode(mode, cf_enabled, req)`;
+> `features/deploys/pipelines.rs::publish_upstream_for` then needs no auth state at all.
+> Delete `GLOBAL_AUTH`/`register_auth`/`global_auth` + the `main.rs` registration call.
 
 ## Task board
 
@@ -35,8 +35,8 @@
 - [ ] `E1.14`–`E1.16` frontend moves — **deferred** behind backend Phase 2/3 per ADR-009 amendment
 
 ### Phase 2 — Router & state ownership (E2.1–E2.6) 🔴
-- [ ] `E2.5b` mcp global-state removal ← **NEXT** (pulled forward, hardest-first)
-- [ ] `E2.5a` profile GLOBAL_AUTH removal + publish service extraction
+- [x] `E2.5b` mcp global-state removal — `MCP_STATE`/`init`/`state()` deleted; `Arc<McpState>` injected via factory + middleware state + `Extension` layers (`oauth`/`pair`/`rest` call sites converted); clippy caught+fixed 5× `module_inception` by adopting planned renames (`backups/local`, `catalog/templates`, `databases/engines`, `deploys/pipelines`, `sites/vhosts`, shim-aliased in `main.rs`)
+- [ ] `E2.5a` profile GLOBAL_AUTH removal + publish service extraction ← **NEXT**
 - [ ] `E2.1`–`E2.4`, `E2.6` router/tasks/health/middleware/cli extraction from `main.rs`
 
 ### Phase 3 — Split god-files (E3.1–E3.8) 🔴 hardest

@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::activity;
 
-use super::{state, SCOPES};
+use super::SCOPES;
 
 #[derive(Deserialize)]
 pub struct CreateTokenRequest {
@@ -42,8 +42,9 @@ fn token_json(t: &super::ApiToken) -> serde_json::Value {
 }
 
 /// `GET /api/mcp/info` — static metadata for the Settings UI.
-pub async fn info() -> impl IntoResponse {
-    let st = state();
+pub async fn info(
+    axum::Extension(st): axum::Extension<std::sync::Arc<super::McpState>>,
+) -> impl IntoResponse {
     Json(json!({
         "endpoint": "/mcp",
         "transport": "streamable-http",
@@ -58,18 +59,23 @@ pub async fn info() -> impl IntoResponse {
 }
 
 /// `GET /api/mcp/tokens` — list tokens (never exposes the secret or its hash).
-pub async fn list_tokens() -> impl IntoResponse {
-    let list: Vec<_> = state().tokens.list().iter().map(token_json).collect();
+pub async fn list_tokens(
+    axum::Extension(state): axum::Extension<std::sync::Arc<super::McpState>>,
+) -> impl IntoResponse {
+    let list: Vec<_> = state.tokens.list().iter().map(token_json).collect();
     Json(list)
 }
 
 /// `POST /api/mcp/tokens` — mint a token. The response contains the plaintext
 /// token, which is shown to the operator once and never persisted.
-pub async fn create_token(Json(body): Json<CreateTokenRequest>) -> impl IntoResponse {
+pub async fn create_token(
+    axum::Extension(state): axum::Extension<std::sync::Arc<super::McpState>>,
+    Json(body): Json<CreateTokenRequest>,
+) -> impl IntoResponse {
     let expires = super::TokenStore::expiry_from_days(body.expires_days);
     let require_approval =
         super::tokens::resolve_require_approval(&body.scopes, body.require_approval);
-    match state()
+    match state
         .tokens
         .create(&body.name, body.scopes, expires, require_approval)
     {
@@ -90,8 +96,11 @@ pub async fn create_token(Json(body): Json<CreateTokenRequest>) -> impl IntoResp
 }
 
 /// `DELETE /api/mcp/tokens/{id}` — revoke a token by id.
-pub async fn revoke_token(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
-    match state().tokens.revoke(&id) {
+pub async fn revoke_token(
+    axum::Extension(state): axum::Extension<std::sync::Arc<super::McpState>>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    match state.tokens.revoke(&id) {
         Ok(true) => {
             activity::record("mcp.token.revoke", &format!("revoked MCP token {id}"), "ok");
             Json(json!({ "revoked": true, "id": id })).into_response()

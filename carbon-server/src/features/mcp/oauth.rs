@@ -333,7 +333,10 @@ pub async fn authorize_approve(body: String) -> impl IntoResponse {
 
 /// `POST /mcp/oauth/token` — exchanges PKCE-verified authorization code for a
 /// real hashed `TokenStore` bearer token.
-pub async fn token_exchange(body: String) -> impl IntoResponse {
+pub async fn token_exchange(
+    axum::Extension(state): axum::Extension<std::sync::Arc<super::McpState>>,
+    body: String,
+) -> impl IntoResponse {
     let f = parse_form(&body);
     if f.get("grant_type").map(|s| s.as_str()) != Some("authorization_code") {
         return (
@@ -383,7 +386,7 @@ pub async fn token_exchange(body: String) -> impl IntoResponse {
         "oauth-{}",
         auth_code.client_id.chars().take(12).collect::<String>()
     );
-    match super::state().tokens.create(
+    match state.tokens.create(
         &name,
         auth_code.scopes.clone(),
         None,
