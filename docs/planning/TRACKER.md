@@ -11,7 +11,7 @@
 | Active task | none |
 | Next follow-up | Ratchet down remaining 7 Rust files > 700 LOC (`mcp/tools.rs`, `deploys/pipelines.rs`, `sites/vhosts.rs`, `identity/auth.rs`, `edge/acme.rs`, `host/files.rs`, `databases/db_ops.rs`), feature `static` globals (19), `Command::new` (105), `"error":` (500), UI `any` (396), direct page `api()` calls (251) |
 | Blockers | none |
-| Tree state | green — **183 Rust tests**, **6 UI tests**, clippy `-D warnings` ✓, tsc/vite build ✓, contract ✓, boundary ratchet ✓ |
+| Tree state | green — **184 Rust tests**, **7 UI tests**, clippy `-D warnings` ✓, tsc/vite build ✓, contract ✓, boundary ratchet ✓ |
 
 > **Next exact step:** E3.2 🔴 deploys split. Slice `features/deploys/pipelines.rs`
 > by section (inventory its fns first): pure helpers (ports/preview/webhook-parse)

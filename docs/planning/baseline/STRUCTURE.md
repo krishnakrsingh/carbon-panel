@@ -2,88 +2,99 @@
 
 # Live Structure Report
 
-- Rust files: **106**
-- Total Rust lines: **37699**
-- Total Rust tests (`#[test]` + `#[tokio::test]`): **186**
+- Rust files: **117**
+- Total Rust lines: **36610**
+- Total Rust tests (`#[test]` + `#[tokio::test]`): **187**
 - Total `static` declarations: **27**
-- Rust files > 700 LOC: **8**
+- Rust files > 700 LOC: **7**
 
 ## File stats (sorted by LOC)
 
 | File | Lines | Tests | Statics |
 |---|---|---|---|
-| `carbon-server/src/features/mcp/tools.rs` | 3359 | 0 | 0 |
-| `carbon-server/src/features/deploys/pipelines.rs` | 2785 | 11 | 2 |
-| `carbon-server/src/features/sites/vhosts.rs` | 1897 | 9 | 1 |
-| `carbon-server/src/features/identity/auth.rs` | 1760 | 15 | 0 |
-| `carbon-server/src/features/edge/acme.rs` | 1681 | 8 | 1 |
-| `carbon-server/src/features/host/files.rs` | 802 | 4 | 0 |
-| `carbon-server/src/features/databases/db_ops.rs` | 744 | 4 | 0 |
-| `carbon-server/src/features/backups/cloud_backup.rs` | 701 | 1 | 0 |
+| `carbon-server/src/features/mcp/tools.rs` | 2677 | 1 | 0 |
+| `carbon-server/src/features/edge/acme.rs` | 949 | 8 | 1 |
+| `carbon-server/src/features/sites/vhosts.rs` | 948 | 9 | 1 |
+| `carbon-server/src/features/identity/auth.rs` | 851 | 15 | 0 |
+| `carbon-server/src/features/deploys/pipelines.rs` | 788 | 11 | 2 |
+| `carbon-server/src/features/deploys/pipelines_engine.rs` | 776 | 0 | 0 |
+| `carbon-server/src/features/databases/db_ops.rs` | 701 | 4 | 0 |
 | `carbon-server/src/features/observability/doctor.rs` | 682 | 9 | 0 |
-| `carbon-server/src/features/containers/lifecycle.rs` | 658 | 0 | 0 |
-| `carbon-server/src/features/observability/notifications.rs` | 645 | 4 | 1 |
-| `carbon-server/src/features/sites/wordpress.rs` | 631 | 2 | 0 |
-| `carbon-server/src/features/edge/tunnel.rs` | 627 | 3 | 1 |
-| `carbon-server/src/features/containers/stacks.rs` | 619 | 1 | 0 |
-| `carbon-server/src/features/backups/local.rs` | 600 | 4 | 0 |
-| `carbon-server/src/features/edge/tunnel_ops.rs` | 592 | 0 | 0 |
-| `carbon-server/src/features/host/firewall_rules.rs` | 591 | 0 | 0 |
-| `carbon-server/src/features/observability/monitors.rs` | 562 | 1 | 0 |
-| `carbon-server/src/features/databases/engines.rs` | 530 | 1 | 0 |
-| `carbon-server/src/features/databases/db_ops_users.rs` | 513 | 0 | 0 |
+| `carbon-server/src/features/host/files.rs` | 673 | 4 | 0 |
+| `carbon-server/src/features/deploys/pipelines_preview.rs` | 643 | 0 | 0 |
+| `carbon-server/src/features/backups/cloud_backup.rs` | 639 | 1 | 0 |
+| `carbon-server/src/features/observability/notifications.rs` | 631 | 4 | 1 |
+| `carbon-server/src/features/containers/lifecycle.rs` | 602 | 0 | 0 |
+| `carbon-server/src/features/edge/tunnel.rs` | 599 | 3 | 1 |
+| `carbon-server/src/features/sites/wordpress.rs` | 580 | 2 | 0 |
+| `carbon-server/src/features/host/firewall_rules.rs` | 579 | 0 | 0 |
+| `carbon-server/src/features/backups/local.rs` | 564 | 4 | 0 |
+| `carbon-server/src/features/edge/tunnel_ops.rs` | 558 | 0 | 0 |
+| `carbon-server/src/features/sites/vhosts_options.rs` | 548 | 0 | 0 |
+| `carbon-server/src/features/containers/stacks.rs` | 540 | 1 | 0 |
+| `carbon-server/src/features/deploys/pipelines_handlers.rs` | 540 | 0 | 0 |
+| `carbon-server/src/features/observability/monitors.rs` | 537 | 1 | 0 |
+| `carbon-server/src/features/databases/engines.rs` | 508 | 1 | 0 |
 | `carbon-server/src/features/mcp/tokens.rs` | 503 | 11 | 1 |
-| `carbon-server/src/features/edge/certs.rs` | 491 | 9 | 1 |
 | `carbon-server/src/features/catalog/data.rs` | 486 | 0 | 0 |
-| `carbon-server/src/features/security/waf.rs` | 445 | 2 | 0 |
+| `carbon-server/src/features/identity/auth_handlers.rs` | 462 | 0 | 0 |
+| `carbon-server/src/features/databases/db_ops_users.rs` | 459 | 0 | 0 |
+| `carbon-server/src/features/edge/certs.rs` | 459 | 9 | 1 |
 | `carbon-server/src/features/mcp/approvals.rs` | 440 | 3 | 4 |
-| `carbon-server/src/features/mcp/oauth.rs` | 434 | 2 | 2 |
+| `carbon-server/src/features/mcp/tools_inputs.rs` | 434 | 0 | 0 |
+| `carbon-server/src/features/security/waf.rs` | 429 | 2 | 0 |
+| `carbon-server/src/features/edge/acme_proto.rs` | 425 | 0 | 0 |
 | `carbon-server/src/features/host/network.rs` | 424 | 3 | 0 |
+| `carbon-server/src/features/identity/auth_access.rs` | 417 | 0 | 0 |
+| `carbon-server/src/features/mcp/oauth.rs` | 414 | 2 | 2 |
 | `carbon-server/src/features/host/updater.rs` | 381 | 4 | 0 |
-| `carbon-server/src/features/security/tamper.rs` | 378 | 1 | 0 |
-| `carbon-server/src/features/host/packages.rs` | 371 | 4 | 0 |
-| `carbon-server/src/features/mcp/mod.rs` | 371 | 0 | 0 |
+| `carbon-server/src/features/mcp/mod.rs` | 374 | 0 | 0 |
 | `carbon-server/src/features/identity/totp.rs` | 368 | 9 | 0 |
-| `carbon-server/src/features/catalog/templates.rs` | 366 | 2 | 0 |
-| `carbon-server/src/features/backups/policies.rs` | 360 | 0 | 0 |
-| `carbon-server/src/features/host/cron.rs` | 349 | 1 | 0 |
+| `carbon-server/src/features/host/packages.rs` | 353 | 4 | 0 |
+| `carbon-server/src/features/catalog/templates.rs` | 349 | 2 | 0 |
+| `carbon-server/src/features/security/tamper.rs` | 349 | 1 | 0 |
 | `carbon-server/src/features/deploys/detect.rs` | 344 | 3 | 0 |
+| `carbon-server/src/features/edge/acme_handlers.rs` | 343 | 0 | 0 |
 | `carbon-server/src/features/mcp/exec.rs` | 339 | 8 | 0 |
-| `carbon-server/src/features/edge/profile.rs` | 337 | 2 | 0 |
-| `carbon-server/src/features/identity/sshkeys.rs` | 329 | 5 | 0 |
-| `carbon-server/src/features/mcp/pair.rs` | 327 | 1 | 1 |
-| `carbon-server/src/features/security/security_audit.rs` | 322 | 1 | 0 |
-| `carbon-server/src/features/host/files_trash.rs` | 314 | 0 | 0 |
+| `carbon-server/src/features/sites/nginx_render.rs` | 332 | 0 | 0 |
+| `carbon-server/src/features/backups/policies.rs` | 330 | 0 | 0 |
+| `carbon-server/src/features/mcp/pair.rs` | 322 | 1 | 1 |
+| `carbon-server/src/features/edge/profile.rs` | 321 | 2 | 0 |
+| `carbon-server/src/features/identity/sshkeys.rs` | 321 | 5 | 0 |
+| `carbon-server/src/features/host/cron.rs` | 314 | 1 | 0 |
 | `carbon-server/src/store/state_db.rs` | 311 | 2 | 2 |
-| `carbon-server/src/features/backups/migration.rs` | 302 | 1 | 0 |
-| `carbon-server/src/features/databases/engines_dump.rs` | 297 | 0 | 0 |
+| `carbon-server/src/features/security/security_audit.rs` | 308 | 1 | 0 |
+| `carbon-server/src/features/mcp/tools_support.rs` | 297 | 0 | 0 |
 | `carbon-server/src/features/observability/telemetry.rs` | 293 | 0 | 0 |
+| `carbon-server/src/features/host/files_trash.rs` | 288 | 0 | 0 |
+| `carbon-server/src/features/databases/engines_dump.rs` | 275 | 0 | 0 |
+| `carbon-server/src/features/backups/migration.rs` | 272 | 1 | 0 |
 | `carbon-server/src/app/cli.rs` | 270 | 0 | 0 |
 | `carbon-server/src/features/mcp/rest.rs` | 263 | 0 | 0 |
 | `carbon-server/src/platform/paths.rs` | 262 | 3 | 4 |
 | `carbon-server/src/features/edge/certs_pem.rs` | 253 | 0 | 0 |
-| `carbon-server/src/features/edge/publish.rs` | 241 | 3 | 0 |
 | `carbon-server/src/features/observability/metrics.rs` | 235 | 3 | 1 |
+| `carbon-server/src/features/edge/publish.rs` | 230 | 3 | 0 |
 | `carbon-server/src/features/mcp/policy.rs` | 229 | 1 | 1 |
-| `carbon-server/src/features/security/fail2ban.rs` | 226 | 1 | 0 |
+| `carbon-server/src/features/security/fail2ban.rs` | 220 | 1 | 0 |
 | `carbon-server/src/features/host/vpn.rs` | 219 | 1 | 0 |
 | `carbon-server/src/features/mcp/jobs.rs` | 217 | 0 | 1 |
-| `carbon-server/src/features/observability/journal.rs` | 215 | 0 | 0 |
-| `carbon-server/src/features/host/processes.rs` | 214 | 1 | 0 |
 | `carbon-server/src/platform/distro.rs` | 212 | 4 | 1 |
+| `carbon-server/src/features/host/processes.rs` | 211 | 1 | 0 |
 | `carbon-server/src/platform/docker_client.rs` | 209 | 2 | 0 |
-| `carbon-server/src/features/edge/dns_check.rs` | 202 | 1 | 0 |
+| `carbon-server/src/features/observability/journal.rs` | 208 | 0 | 0 |
 | `carbon-server/src/features/host/files_guard.rs` | 199 | 0 | 0 |
+| `carbon-server/src/features/edge/dns_check.rs` | 198 | 1 | 0 |
 | `carbon-server/src/features/host/terminal.rs` | 197 | 0 | 1 |
-| `carbon-server/src/features/security/ssh_hardening.rs` | 195 | 1 | 0 |
-| `carbon-server/src/features/containers/registries.rs` | 153 | 0 | 0 |
-| `carbon-server/src/features/sites/site_analytics.rs` | 151 | 1 | 0 |
-| `carbon-server/src/features/containers/logs.rs` | 150 | 0 | 0 |
-| `carbon-server/src/features/containers/log_rotation.rs` | 146 | 1 | 0 |
+| `carbon-server/src/features/security/ssh_hardening.rs` | 191 | 1 | 0 |
+| `carbon-server/src/features/containers/logs.rs` | 147 | 0 | 0 |
+| `carbon-server/src/features/containers/registries.rs` | 144 | 0 | 0 |
 | `carbon-server/src/features/containers/validate.rs` | 143 | 2 | 0 |
+| `carbon-server/src/features/sites/site_analytics.rs` | 143 | 1 | 0 |
+| `carbon-server/src/features/containers/log_rotation.rs` | 138 | 1 | 0 |
 | `carbon-server/src/features/observability/search.rs` | 137 | 1 | 0 |
-| `carbon-server/src/features/containers/images.rs` | 130 | 0 | 0 |
-| `carbon-server/src/features/host/hosts.rs` | 123 | 1 | 0 |
+| `carbon-server/src/features/host/hosts.rs` | 119 | 1 | 0 |
+| `carbon-server/src/features/containers/images.rs` | 116 | 0 | 0 |
 | `carbon-server/src/features/containers/mod.rs` | 107 | 0 | 0 |
 | `carbon-server/src/core/exec.rs` | 105 | 1 | 0 |
 | `carbon-server/src/features/observability/activity.rs` | 102 | 0 | 1 |
@@ -91,23 +102,23 @@
 | `carbon-server/src/app/router.rs` | 94 | 3 | 0 |
 | `carbon-server/src/features/host/mod.rs` | 87 | 0 | 0 |
 | `carbon-server/src/core/error.rs` | 85 | 1 | 0 |
-| `carbon-server/src/features/host/services.rs` | 80 | 0 | 0 |
+| `carbon-server/src/features/host/services.rs` | 83 | 0 | 0 |
 | `carbon-server/src/main.rs` | 77 | 0 | 0 |
 | `carbon-server/src/features/backups/mod.rs` | 67 | 0 | 0 |
 | `carbon-server/src/app/static_ui.rs` | 66 | 0 | 0 |
 | `carbon-server/src/app/health.rs` | 63 | 0 | 0 |
 | `carbon-server/src/features/observability/mod.rs` | 62 | 0 | 0 |
-| `carbon-server/src/features/edge/mod.rs` | 59 | 0 | 0 |
-| `carbon-server/src/features/sites/mod.rs` | 59 | 0 | 0 |
+| `carbon-server/src/features/edge/mod.rs` | 61 | 0 | 0 |
+| `carbon-server/src/features/sites/mod.rs` | 61 | 0 | 0 |
 | `carbon-server/src/features/databases/mod.rs` | 56 | 0 | 0 |
 | `carbon-server/src/app/middleware.rs` | 54 | 0 | 0 |
 | `carbon-server/src/core/validate.rs` | 52 | 2 | 0 |
-| `carbon-server/src/features/containers/networks.rs` | 52 | 0 | 0 |
-| `carbon-server/src/features/containers/volumes.rs` | 52 | 0 | 0 |
-| `carbon-server/src/features/deploys/mod.rs` | 48 | 0 | 0 |
+| `carbon-server/src/features/deploys/mod.rs` | 51 | 0 | 0 |
+| `carbon-server/src/features/containers/networks.rs` | 48 | 0 | 0 |
+| `carbon-server/src/features/containers/volumes.rs` | 48 | 0 | 0 |
 | `carbon-server/src/features/mcp/runbook.rs` | 48 | 0 | 0 |
 | `carbon-server/src/features/security/mod.rs` | 43 | 0 | 0 |
-| `carbon-server/src/features/identity/mod.rs` | 40 | 0 | 0 |
+| `carbon-server/src/features/identity/mod.rs` | 42 | 0 | 0 |
 | `carbon-server/src/app/tasks.rs` | 39 | 0 | 0 |
 | `carbon-server/src/core/time.rs` | 37 | 1 | 0 |
 | `carbon-server/src/core/log.rs` | 29 | 0 | 0 |

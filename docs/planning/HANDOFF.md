@@ -228,3 +228,28 @@ by appending.
 - **Docs cleanup:** Removed superseded `docs/planning/baseline/INVENTORY.md`,
   tightened `docs/README.md` & `docs/planning/README.md`, and updated
   `docs/ARCHITECTURE.md` and `docs/planning/TRACKER.md`.
+
+---
+
+## 2026-12-29 — Session 10 (Merge to main + final big splits, async exec, CarbonError, UI typing)
+
+- **Merged to `main`:** Fast-forwarded `refactor/module-based-reorg` → `main`
+  and deleted local branch. Merged 6 compatible Dependabot branches
+  (`libc 0.2.192`, `tokio 1.55.0`, `actions/checkout@v7`,
+  `actions/download-artifact@v8`, `actions/setup-node@v7`,
+  `actions/upload-artifact@v7`). Left 7 breaking major PRs unmerged on origin.
+- **Big backend splits:** Split `edge/acme.rs` (`2a8c66c`), `identity/auth.rs`
+  (`2a8c66c`), `sites/vhosts.rs` (`28a6c9c`), `deploys/pipelines.rs`
+  (`d8703a5`, incl. async `ssh-keygen` + `pipelines_lock` fix `219d506`), and
+  `mcp/tools.rs` (`4c74f63` — extracted `tools_inputs.rs` & `tools_support.rs`,
+  added `required_scope` unit test).
+- **Async exec & CarbonError:** Migrated direct blocking `Command::new` async
+  handlers (`processes`, `services`, `fail2ban`, `ssh_hardening`) onto
+  `core::exec::run_bounded` (`b4609b1`). Migrated **433** raw `"error":` JSON
+  literals across 53 files onto `core::error::CarbonError` (`35764f5`;
+  `raw_error_json_literals: 549 → 131`, net -1,372 LOC).
+- **Frontend (`f6be96c`):** Replaced **149** `catch (e: any)` with typed
+  `errMsg(unknown)` (`ui_explicit_any: 404 → 237`), added typed
+  `features/host/api.ts` and migrated all 5 host/system pages off direct
+  `api()` calls (`251 → 234`), split `AuthScreen.tsx` into `AuthShared` +
+  `SetupScreen` + `LoginScreen`, added `errMsg` unit test (7/7 Vitest).
