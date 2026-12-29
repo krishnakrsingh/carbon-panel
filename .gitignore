@@ -19,12 +19,9 @@
 # Carbon Panel build artifacts
 /carbon-server/target/
 /carbon-ui/node_modules/
+/carbon-ui/dist/
 /carbon-ui/tsconfig.tsbuildinfo
 /build/
-
-# Keep embedded UI bundle tracked
-!carbon-ui/dist/
-!carbon-ui/dist/**
 
 # Local runtime state & scratch space
 .tmp/

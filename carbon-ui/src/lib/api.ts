@@ -1,3 +1,7 @@
+import { ApiError } from '../shared/api/errors';
+
+export { ApiError };
+
 export interface TelemetrySnapshot {
   hostname: string;
   os_name: string;
@@ -90,10 +94,13 @@ export async function api<T = any>(url: string, opts: RequestInit = {}): Promise
   const ct = res.headers.get('content-type') || '';
   const data = ct.includes('application/json') ? await res.json() : await res.text();
   if (!res.ok) {
-    const err: any = new Error((data && (data.error || data.message)) || (typeof data === 'string' && data) || `HTTP ${res.status}`);
-    err.data = data; // structured payload (e.g. { totp_required: true }) for callers
-    err.status = res.status;
-    throw err;
+    const msg =
+      (data && typeof data === 'object' && ('error' in data || 'message' in data)
+        ? String((data as { error?: unknown; message?: unknown }).error ?? (data as { message?: unknown }).message)
+        : '') ||
+      (typeof data === 'string' && data) ||
+      `HTTP ${res.status}`;
+    throw new ApiError(msg, res.status, data);
   }
   return data as T;
 }

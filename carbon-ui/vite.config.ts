@@ -12,7 +12,12 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': 'http://127.0.0.1:18080',
+      '/api': { target: 'http://127.0.0.1:18080', ws: true },
+      '/mcp': 'http://127.0.0.1:18080',
+      '/livez': 'http://127.0.0.1:18080',
+      '/healthz': 'http://127.0.0.1:18080',
+      '/readyz': 'http://127.0.0.1:18080',
+      '/status': 'http://127.0.0.1:18080',
     },
   },
 });

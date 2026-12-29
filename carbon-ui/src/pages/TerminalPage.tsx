@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Maximize2, Minimize2, Plus, Trash2 } from 'lucide-react';
+import { Maximize2, Minimize2, Plus, Trash2, X } from 'lucide-react';
 import { Button, PageHeader, Panel } from '../components/UI';
 
 const DEFAULT_SNIPPETS = [
@@ -15,6 +15,7 @@ const SNIPPETS_KEY = 'carbon-terminal-snippets';
 
 export function TerminalPage() {
   const [ready, setReady] = useState(false);
+  const [loadErr, setLoadErr] = useState('');
   const [tabs, setTabs] = useState<{ id: string; label: string }[]>([]);
   const [active, setActive] = useState('');
   const [fontSize, setFontSize] = useState(13);
@@ -49,9 +50,23 @@ export function TerminalPage() {
     if (!document.querySelector('link[href="/vendor/xterm.css"]')) {
       const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/vendor/xterm.css'; document.head.appendChild(l);
     }
-    Promise.all([loadScript('/vendor/xterm.js'), loadScript('/vendor/addon-fit.js')]).then(() => { if (alive) setReady(true); });
+    Promise.all([loadScript('/vendor/xterm.js'), loadScript('/vendor/addon-fit.js')])
+      .then(() => { if (alive) setReady(true); })
+      .catch(() => { if (alive) setLoadErr('Failed to load bundled xterm.js assets from /vendor/.'); });
+    const ro = new ResizeObserver(() => {
+      Object.values(termMap.current).forEach((t) => {
+        try {
+          t.fit.fit();
+          if (t.ws.readyState === WebSocket.OPEN) {
+            t.ws.send(JSON.stringify({ type: 'resize', cols: t.term.cols, rows: t.term.rows }));
+          }
+        } catch {}
+      });
+    });
+    if (holderRef.current) ro.observe(holderRef.current);
     return () => {
       alive = false;
+      ro.disconnect();
       Object.values(termMap.current).forEach((t) => { try { t.ws.close(); t.term.dispose(); } catch {} });
     };
   }, []);
@@ -84,11 +99,25 @@ export function TerminalPage() {
     const resize = () => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows })); };
     ws.onopen = () => { resize(); term.focus(); };
     ws.onmessage = (ev) => term.write(ev.data instanceof ArrayBuffer ? new Uint8Array(ev.data) : ev.data);
+    ws.onerror = () => term.write('\r\n\x1b[31m[connection error]\x1b[0m\r\n');
     ws.onclose = () => term.write('\r\n\x1b[90m[session closed]\x1b[0m\r\n');
     term.onData((d: string) => { if (ws.readyState === WebSocket.OPEN) ws.send(d); });
     termMap.current[id] = { term, fit, ws, el };
     setTabs((p) => [...p, { id, label }]);
     setActive(id);
+  };
+
+  const closeTab = (id: string) => {
+    const entry = termMap.current[id];
+    if (entry) {
+      try { entry.ws.close(); entry.term.dispose(); entry.el.remove(); } catch {}
+      delete termMap.current[id];
+    }
+    setTabs((prev) => {
+      const next = prev.filter((t) => t.id !== id);
+      if (active === id) setActive(next[next.length - 1]?.id || '');
+      return next;
+    });
   };
 
   useEffect(() => { if (ready && tabs.length === 0) addTab(); }, [ready]);
@@ -196,23 +225,40 @@ export function TerminalPage() {
         title={
           <div className="flex flex-wrap gap-1">
             {tabs.map((t) => (
-              <button
+              <span
                 key={t.id}
-                onClick={() => setActive(t.id)}
-                className={`rounded-[5px] px-2.5 py-1 text-[12px] font-medium ${active === t.id ? 'bg-[#171717] text-white' : 'bg-[#f2f2f2] text-[#555] hover:text-[#171717]'}`}
+                className={`inline-flex items-center gap-1 rounded-[5px] text-[12px] font-medium ${active === t.id ? 'bg-[#171717] text-white' : 'bg-[#f2f2f2] text-[#555] hover:text-[#171717]'}`}
               >
-                {t.label}
-              </button>
+                <button
+                  type="button"
+                  onClick={() => setActive(t.id)}
+                  className="py-1 pl-2.5 pr-1"
+                >
+                  {t.label}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => closeTab(t.id)}
+                  title={`Close ${t.label}`}
+                  className="pr-1.5 opacity-70 hover:opacity-100"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
             ))}
           </div>
         }
         bodyClass="p-0"
         className={fullscreen ? 'flex flex-1 flex-col overflow-hidden' : ''}
       >
-        <div
-          ref={holderRef}
-          className={`w-full overflow-hidden bg-[#171717] p-2 ${fullscreen ? 'flex-1 min-h-[400px]' : 'h-[520px]'}`}
-        />
+        {loadErr ? (
+          <div className="p-6 text-center text-[13px] text-[#c50000]">{loadErr}</div>
+        ) : (
+          <div
+            ref={holderRef}
+            className={`w-full overflow-hidden bg-[#171717] p-2 ${fullscreen ? 'flex-1 min-h-[400px]' : 'h-[520px]'}`}
+          />
+        )}
       </Panel>
     </div>
   );

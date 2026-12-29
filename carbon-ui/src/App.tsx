@@ -1,38 +1,48 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Activity,
-  Archive,
   Bell,
-  Bot,
   Box,
-  Clock,
-  Cpu,
-  Database,
   ExternalLink,
   FolderOpen,
-  GitBranch,
-  Globe,
   Keyboard,
   LayoutDashboard,
-  LayoutTemplate,
   Menu,
   Moon,
-  Package,
-  ScrollText,
   Search,
   Server,
-  Settings,
-  ShieldCheck,
   Store,
   Sun,
   TerminalSquare,
-  Wifi,
   X,
 } from 'lucide-react';
-import { api, setAuthExpiredHandler, type PageId, type TelemetrySnapshot, type ToastItem } from './lib/api';
+import { api, setAuthExpiredHandler, type PageId, type ToastItem } from './lib/api';
 import { StatusDot, ToastStack } from './components/UI';
 import { LoginScreen, SetupScreen, type SetupCompletion } from './components/AuthScreen';
-import type { HistoryPoint } from './pages/Overview';
+import { ErrorBoundary } from './app/ErrorBoundary';
+import { NAV_GROUPS } from './app/nav';
+import { navigateToPage, readCurrentPage } from './app/router';
+import { useTelemetryStream } from './app/useTelemetryStream';
+
+interface NotificationItem {
+  id: string;
+  title: string;
+  detail: string;
+  read?: boolean;
+}
+
+interface RemoteHost {
+  id: string;
+  name: string;
+  url: string;
+}
+
+interface VersionInfo {
+  current?: string;
+  latest?: string;
+  update_available?: boolean;
+  notes?: string;
+  release_url?: string;
+}
 
 // Route-level code splitting: each page is its own chunk so the initial
 // bundle stays small on slow links / low-power boards.
@@ -58,58 +68,6 @@ const TerminalPage = React.lazy(() => import('./pages/TerminalPage').then((m) =>
 const DomainsPage = React.lazy(() => import('./pages/DomainsPage').then((m) => ({ default: m.DomainsPage })));
 const SecurityPage = React.lazy(() => import('./pages/SecurityPage').then((m) => ({ default: m.SecurityPage })));
 const MonitorsPage = React.lazy(() => import('./pages/MonitorsPage').then((m) => ({ default: m.MonitorsPage })));
-
-const NAV_GROUPS: { label: string; items: { id: PageId; label: string; icon: React.ComponentType<any> }[] }[] = [
-  {
-    label: 'Core',
-    items: [
-      { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-      { id: 'sites', label: 'Websites', icon: LayoutTemplate },
-      { id: 'apps', label: 'App Store', icon: Store },
-      { id: 'containers', label: 'Containers', icon: Box },
-      { id: 'databases', label: 'Databases', icon: Database },
-    ],
-  },
-  {
-    label: 'Deploy & Edge',
-    items: [
-      { id: 'deploys', label: 'Deployments', icon: GitBranch },
-      { id: 'tunnels', label: 'Domains & Tunnels', icon: Globe },
-      { id: 'monitors', label: 'Uptime Monitors', icon: Activity },
-    ],
-  },
-  {
-    label: 'System',
-    items: [
-      { id: 'security', label: 'Security Center', icon: ShieldCheck },
-      { id: 'processes', label: 'Processes', icon: Cpu },
-      { id: 'logs', label: 'System Logs', icon: ScrollText },
-      { id: 'firewall', label: 'Firewall & Ports', icon: ShieldCheck },
-      { id: 'services', label: 'Services', icon: Server },
-      { id: 'packages', label: 'Packages & Power', icon: Package },
-    ],
-  },
-  {
-    label: 'Storage & Tools',
-    items: [
-      { id: 'files', label: 'Files', icon: FolderOpen },
-      { id: 'backups', label: 'Backups', icon: Archive },
-      { id: 'terminal', label: 'Terminal', icon: TerminalSquare },
-      { id: 'cron', label: 'Cron Jobs', icon: Clock },
-    ],
-  },
-  {
-    label: 'Admin',
-    items: [
-      { id: 'hardware', label: 'Hardware & Wi-Fi', icon: Wifi },
-      { id: 'agents', label: 'AI Agents', icon: Bot },
-      { id: 'activity', label: 'Activity', icon: Activity },
-      { id: 'settings', label: 'Settings', icon: Settings },
-    ],
-  },
-];
-
-const ALL_NAV = NAV_GROUPS.flatMap((g) => g.items.map((i) => ({ ...i, group: g.label })));
 
 export function App() {
   const [authReady, setAuthReady] = useState(false);
@@ -137,16 +95,16 @@ export function App() {
     cloudflare_enabled: false,
   });
 
-  const [page, setPage] = useState<PageId>('overview');
+  const [page, setPage] = useState<PageId>(() => readCurrentPage());
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState('');
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
-  const [notifs, setNotifs] = useState<any[]>([]);
-  const [remoteHosts, setRemoteHosts] = useState<any[]>([]);
+  const [notifs, setNotifs] = useState<NotificationItem[]>([]);
+  const [remoteHosts, setRemoteHosts] = useState<RemoteHost[]>([]);
   const [hostsOpen, setHostsOpen] = useState(false);
-  const [versionInfo, setVersionInfo] = useState<any>(null);
+  const [versionInfo, setVersionInfo] = useState<VersionInfo | null>(null);
   const [updateOpen, setUpdateOpen] = useState(false);
   const [searchHits, setSearchHits] = useState<{ kind: string; label: string; detail: string; page: PageId }[]>([]);
   const [darkMode, setDarkMode] = useState<boolean>(() => {
@@ -185,9 +143,13 @@ export function App() {
     return () => clearTimeout(t);
   }, [cmdOpen, cmdQuery, user]);
 
-  const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
-  const [history, setHistory] = useState<HistoryPoint[]>([]);
-  const lastNet = useRef<{ t: number; rx: number; tx: number } | null>(null);
+  const { telemetry, history } = useTelemetryStream(!!user);
+
+  useEffect(() => {
+    const onPop = () => setPage(readCurrentPage());
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
 
   const toast = useCallback((message: string, kind: 'ok' | 'err' = 'ok') => {
     const id = Date.now() + Math.random();
@@ -228,39 +190,10 @@ export function App() {
 
   useEffect(() => {
     if (!user) return;
-    const onSnap = (snap: TelemetrySnapshot) => {
-      setTelemetry(snap);
-      const now = Date.now();
-      let rx = 0;
-      let tx = 0;
-      if (lastNet.current) {
-        const dt = Math.max((now - lastNet.current.t) / 1000, 0.5);
-        rx = Math.max(0, (snap.net_rx_bytes - lastNet.current.rx) / dt);
-        tx = Math.max(0, (snap.net_tx_bytes - lastNet.current.tx) / dt);
-      }
-      lastNet.current = { t: now, rx: snap.net_rx_bytes, tx: snap.net_tx_bytes };
-      const memPct = snap.memory.total_kb ? (snap.memory.used_kb / snap.memory.total_kb) * 100 : 0;
-      const time = new Date(now).toLocaleTimeString([], { hour12: false, minute: '2-digit', second: '2-digit' });
-      setHistory((prev) => [...prev.slice(-149), { time, cpu: snap.cpu_percent, mem: memPct, rx, tx }]);
-    };
-
-    const es = new EventSource('/api/telemetry/stream', { withCredentials: true });
-    es.onmessage = (ev) => {
-      try { onSnap(JSON.parse(ev.data)); } catch {}
-    };
-    return () => es.close();
+    api<VersionInfo>('/api/system/version').then(setVersionInfo).catch(() => {});
+    api<NotificationItem[]>('/api/notifications').then((d) => setNotifs(Array.isArray(d) ? d : [])).catch(() => {});
+    api<{ hosts?: RemoteHost[] }>('/api/hosts').then((d) => setRemoteHosts(Array.isArray(d?.hosts) ? d.hosts : [])).catch(() => {});
   }, [user]);
-
-  useEffect(() => {
-    if (!user) return;
-    api<any>('/api/system/version').then(setVersionInfo).catch(() => {});
-  }, [user]);
-
-  useEffect(() => {
-    if (!user) return;
-    api<any[]>('/api/notifications').then((d) => setNotifs(Array.isArray(d) ? d : [])).catch(() => {});
-    api<any>('/api/hosts').then((d) => setRemoteHosts(Array.isArray(d?.hosts) ? d.hosts : [])).catch(() => {});
-  }, [user, page]);
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -311,6 +244,7 @@ export function App() {
 
   const jump = (p: PageId) => {
     setPage(p);
+    navigateToPage(p);
     setSidebarOpen(false);
     setCmdOpen(false);
   };
@@ -326,12 +260,13 @@ export function App() {
       });
       setUser(res.username || loginUser.trim());
       refreshProfile();
-    } catch (err: any) {
-      if (err.data?.totp_required) {
+    } catch (err: unknown) {
+      const e = err as { data?: { totp_required?: boolean }; message?: string };
+      if (e.data?.totp_required) {
         setNeedTotp(true);
         setLoginErr('Two-factor enabled: enter the 6-digit authenticator code (or a recovery code).');
       } else {
-        setLoginErr(err.message || 'Invalid credentials');
+        setLoginErr(e.message || 'Invalid credentials');
       }
     } finally {
       setLoginBusy(false);
@@ -370,8 +305,9 @@ export function App() {
         username: res.username || setupUser.trim(),
         restartRequired: res.restart_required !== false,
       });
-    } catch (err: any) {
-      setSetupErr(err.message || 'Setup failed');
+    } catch (err: unknown) {
+      const e = err as { message?: string };
+      setSetupErr(e.message || 'Setup failed');
     } finally {
       setSetupBusy(false);
     }
@@ -634,6 +570,7 @@ export function App() {
               </button>
             </div>
           )}
+          <ErrorBoundary resetKey={page}>
           <React.Suspense fallback={<div className="py-10 text-center text-[13px] text-[#8f8f8f]">Loading…</div>}>
           {page === 'overview' && <OverviewPage telemetry={telemetry} history={history} onJump={jump} />}
           {page === 'apps' && <AppStorePage toast={toast} onJump={jump} />}
@@ -658,6 +595,7 @@ export function App() {
           {page === 'settings' && <SettingsPage toast={toast} onProfileChange={refreshProfile} />}
           {page === 'sites' && <SitesPage toast={toast} />}
           </React.Suspense>
+          </ErrorBoundary>
         </main>
       </div>
 
@@ -669,7 +607,7 @@ export function App() {
           ['containers', 'Docker', Box],
           ['files', 'Files', FolderOpen],
           ['terminal', 'Shell', TerminalSquare],
-        ] as [PageId, string, React.ComponentType<any>][]).map(([id, label, Icon]) => (
+        ] as [PageId, string, React.ComponentType<{ className?: string }>][]).map(([id, label, Icon]) => (
           <button
             key={id}
             onClick={() => jump(id)}
