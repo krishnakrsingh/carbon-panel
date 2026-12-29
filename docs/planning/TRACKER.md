@@ -7,15 +7,15 @@
 
 | | |
 |---|---|
-| Active phase | **Phase 0 — Safety net: DONE** → next Phase 1 |
+| Active phase | **Phase 1 — Pure moves** |
 | Active task | none |
-| Next task | `E1.1` — create skeleton folders `app/ core/ platform/ store/ features/` (both sides) |
+| Next task | `E1.3` — move `auth.rs`+`totp.rs`+`sshkeys.rs` → `features/identity/` |
 | Blockers | none |
-| Tree state | green — full baseline gate passed at `f271d1c` (see verification log) |
+| Tree state | green — 175 tests, clippy clean, inventory 234/104/13 unchanged after E1.1+E1.2 |
 
-> **Next exact step:** E1.1 skeleton `mod.rs` files only, commit, then E1.2
-> moves (`log.rs`, `paths.rs`, `state_db.rs`, `ui.rs`) with G-RUST+G-INV.
-> Use `git mv`; no logic edits in move commits.
+> **Next exact step:** E1.3 identity move via `git mv` + `features/identity/mod.rs`
+> + crate-root re-export shim in `main.rs` (pattern from E1.2); G-RUST + regen
+> inventory (paths column only) + commit. Then E1.4 containers/catalog.
 
 ## Task board
 
@@ -27,7 +27,10 @@
 - [x] `E0.5` Drift check = `route_inventory.py --check` (warn-only now; blocking CI in E6.1)
 
 ### Phase 1 — Pure moves (see REORG_PLAN.md E1.1–E1.16)
-- [ ] not started
+- [x] `E1.1` Skeleton `app/ core/ platform/ store/ features/` (+ `mod.rs` doc headers)
+- [x] `E1.2` `log.rs`→`core/`, `paths.rs`→`platform/`, `state_db.rs`→`store/`, `ui.rs`→`app/static_ui.rs` (rust-embed path verified by full test compile)
+- [ ] `E1.3` identity move ← **NEXT**
+- [ ] `E1.4`–`E1.16` remaining moves
 
 ### Phase 2 — Router & state ownership (E2.1–E2.6) 🔴
 - [ ] not started
@@ -65,7 +68,8 @@
 | Commit | Task | Summary |
 |--------|------|---------|
 | `14532c2` | E0.1 | `docs(planning): module reorg plan, tracker, ADRs, file map (E0.1)` |
-| *(this commit)* | E0.2–E0.5 | `chore(p0): golden API inventory + scanner, baseline verification (E0.2–E0.5)` |
+| `759fd58` | E0.2–E0.5 | `chore(p0): golden API inventory + scanner, baseline verification (E0.2–E0.5)` |
+| *(this commit)* | E1.1+E1.2 | `refactor(p1): skeleton modules + move kernel files (log/paths/state_db/ui)` — gate: fmt ✓ clippy ✓ test 175 ✓ inventory counts unchanged (paths only) |
 
 ## Resume checklist (copy into every HANDOFF entry)
 

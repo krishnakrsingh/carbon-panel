@@ -18,7 +18,6 @@ mod fail2ban;
 mod files;
 mod hosts;
 mod journal;
-mod log;
 mod mcp;
 mod metrics;
 mod migration;
@@ -26,7 +25,6 @@ mod monitors;
 mod network;
 mod notifications;
 mod packages;
-mod paths;
 mod processes;
 mod profile;
 mod publish;
@@ -37,17 +35,30 @@ mod site_analytics;
 mod sites;
 mod ssh_hardening;
 mod sshkeys;
-mod state_db;
 mod tamper;
 mod telemetry;
 mod terminal;
 mod totp;
 mod tunnel;
-mod ui;
 mod updater;
 mod vpn;
 mod waf;
 mod wordpress;
+
+// Reorganisation Phase 1: kernel modules live in app/core/platform/store.
+// Re-exported at the crate root so existing `crate::log::` / `crate::paths::`
+// / `crate::state_db::` / `crate::ui::` call sites stay untouched during the
+// moves; Phase 2 rewires them to the owning modules directly.
+mod app;
+mod core;
+mod features;
+mod platform;
+mod store;
+
+pub(crate) use app::static_ui as ui;
+pub(crate) use core::log;
+pub(crate) use platform::paths;
+pub(crate) use store::state_db;
 
 use axum::{
     body::Body,

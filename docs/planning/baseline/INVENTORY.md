@@ -5,7 +5,7 @@
 - REST routes: **234**
 - MCP tools: **104**
 - MCP resources/templates: **13**
-- Rust files scanned: **62**
+- Rust files scanned: **67**
 
 ## REST routes
 
@@ -386,7 +386,7 @@
 | `carbon-server/src/files.rs` | 1261 | 4 |
 | `carbon-server/src/db_ops.rs` | 1231 | 4 |
 | `carbon-server/src/tunnel.rs` | 1196 | 3 |
-| `carbon-server/src/main.rs` | 1014 | 0 |
+| `carbon-server/src/main.rs` | 1025 | 0 |
 | `carbon-server/src/network.rs` | 1000 | 3 |
 | `carbon-server/src/backups.rs` | 908 | 4 |
 | `carbon-server/src/catalog.rs` | 845 | 2 |
@@ -416,7 +416,7 @@
 | `carbon-server/src/migration.rs` | 302 | 1 |
 | `carbon-server/src/telemetry.rs` | 293 | 0 |
 | `carbon-server/src/mcp/rest.rs` | 254 | 0 |
-| `carbon-server/src/paths.rs` | 254 | 3 |
+| `carbon-server/src/platform/paths.rs` | 254 | 3 |
 | `carbon-server/src/metrics.rs` | 235 | 3 |
 | `carbon-server/src/mcp/policy.rs` | 233 | 1 |
 | `carbon-server/src/fail2ban.rs` | 232 | 1 |
@@ -426,7 +426,7 @@
 | `carbon-server/src/journal.rs` | 215 | 0 |
 | `carbon-server/src/processes.rs` | 214 | 1 |
 | `carbon-server/src/distro.rs` | 212 | 4 |
-| `carbon-server/src/state_db.rs` | 203 | 2 |
+| `carbon-server/src/store/state_db.rs` | 203 | 2 |
 | `carbon-server/src/dns_check.rs` | 202 | 1 |
 | `carbon-server/src/ssh_hardening.rs` | 195 | 1 |
 | `carbon-server/src/terminal.rs` | 195 | 0 |
@@ -436,6 +436,11 @@
 | `carbon-server/src/activity.rs` | 111 | 0 |
 | `carbon-server/src/mcp/undo.rs` | 101 | 0 |
 | `carbon-server/src/services.rs` | 80 | 0 |
-| `carbon-server/src/ui.rs` | 61 | 0 |
+| `carbon-server/src/app/static_ui.rs` | 61 | 0 |
 | `carbon-server/src/mcp/runbook.rs` | 48 | 0 |
-| `carbon-server/src/log.rs` | 33 | 0 |
+| `carbon-server/src/core/log.rs` | 33 | 0 |
+| `carbon-server/src/app/mod.rs` | 6 | 0 |
+| `carbon-server/src/core/mod.rs` | 5 | 0 |
+| `carbon-server/src/platform/mod.rs` | 5 | 0 |
+| `carbon-server/src/store/mod.rs` | 5 | 0 |
+| `carbon-server/src/features/mod.rs` | 4 | 0 |
