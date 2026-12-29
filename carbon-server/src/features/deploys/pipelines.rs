@@ -1586,6 +1586,7 @@ pub async fn create_deploy(Json(req): Json<CreateDeployRequest>) -> impl IntoRes
                 .into_response();
         }
     }
+    let _guard = pipelines_lock().lock().unwrap_or_else(|e| e.into_inner());
     let mut list = load_pipelines();
     if list.len() >= 200 {
         return (
@@ -1679,6 +1680,7 @@ pub async fn update_deploy(
     AxumPath(id): AxumPath<String>,
     Json(req): Json<UpdateDeployRequest>,
 ) -> impl IntoResponse {
+    let _guard = pipelines_lock().lock().unwrap_or_else(|e| e.into_inner());
     let mut list = load_pipelines();
     let Some(pos) = list.iter().position(|p| p.id == id) else {
         return (
@@ -1787,6 +1789,7 @@ pub async fn update_deploy(
 }
 
 pub async fn delete_deploy(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+    let _guard = pipelines_lock().lock().unwrap_or_else(|e| e.into_inner());
     let mut list = load_pipelines();
     let before = list.len();
     list.retain(|p| p.id != id);
@@ -2591,7 +2594,8 @@ pub async fn rollback_by_id(id: &str) -> Result<DeployPipeline, String> {
     list[pos].last_status = Some(status);
     list[pos].last_log = Some(log);
     let updated = list[pos].clone();
-    save_pipelines(&list)?;
+    drop(list);
+    persist_pipeline_result(&updated);
     crate::features::observability::activity::record("deploy.rollback", &updated.name, "ok");
     Ok(updated)
 }

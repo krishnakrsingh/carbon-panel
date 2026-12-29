@@ -3356,3 +3356,25 @@ impl ServerHandler for CarbonMcp {
         Ok(ReadResourceResult::new(contents).into())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::required_scope;
+
+    #[test]
+    fn required_scope_enforces_least_privilege() {
+        assert_eq!(required_scope("whoami"), None);
+        assert_eq!(required_scope("list_containers"), Some("read"));
+        assert_eq!(required_scope("read_file"), Some("files"));
+        assert_eq!(required_scope("write_file"), Some("files"));
+        assert_eq!(required_scope("delete_path"), Some("files"));
+        assert_eq!(required_scope("trigger_deploy"), Some("deploy"));
+        assert_eq!(required_scope("create_database"), Some("deploy"));
+        assert_eq!(required_scope("delete_backup"), Some("deploy"));
+        assert_eq!(required_scope("run_command"), Some("exec"));
+        assert_eq!(required_scope("start_job"), Some("exec"));
+        assert_eq!(required_scope("system_power"), Some("admin"));
+        assert_eq!(required_scope("signal_process"), Some("admin"));
+        assert_eq!(required_scope("apply_firewall_rule"), Some("admin"));
+    }
+}
