@@ -105,3 +105,12 @@ rejected: without the snapshot and folder structure, a mid-split stoppage
 leaves an unreviewable tree.
 **Consequences:** If a session dies mid-Phase-3 task, the fallback is always
 "revert to last green commit" — which Phase 0–2 guarantee exists.
+
+**Amendment (2026-12-29, operator instruction "hardest stuff done first"):**
+Phase order is overridden — foundational-hard work is pulled forward:
+(1) finish Phase 1 backend moves (prerequisite scaffolding, mechanical),
+(2) Phase 2 🔴 next — kill both global-state smuggles (`profile::GLOBAL_AUTH`,
+`mcp::init/state()`) and extract `app/` assembly, (3) Phase 3 god-file splits
+starting with the Docker client extraction. Frontend moves/typing (E1.14+,
+Phase 5) defer behind backend foundations. Phase 0's golden inventory remains
+the non-negotiable precondition that makes hardest-first safe.

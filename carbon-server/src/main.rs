@@ -1,6 +1,5 @@
 mod acme;
 mod activity;
-mod auth;
 mod backups;
 mod catalog;
 mod certs;
@@ -34,11 +33,9 @@ mod services;
 mod site_analytics;
 mod sites;
 mod ssh_hardening;
-mod sshkeys;
 mod tamper;
 mod telemetry;
 mod terminal;
-mod totp;
 mod tunnel;
 mod updater;
 mod vpn;
@@ -57,6 +54,9 @@ mod store;
 
 pub(crate) use app::static_ui as ui;
 pub(crate) use core::log;
+pub(crate) use features::identity::auth;
+pub(crate) use features::identity::sshkeys;
+pub(crate) use features::identity::totp;
 pub(crate) use platform::paths;
 pub(crate) use store::state_db;
 
