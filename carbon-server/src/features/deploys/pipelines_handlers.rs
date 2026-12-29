@@ -196,7 +196,8 @@ pub async fn create_deploy(Json(req): Json<CreateDeployRequest>) -> impl IntoRes
             return crate::core::error::CarbonError::bad_request(e).into_response();
         }
     }
-    let _guard = pipelines_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = pipelines_lock();
+    let _guard = _lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = load_pipelines();
     if list.len() >= 200 {
         return crate::core::error::CarbonError::bad_request("deploy pipeline limit reached (200)")
@@ -283,7 +284,8 @@ pub async fn update_deploy(
     AxumPath(id): AxumPath<String>,
     Json(req): Json<UpdateDeployRequest>,
 ) -> impl IntoResponse {
-    let _guard = pipelines_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = pipelines_lock();
+    let _guard = _lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = load_pipelines();
     let Some(pos) = list.iter().position(|p| p.id == id) else {
         return crate::core::error::CarbonError::not_found("pipeline not found").into_response();
@@ -373,7 +375,8 @@ pub async fn update_deploy(
 }
 
 pub async fn delete_deploy(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
-    let _guard = pipelines_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = pipelines_lock();
+    let _guard = _lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = load_pipelines();
     let before = list.len();
     list.retain(|p| p.id != id);

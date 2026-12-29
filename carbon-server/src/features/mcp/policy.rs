@@ -2,12 +2,7 @@
 //! MCP session tracker.
 
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::HashMap,
-    net::IpAddr,
-    path::PathBuf,
-    sync::Mutex,
-};
+use std::{collections::HashMap, net::IpAddr, path::PathBuf, sync::Mutex};
 
 #[allow(dead_code)]
 fn default_mode() -> String {

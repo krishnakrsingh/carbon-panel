@@ -16,10 +16,11 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::Mutex,
 };
 
-pub(super) static SITES_LOCK: Mutex<()> = Mutex::new(());
+pub(super) fn sites_lock() -> std::sync::Arc<std::sync::Mutex<()>> {
+    crate::platform::paths::named_lock("sites-vhosts")
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SiteSsl {
@@ -211,7 +212,8 @@ pub fn refresh_all_site_configs() -> usize {
 /// flips, which must be idempotent — previously every re-publish failed
 /// with "site already exists". Returns the stored site.
 pub fn upsert_proxy_site(name: &str, domains: Vec<String>, proxy_to: &str) -> Result<Site, String> {
-    let _guard = SITES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = sites_lock();
+    let _guard = _lock.lock().unwrap_or_else(|e| e.into_inner());
     let slug = slugify(name);
     let mut sites = load_sites();
     if let Some(pos) = sites
@@ -279,7 +281,8 @@ fn remove_site_config(name: &str) {
 /// Delete a site by id (registry + vhost file + reload). Used by preview
 /// teardown (DEP-04) where the site is ephemeral.
 pub fn delete_site_by_id(id: &str) -> Result<String, String> {
-    let _guard = SITES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = sites_lock();
+    let _guard = _lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut sites = load_sites();
     let Some(pos) = sites.iter().position(|s| s.id == id) else {
         return Err("site not found".to_string());
@@ -406,7 +409,8 @@ pub async fn create_site(Json(body): Json<CreateSiteBody>) -> impl IntoResponse 
                 .into_response(),
         };
 
-    let _guard = SITES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = sites_lock();
+    let _guard = _lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut sites = load_sites();
     if sites.iter().any(|s| s.name == name) {
         return (
@@ -526,7 +530,8 @@ pub async fn upsert_static_site(
             }
         }
         Some(prev) => {
-            let _guard = SITES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let _lock = sites_lock();
+            let _guard = _lock.lock().unwrap_or_else(|e| e.into_inner());
             let mut sites = load_sites();
             let Some(pos) = sites.iter().position(|x| x.id == prev.id) else {
                 return Err("site vanished during update".to_string());
@@ -556,7 +561,8 @@ pub async fn upsert_static_site(
 }
 
 pub async fn site_action(AxumPath((id, action)): AxumPath<(String, String)>) -> impl IntoResponse {
-    let _guard = SITES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = sites_lock();
+    let _guard = _lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut sites = load_sites();
     let Some(pos) = sites.iter().position(|s| s.id == id) else {
         return crate::core::error::CarbonError::not_found("site not found").into_response();
@@ -663,7 +669,8 @@ pub async fn update_site_config(
     }
 
     let result = tokio::task::spawn_blocking(move || -> Result<String, String> {
-        let _guard = SITES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _lock = sites_lock();
+        let _guard = _lock.lock().unwrap_or_else(|e| e.into_inner());
         let site = load_sites()
             .into_iter()
             .find(|s| s.id == id)
@@ -724,7 +731,8 @@ pub async fn update_site_config(
 /// vhost, run `nginx -t` and reload. Rolls back both the vhost file and the
 /// registry entry if Nginx rejects the config. Used by ACME issuance/renewal.
 pub fn apply_site_ssl(site_id: &str, cert_path: &str, key_path: &str) -> Result<String, String> {
-    let _guard = SITES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = sites_lock();
+    let _guard = _lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut sites = load_sites();
     let Some(pos) = sites.iter().position(|s| s.id == site_id) else {
         return Err("site not found".into());

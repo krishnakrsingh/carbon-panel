@@ -354,11 +354,7 @@ pub async fn token_exchange(
     let code_verifier = f.get("code_verifier").map(|s| s.as_str()).unwrap_or("");
     let now = now_secs();
     let matched = {
-        let mut list = state
-            .oauth
-            .codes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut list = state.oauth.codes.lock().unwrap_or_else(|e| e.into_inner());
         let mut found = None;
         for c in list.iter_mut() {
             if !c.used && c.expires_epoch >= now && c.code == code_param {

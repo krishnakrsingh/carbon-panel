@@ -178,7 +178,9 @@ impl CarbonMcp {
         Parameters(input): Parameters<FirewallRuleInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "admin");
-        approval_gate!(self.state, auth,
+        approval_gate!(
+            self.state,
+            auth,
             "apply_firewall_rule",
             &format!(
                 "{} {}/{} src={:?} dir={:?} dry={:?}",
@@ -190,7 +192,9 @@ impl CarbonMcp {
                 input.dry_run
             )
         );
-        audit(&self.state, &auth,
+        audit(
+            &self.state,
+            &auth,
             "apply_firewall_rule",
             &format!(
                 "{} {}/{} dry_run={}",
@@ -500,11 +504,15 @@ impl CarbonMcp {
         Parameters(input): Parameters<DatabaseNameInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
-        approval_gate!(self.state, auth,
+        approval_gate!(
+            self.state,
+            auth,
             "create_database",
             &format!("{}:{}", input.id, input.name)
         );
-        audit(&self.state, &auth,
+        audit(
+            &self.state,
+            &auth,
             "create_database",
             &format!("{} {}", input.id, input.name),
         );
@@ -529,11 +537,15 @@ impl CarbonMcp {
         Parameters(input): Parameters<DatabaseNameInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
-        approval_gate!(self.state, auth,
+        approval_gate!(
+            self.state,
+            auth,
             "drop_database",
             &format!("{}:{}", input.id, input.name)
         );
-        audit(&self.state, &auth,
+        audit(
+            &self.state,
+            &auth,
             "drop_database",
             &format!("{} {}", input.id, input.name),
         );
@@ -572,11 +584,15 @@ impl CarbonMcp {
         Parameters(input): Parameters<PublishStackInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
-        approval_gate!(self.state, auth,
+        approval_gate!(
+            self.state,
+            auth,
             "publish_stack_site",
             &format!("{} {}:{}", input.id, input.domain, input.port)
         );
-        audit(&self.state, &auth,
+        audit(
+            &self.state,
+            &auth,
             "publish_stack_site",
             &format!("{} {}", input.id, input.domain),
         );
@@ -756,7 +772,9 @@ impl CarbonMcp {
         Parameters(input): Parameters<RenameInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "files");
-        audit(&self.state, &auth,
+        audit(
+            &self.state,
+            &auth,
             "move_path",
             &format!("{} -> {}", input.from, input.to),
         );
@@ -798,7 +816,9 @@ impl CarbonMcp {
         Parameters(input): Parameters<BulkDeleteInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "files");
-        audit(&self.state, &auth,
+        audit(
+            &self.state,
+            &auth,
             "bulk_delete",
             &format!("{} path(s)", input.paths.len()),
         );
@@ -818,7 +838,9 @@ impl CarbonMcp {
         Parameters(input): Parameters<ChmodInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "files");
-        audit(&self.state, &auth,
+        audit(
+            &self.state,
+            &auth,
             "chmod_path",
             &format!("{} {}", input.mode, input.path),
         );
@@ -887,7 +909,9 @@ impl CarbonMcp {
         Parameters(input): Parameters<ComposeDeployInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
-        approval_gate!(self.state, auth,
+        approval_gate!(
+            self.state,
+            auth,
             "compose_up",
             &format!("stack {} yaml_len={}", input.name, input.yaml.len())
         );
@@ -931,7 +955,9 @@ impl CarbonMcp {
         Parameters(input): Parameters<ContainerCreateInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
-        approval_gate!(self.state, auth,
+        approval_gate!(
+            self.state,
+            auth,
             "create_container",
             &format!("{} {}", input.name, input.image)
         );
@@ -961,11 +987,15 @@ impl CarbonMcp {
         Parameters(input): Parameters<ContainerActionInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
-        approval_gate!(self.state, auth,
+        approval_gate!(
+            self.state,
+            auth,
             "container_action",
             &format!("{} {}", input.id, input.action)
         );
-        audit(&self.state, &auth,
+        audit(
+            &self.state,
+            &auth,
             "container_action",
             &format!("{} {}", input.action, input.id),
         );
@@ -988,7 +1018,9 @@ impl CarbonMcp {
         Parameters(input): Parameters<ServiceActionInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
-        audit(&self.state, &auth,
+        audit(
+            &self.state,
+            &auth,
             "service_action",
             &format!("{} {}", input.action, input.name),
         );
@@ -1011,7 +1043,9 @@ impl CarbonMcp {
         Parameters(input): Parameters<DeployCreateInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
-        approval_gate!(self.state, auth,
+        approval_gate!(
+            self.state,
+            auth,
             "create_deploy_pipeline",
             &format!("{} {}", input.name, input.repo_url)
         );
@@ -1138,7 +1172,9 @@ impl CarbonMcp {
         Parameters(input): Parameters<BackupCreateInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "deploy");
-        audit(&self.state, &auth,
+        audit(
+            &self.state,
+            &auth,
             "create_backup",
             input.target.as_deref().unwrap_or("config"),
         );
@@ -1386,7 +1422,12 @@ impl CarbonMcp {
 
         match outcome {
             Ok(outcome) => {
-                audit(&self.state, &auth, "run_command", &truncate(&input.command, 160));
+                audit(
+                    &self.state,
+                    &auth,
+                    "run_command",
+                    &truncate(&input.command, 160),
+                );
                 let failed = outcome.timed_out || outcome.exit_code != Some(0);
                 let value = serde_json::to_value(&outcome).unwrap_or(serde_json::Value::Null);
                 let mut result = CallToolResult::structured(value);
@@ -1411,11 +1452,18 @@ impl CarbonMcp {
         Parameters(input): Parameters<PidSignalInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "admin");
-        approval_gate!(self.state, auth,
+        approval_gate!(
+            self.state,
+            auth,
             "signal_process",
             &format!("pid {} sig={:?}", input.pid, input.signal)
         );
-        audit(&self.state, &auth, "signal_process", &format!("pid {}", input.pid));
+        audit(
+            &self.state,
+            &auth,
+            "signal_process",
+            &format!("pid {}", input.pid),
+        );
         Ok(respond(crate::features::host::processes::signal_process(
             AxumPath(input.pid),
             AxumJson(crate::features::host::processes::SignalBody {
@@ -1993,9 +2041,10 @@ impl CarbonMcp {
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "read");
         audit(&self.state, &auth, "list_jobs", "all");
-        Ok(CallToolResult::structured(serde_json::json!(
-            self.state.jobs.list_jobs()
-        )))
+        Ok(CallToolResult::structured(serde_json::json!(self
+            .state
+            .jobs
+            .list_jobs())))
     }
 
     #[tool(description = "Fetch status, exit code, and trailing logs of an async background job.")]
@@ -2596,7 +2645,10 @@ impl ServerHandler for CarbonMcp {
             RESOURCE_MONITORS => {
                 json_body(crate::features::observability::monitors::list_monitors()).await
             }
-            RESOURCE_APPROVALS => Ok(serde_json::json!(self.state.approvals.list_approvals()
+            RESOURCE_APPROVALS => Ok(serde_json::json!(self
+                .state
+                .approvals
+                .list_approvals()
                 .into_iter()
                 .filter(|a| a.status == "pending")
                 .collect::<Vec<_>>())),

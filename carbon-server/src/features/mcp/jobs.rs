@@ -1,6 +1,7 @@
 //! Async background jobs for MCP (`start_job` / `list_jobs` / `tail_job_logs`
 //! / `kill_job`) so builds, upgrades, and restores never hit 60s client timeouts.
 
+use rand_core::RngCore;
 use serde::Serialize;
 use std::{
     collections::{HashMap, VecDeque},
@@ -8,7 +9,6 @@ use std::{
     process::Stdio,
     sync::{Arc, Mutex},
 };
-use rand_core::RngCore;
 use tokio::{io::AsyncReadExt, process::Command};
 
 use crate::core::time::now_secs;

@@ -10,14 +10,15 @@ use axum::{extract::Query, Json};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    sync::Mutex,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 pub const MAX_AGE_SECS: u64 = 7 * 24 * 3600;
 pub const MAX_POINTS: usize = 60_000;
 
-static METRICS_LOCK: Mutex<()> = Mutex::new(());
+fn metrics_lock() -> std::sync::Arc<std::sync::Mutex<()>> {
+    crate::platform::paths::named_lock("observability-metrics")
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct MetricPoint {
@@ -87,7 +88,8 @@ fn read_all() -> Vec<MetricPoint> {
 }
 
 pub fn append_point(point: MetricPoint) {
-    let Ok(_guard) = METRICS_LOCK.lock() else {
+    let _lock = metrics_lock();
+    let Ok(_guard) = _lock.lock() else {
         return;
     };
     let path = metrics_path();

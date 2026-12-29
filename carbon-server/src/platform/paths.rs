@@ -180,6 +180,22 @@ pub fn atomic_write(path: &std::path::Path, data: impl AsRef<[u8]>) -> Result<()
     Ok(())
 }
 
+/// Return a process-scoped mutex keyed by `name` for serializing in-process
+/// read-modify-write sequences on a logical state file. Centralizes lock
+/// ownership in `platform::paths` instead of scattered `static Mutex<()>`
+/// globals across feature modules.
+pub fn named_lock(name: &str) -> std::sync::Arc<std::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .entry(name.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
 /// Acquire an advisory exclusive lock on a sibling `.lock` file while `f`
 /// runs. Prevents cross-process lost updates between the running daemon and
 /// CLI subcommands (`carbon mcp-token …`) that share JSON state files.

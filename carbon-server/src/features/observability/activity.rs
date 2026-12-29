@@ -1,6 +1,6 @@
 use axum::Json;
 use serde::{Deserialize, Serialize};
-use std::{fs, sync::Mutex};
+use std::fs;
 
 /// Path to the bounded JSONL activity log (`<config-dir>/activity.log`).
 fn activity_path() -> std::path::PathBuf {
@@ -9,7 +9,9 @@ fn activity_path() -> std::path::PathBuf {
 
 const MAX_ENTRIES: usize = 200;
 
-static ACTIVITY_LOCK: Mutex<()> = Mutex::new(());
+fn activity_lock() -> std::sync::Arc<std::sync::Mutex<()>> {
+    crate::platform::paths::named_lock("observability-activity")
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ActivityEvent {
@@ -33,7 +35,8 @@ fn rotated_path() -> std::path::PathBuf {
 }
 
 pub fn record(action: &str, detail: &str, status: &str) {
-    let Ok(_guard) = ACTIVITY_LOCK.lock() else {
+    let lock = activity_lock();
+    let Ok(_guard) = lock.lock() else {
         return;
     };
     let path = activity_path();
@@ -87,7 +90,8 @@ fn read_all_unlocked() -> Vec<ActivityEvent> {
 }
 
 pub fn recent(limit: usize) -> Vec<ActivityEvent> {
-    let Ok(_guard) = ACTIVITY_LOCK.lock() else {
+    let lock = activity_lock();
+    let Ok(_guard) = lock.lock() else {
         return Vec::new();
     };
     let mut events = read_all_unlocked();

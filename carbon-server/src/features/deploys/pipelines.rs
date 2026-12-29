@@ -466,15 +466,15 @@ pub(super) fn load_pipelines() -> Vec<DeployPipeline> {
 /// deploy tasks previously snapshot the whole file at spawn and saved it at
 /// completion — the last writer silently erased every other pipeline's
 /// result (lost-update race).
-pub(super) fn pipelines_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
+pub(super) fn pipelines_lock() -> std::sync::Arc<Mutex<()>> {
+    crate::platform::paths::named_lock("deploys-pipelines")
 }
 
 /// Persist one pipeline's post-run state without clobbering other pipelines
 /// that finished (or were created) while this deploy was running.
 pub(super) fn persist_pipeline_result(updated: &DeployPipeline) {
-    let _guard = pipelines_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _lock = pipelines_lock();
+    let _guard = _lock.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = load_pipelines();
     if let Some(pos) = list.iter().position(|p| p.id == updated.id) {
         list[pos] = updated.clone();

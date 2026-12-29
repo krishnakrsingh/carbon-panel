@@ -11,9 +11,11 @@
 
 use axum::{extract::Path as AxumPath, http::StatusCode, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
-use std::{fs, path::PathBuf, sync::Mutex};
+use std::{fs, path::PathBuf};
 
-static LOCK: Mutex<()> = Mutex::new(());
+fn certs_lock() -> std::sync::Arc<std::sync::Mutex<()>> {
+    crate::platform::paths::named_lock("edge-certs")
+}
 
 const CERT_DIR: &str = "certs";
 const MAX_NAME_LEN: usize = 64;
@@ -135,14 +137,16 @@ use super::certs_pem::{count_pem_blocks, count_pem_end_blocks, has_private_key_b
 pub use super::certs_pem::{parse_pem_cert_expiry, pem_fingerprint_sha256};
 
 pub async fn list_certs() -> Json<Vec<CertEntry>> {
-    let _guard = LOCK.lock().ok();
+    let _lock = certs_lock();
+    let _guard = _lock.lock().ok();
     let mut entries = load_index();
     entries.sort_by_key(|e| std::cmp::Reverse(e.created_epoch));
     Json(entries)
 }
 
 pub async fn upload_cert(Json(body): Json<UploadCertBody>) -> impl IntoResponse {
-    let _guard = LOCK.lock().ok();
+    let _lock = certs_lock();
+    let _guard = _lock.lock().ok();
 
     let Some(name) = sanitise_name(body.name.trim()) else {
         return crate::core::error::CarbonError::bad_request(
@@ -237,7 +241,8 @@ pub fn remove_cert_entry(id: &str) -> Result<bool, String> {
     if !is_valid_cert_id(id) {
         return Err("invalid certificate id".into());
     }
-    let _guard = LOCK.lock().ok();
+    let _lock = certs_lock();
+    let _guard = _lock.lock().ok();
     let mut entries = load_index();
     let Some(pos) = entries.iter().position(|e| e.id == id) else {
         return Ok(false);
@@ -254,7 +259,8 @@ pub async fn delete_cert(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
         return crate::core::error::CarbonError::bad_request("invalid certificate id")
             .into_response();
     }
-    let _guard = LOCK.lock().ok();
+    let _lock = certs_lock();
+    let _guard = _lock.lock().ok();
     let mut entries = load_index();
     let Some(pos) = entries.iter().position(|e| e.id == id) else {
         return crate::core::error::CarbonError::not_found("certificate not found").into_response();

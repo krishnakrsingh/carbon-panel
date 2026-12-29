@@ -15,11 +15,12 @@ use std::{
     fs,
     io::Write,
     process::{Command, Stdio},
-    sync::Mutex,
     time::{Duration, SystemTime},
 };
 
-static STORE_LOCK: Mutex<()> = Mutex::new(());
+fn store_lock() -> std::sync::Arc<std::sync::Mutex<()>> {
+    crate::platform::paths::named_lock("observability-notifications")
+}
 const MAX_ITEMS: usize = 200;
 const DEDUPE_WINDOW_SECS: u64 = 24 * 3600;
 fn backup_dir() -> std::path::PathBuf {
@@ -361,7 +362,8 @@ fn collect_inputs() -> AlertInputs {
 pub fn run_check() -> usize {
     let inputs = collect_inputs();
     let conditions = active_conditions(&inputs);
-    let Ok(_guard) = STORE_LOCK.lock() else {
+    let _lock = store_lock();
+    let Ok(_guard) = _lock.lock() else {
         return 0;
     };
     let mut store = load();
@@ -408,14 +410,16 @@ pub fn spawn_checker() {
 // ---------- handlers ----------
 
 pub async fn list_notifications() -> impl IntoResponse {
-    let _guard = STORE_LOCK.lock();
+    let _lock = store_lock();
+    let _guard = _lock.lock();
     let mut store = load();
     store.items.reverse();
     Json(store.items)
 }
 
 pub async fn mark_read(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
-    let Ok(_guard) = STORE_LOCK.lock() else {
+    let _lock = store_lock();
+    let Ok(_guard) = _lock.lock() else {
         return crate::core::error::CarbonError::internal("lock poisoned").into_response();
     };
     let mut store = load();
@@ -485,7 +489,8 @@ pub async fn save_settings(Json(body): Json<NotifySettingsBody>) -> impl IntoRes
                 .into_response();
         }
     }
-    let Ok(_guard) = STORE_LOCK.lock() else {
+    let _lock = store_lock();
+    let Ok(_guard) = _lock.lock() else {
         return crate::core::error::CarbonError::internal("lock poisoned").into_response();
     };
     let mut store = load();
