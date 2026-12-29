@@ -1,17 +1,21 @@
 import { useEffect, useState } from 'react';
 import { Power } from 'lucide-react';
-import { api } from '../lib/api';
+import { errMsg } from '../lib/api';
+import { hostApi, type PackageItem } from '../features/host/api';
 import { Button, ConfirmDialog, PageHeader, Panel } from '../components/UI';
 
 export function PackagesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => void }) {
   const [updates, setUpdates] = useState<string[]>([]);
-  const [pkgs, setPkgs] = useState<any[]>([]);
+  const [pkgs, setPkgs] = useState<PackageItem[]>([]);
   const [total, setTotal] = useState(0);
   const [q, setQ] = useState('');
   const [refreshing, setRefreshing] = useState(false);
   const [pkgName, setPkgName] = useState('');
   const [pkgBusy, setPkgBusy] = useState(false);
   const [confirmPkg, setConfirmPkg] = useState<{ title: string; message: string; onConfirm: () => Promise<void> } | null>(null);
+
+  const loadUpdates = () => hostApi.listPackageUpdates().then((d) => setUpdates(d.updates || [])).catch(() => {});
+  const loadInstalled = () => hostApi.listInstalledPackages(q, 100).then((d) => { setPkgs(d.packages || []); setTotal(d.total || 0); }).catch(() => {});
 
   const pkgAction = async (verb: 'install' | 'remove') => {
     const name = pkgName.trim();
@@ -23,10 +27,10 @@ export function PackagesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
         onConfirm: async () => {
           setPkgBusy(true);
           try {
-            await api('/api/packages/remove', { method: 'POST', body: { name } as any });
+            await hostApi.removePackage(name);
             toast(`Package removed: ${name}`);
             loadInstalled(); loadUpdates();
-          } catch (e: any) { toast(e.message, 'err'); }
+          } catch (e: unknown) { toast(errMsg(e), 'err'); }
           finally { setPkgBusy(false); }
         },
       });
@@ -34,22 +38,19 @@ export function PackagesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
     }
     setPkgBusy(true);
     try {
-      await api('/api/packages/install', { method: 'POST', body: { name } as any });
+      await hostApi.installPackage(name);
       toast(`Package installed: ${name}`);
       loadInstalled(); loadUpdates();
-    } catch (e: any) { toast(e.message, 'err'); }
+    } catch (e: unknown) { toast(errMsg(e), 'err'); }
     finally { setPkgBusy(false); }
   };
-
-  const loadUpdates = () => api('/api/packages/updates').then((d) => setUpdates(d.updates || [])).catch(() => {});
-  const loadInstalled = () => api(`/api/packages/installed?q=${encodeURIComponent(q)}&limit=100`).then((d) => { setPkgs(d.packages || []); setTotal(d.total || 0); }).catch(() => {});
 
   useEffect(() => { loadUpdates(); }, []);
   useEffect(() => { loadInstalled(); }, [q]);
 
   const refresh = async () => {
     setRefreshing(true);
-    try { await api('/api/packages/refresh', { method: 'POST' }); toast('APT package index refreshed'); loadUpdates(); } catch (e: any) { toast(e.message, 'err'); } finally { setRefreshing(false); }
+    try { await hostApi.refreshPackages(); toast('Package index refreshed'); loadUpdates(); } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setRefreshing(false); }
   };
 
   const power = (action: 'reboot' | 'poweroff') => {
@@ -58,8 +59,8 @@ export function PackagesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
       title: `Confirm ${label}`,
       message: `Are you sure you want to ${label} this server right now?`,
       onConfirm: async () => {
-        try { await api('/api/system/power', { method: 'POST', body: { action } as any }); toast(`Server ${action} scheduled`); }
-        catch (e: any) { toast(e.message, 'err'); }
+        try { await hostApi.systemPower(action); toast(`Server ${action} scheduled`); }
+        catch (e: unknown) { toast(errMsg(e), 'err'); }
       },
     });
   };
@@ -68,7 +69,7 @@ export function PackagesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
     <div>
       <PageHeader
         title="Packages & Power"
-        subtitle="Check Debian APT updates, browse installed packages, and control system power."
+        subtitle="Check OS package updates, browse installed packages, and control system power."
         actions={
           <div className="flex items-center gap-2">
             <Button size="sm" onClick={refresh} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Check Updates'}</Button>
@@ -94,7 +95,7 @@ export function PackagesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
             <input value={pkgName} onChange={(e) => setPkgName(e.target.value)} placeholder="Package name e.g. htop" className="h-8 w-64 rounded-[6px] border border-[#ebebeb] px-2.5 font-mono text-[12.5px]" />
             <Button size="sm" variant="primary" disabled={pkgBusy || !pkgName.trim()} onClick={() => pkgAction('install')}>{pkgBusy ? 'Working…' : 'Install'}</Button>
             <Button size="sm" variant="danger" disabled={pkgBusy || !pkgName.trim()} onClick={() => pkgAction('remove')}>Remove</Button>
-            <span className="text-[11.5px] text-[#8f8f8f]">Runs apt-get on this host (panel runs as root via its systemd unit).</span>
+            <span className="text-[11.5px] text-[#8f8f8f]">Runs the host package manager (panel runs as root via its systemd unit).</span>
           </div>
         </Panel>
 

@@ -1,15 +1,16 @@
 import { useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { api } from '../lib/api';
+import { errMsg } from '../lib/api';
+import { hostApi, type ServiceItem } from '../features/host/api';
 import { Badge, Button, PageHeader, Panel } from '../components/UI';
 
 export function ServicesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => void }) {
-  const [list, setList] = useState<any[]>([]);
-  const load = () => api('/api/services').then((d) => setList(Array.isArray(d) ? d : [])).catch(() => {});
+  const [list, setList] = useState<ServiceItem[]>([]);
+  const load = () => hostApi.listServices().then((d) => setList(Array.isArray(d) ? d : [])).catch(() => {});
   useEffect(() => { load(); }, []);
 
   const act = async (name: string, action: string) => {
-    try { await api(`/api/services/${name}/${action}`, { method: 'POST' }); toast(`${name}: ${action}`); load(); } catch (e: any) { toast(e.message, 'err'); }
+    try { await hostApi.serviceAction(name, action); toast(`${name}: ${action}`); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
   };
 
   return (

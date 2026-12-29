@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Clock, History, Pause, Play, Plus, RefreshCw, Trash2 } from 'lucide-react';
-import { api, fmtTime } from '../lib/api';
+import {api, fmtTime, errMsg } from '../lib/api';
 import { Badge, Button, ConfirmDialog, Drawer, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
 
 const SCHEDULE_PRESETS = [
@@ -64,8 +64,8 @@ export function CronPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => vo
       }
       setOpen(false);
       load();
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     }
   };
 
@@ -75,8 +75,8 @@ export function CronPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => vo
       const updated = await api<any>(`/api/crons/${j.id}/run`, { method: 'POST' });
       toast(updated.last_exit_code === 0 ? 'Job succeeded' : `Exited with code ${updated.last_exit_code}`, updated.last_exit_code === 0 ? 'ok' : 'err');
       load();
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     } finally {
       setRunningId('');
     }
@@ -87,8 +87,8 @@ export function CronPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => vo
       await api(`/api/crons/${j.id}/toggle`, { method: 'POST' });
       toast(j.enabled ? 'Job paused' : 'Job enabled');
       load();
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     }
   };
 
@@ -288,8 +288,8 @@ export function CronPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => vo
             await api(`/api/crons/${confirmDelete.id}`, { method: 'DELETE' });
             toast('Deleted');
             load();
-          } catch (e: any) {
-            toast(e.message, 'err');
+          } catch (e: unknown) {
+            toast(errMsg(e), 'err');
           }
         }}
         onClose={() => setConfirmDelete(null)}

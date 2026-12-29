@@ -105,6 +105,12 @@ export async function api<T = any>(url: string, opts: RequestInit = {}): Promise
   return data as T;
 }
 
+export function errMsg(err: unknown, fallback = 'Request failed'): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (typeof err === 'string' && err) return err;
+  return fallback;
+}
+
 export function fmtBytes(b: number): string {
   if (!Number.isFinite(b) || b <= 0) return '0 B';
   const u = ['B', 'KB', 'MB', 'GB', 'TB'];

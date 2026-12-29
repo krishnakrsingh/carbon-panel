@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Lock, Shield, ShieldAlert, ShieldCheck, Trash2, Unlock } from 'lucide-react';
-import { api, fmtTime } from '../lib/api';
+import {api, fmtTime, errMsg } from '../lib/api';
 import { Badge, Button, PageHeader, Panel } from '../components/UI';
 
 type SecTab = 'audit' | 'waf' | 'fail2ban' | 'tamper' | 'ssh' | 'vpn';
@@ -86,8 +86,8 @@ export function SecurityPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
                           const r = await api<any>(`/api/security/audit/fix/${encodeURIComponent(f.id)}`, { method: 'POST' });
                           toast(r?.message || 'Fixed');
                           loadAudit();
-                        } catch (e: any) {
-                          toast(e.message, 'err');
+                        } catch (e: unknown) {
+                          toast(errMsg(e), 'err');
                         }
                       }}
                     >
@@ -125,7 +125,7 @@ export function SecurityPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
               <label>Burst: <input type="number" value={waf.rate_limit_burst} onChange={(e) => setWaf({ ...waf, rate_limit_burst: Number(e.target.value) })} className="ml-1 w-20 rounded border border-[#ebebeb] px-2 py-1 font-mono" /></label>
               <label>Conn/IP: <input type="number" value={waf.conn_limit_per_ip} onChange={(e) => setWaf({ ...waf, conn_limit_per_ip: Number(e.target.value) })} className="ml-1 w-20 rounded border border-[#ebebeb] px-2 py-1 font-mono" /></label>
               <Button size="sm" variant="primary" onClick={async () => {
-                try { const r: any = await api('/api/security/waf', { method: 'POST', body: waf }); toast(r.message || 'WAF updated'); loadWaf(); } catch (e: any) { toast(e.message, 'err'); }
+                try { const r: any = await api('/api/security/waf', { method: 'POST', body: waf }); toast(r.message || 'WAF updated'); loadWaf(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
               }}>Save & Apply</Button>
             </div>
           </Panel>
@@ -134,7 +134,7 @@ export function SecurityPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
               <div className="mb-3 flex flex-wrap gap-2">
                 {hits.top_ips.map(([ip, count]: [string, number]) => (
                   <Button key={ip} size="sm" onClick={async () => {
-                    try { await api('/api/security/waf/block', { method: 'POST', body: { ip } as any }); toast(`Blocked ${ip}`); loadWaf(); } catch (e: any) { toast(e.message, 'err'); }
+                    try { await api('/api/security/waf/block', { method: 'POST', body: { ip } as any }); toast(`Blocked ${ip}`); loadWaf(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
                   }}>{ip} ({count}) · Ban</Button>
                 ))}
               </div>
@@ -155,7 +155,7 @@ export function SecurityPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
           <div className="mb-3 flex gap-2">
             <input value={banIp} onChange={(e) => setBanIp(e.target.value)} placeholder="IP address to ban" className="w-56 rounded-[6px] border border-[#ebebeb] px-2.5 py-1.5 font-mono text-[12.5px]" />
             <Button size="sm" variant="danger" onClick={async () => {
-              try { await api('/api/security/fail2ban/ban', { method: 'POST', body: { ip: banIp.trim() } as any }); toast(`Banned ${banIp}`); setBanIp(''); loadF2b(); } catch (e: any) { toast(e.message, 'err'); }
+              try { await api('/api/security/fail2ban/ban', { method: 'POST', body: { ip: banIp.trim() } as any }); toast(`Banned ${banIp}`); setBanIp(''); loadF2b(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
             }}>Ban IP</Button>
           </div>
           <div className="mb-3 text-[12px] text-[#666]">fail2ban daemon: <Badge tone={f2b.fail2ban_available ? 'ok' : 'warn'}>{f2b.fail2ban_available ? 'active' : 'not installed'}</Badge></div>
@@ -175,7 +175,7 @@ export function SecurityPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
           <div className="mb-3 flex gap-2">
             <input value={watchPath} onChange={(e) => setWatchPath(e.target.value)} placeholder="/var/www/mysite" className="w-72 rounded-[6px] border border-[#ebebeb] px-2.5 py-1.5 font-mono text-[12.5px]" />
             <Button size="sm" variant="primary" onClick={async () => {
-              try { await api('/api/security/tamper', { method: 'POST', body: { path: watchPath.trim() } as any }); toast('Watch added'); setWatchPath(''); loadTamper(); } catch (e: any) { toast(e.message, 'err'); }
+              try { await api('/api/security/tamper', { method: 'POST', body: { path: watchPath.trim() } as any }); toast('Watch added'); setWatchPath(''); loadTamper(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
             }}>Add Watch</Button>
           </div>
           <div className="divide-y divide-[#ebebeb]">
@@ -190,7 +190,7 @@ export function SecurityPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
                   toast(`Scan done: ${r.change_count} change(s)`, r.change_count > 0 ? 'err' : 'ok'); loadTamper();
                 }}>Scan</Button>
                 <Button size="sm" onClick={async () => {
-                  try { await api(`/api/security/tamper/${w.id}/lock`, { method: 'POST', body: { locked: !w.locked } as any }); toast(w.locked ? 'Unlocked' : 'Locked'); loadTamper(); } catch (e: any) { toast(e.message, 'err'); }
+                  try { await api(`/api/security/tamper/${w.id}/lock`, { method: 'POST', body: { locked: !w.locked } as any }); toast(w.locked ? 'Unlocked' : 'Locked'); loadTamper(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
                 }}>{w.locked ? <Unlock className="h-3 w-3" /> : <Lock className="h-3 w-3" />}</Button>
                 <Button size="sm" variant="danger" onClick={async () => { await api(`/api/security/tamper/${w.id}`, { method: 'DELETE' }); loadTamper(); }}><Trash2 className="h-3 w-3" /></Button>
               </div>
@@ -209,7 +209,7 @@ export function SecurityPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
               <label>MaxAuthTries: <input type="number" value={sshForm.max_auth_tries} onChange={(e) => setSshForm({ ...sshForm, max_auth_tries: Number(e.target.value) })} className="ml-1 w-16 rounded border border-[#ebebeb] px-2 py-1 font-mono" /></label>
             </div>
             <Button size="sm" variant="primary" onClick={async () => {
-              try { await api('/api/security/ssh', { method: 'POST', body: sshForm as any }); toast('SSH hardening applied'); loadSsh(); } catch (e: any) { toast(e.message, 'err'); }
+              try { await api('/api/security/ssh', { method: 'POST', body: sshForm as any }); toast('SSH hardening applied'); loadSsh(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
             }}>Validate (sshd -t) & Apply</Button>
           </div>
         </Panel>
@@ -225,11 +225,11 @@ export function SecurityPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
                 {vpn?.tailscale?.installed && (
                   vpn.tailscale.connected ? (
                     <Button size="sm" variant="danger" onClick={async () => {
-                      try { await api('/api/vpn/tailscale/down', { method: 'POST' }); toast('Tailscale disconnected'); loadVpn(); } catch (e: any) { toast(e.message, 'err'); }
+                      try { await api('/api/vpn/tailscale/down', { method: 'POST' }); toast('Tailscale disconnected'); loadVpn(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
                     }}>Disconnect</Button>
                   ) : (
                     <Button size="sm" variant="primary" onClick={async () => {
-                      try { const r: any = await api('/api/vpn/tailscale/up', { method: 'POST' }); toast(r.output || 'Tailscale connect requested'); loadVpn(); } catch (e: any) { toast(e.message, 'err'); }
+                      try { const r: any = await api('/api/vpn/tailscale/up', { method: 'POST' }); toast(r.output || 'Tailscale connect requested'); loadVpn(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
                     }}>Connect</Button>
                   )
                 )}

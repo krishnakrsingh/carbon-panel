@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ExternalLink, Globe, Plus, RefreshCw, Search, ShieldCheck, Trash2, Zap } from 'lucide-react';
-import { api, type PageId } from '../lib/api';
+import {api, type PageId, errMsg } from '../lib/api';
 import { Badge, Button, ConfirmDialog, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
 
 interface ProfileInfo {
@@ -84,8 +84,8 @@ export function DomainsPage({
       setSites(s.sites || []);
       setTunnelData(t);
       setQuickTunnels(Array.isArray(q) ? q : []);
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     }
   };
 
@@ -98,8 +98,8 @@ export function DomainsPage({
     setDnsBusy(true);
     try {
       setDnsResult(await api<any>(`/api/domains/check?host=${encodeURIComponent(dnsHost.trim())}`));
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     } finally {
       setDnsBusy(false);
     }
@@ -120,8 +120,8 @@ export function DomainsPage({
       setPanelOpen(false);
       onProfileChange?.();
       await load();
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     } finally {
       setPanelBusy(false);
     }
@@ -141,8 +141,8 @@ export function DomainsPage({
       setCfDiscovered(r);
       setCfZoneIdx(0);
       toast(`Found ${(r.zones || []).length} zone(s)`);
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     } finally {
       setCfBusy(false);
     }
@@ -174,8 +174,8 @@ export function DomainsPage({
       setCfDiscovered(null);
       onProfileChange?.();
       await load();
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     } finally {
       setCfBusy(false);
     }
@@ -190,8 +190,8 @@ export function DomainsPage({
       });
       toast(`Temporary URL live: ${r.url}`);
       await load();
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     } finally {
       setQuickBusy(false);
     }
@@ -202,8 +202,8 @@ export function DomainsPage({
       await api(`/api/tunnels/quick/${id}`, { method: 'DELETE' });
       toast('Quick tunnel stopped');
       await load();
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     }
   };
 
@@ -216,8 +216,8 @@ export function DomainsPage({
       toast('Cloudflare Tunnel enabled');
       onProfileChange?.();
       await load();
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     }
   };
 
@@ -243,8 +243,8 @@ export function DomainsPage({
       setPubName('');
       setPubHost('');
       await load();
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     } finally {
       setBusy(false);
     }
@@ -259,8 +259,8 @@ export function DomainsPage({
           await api(`/api/tunnels/route?hostname=${encodeURIComponent(hostname)}`, { method: 'DELETE' });
           toast(`Removed ${hostname}`);
           await load();
-        } catch (e: any) {
-          toast(e.message, 'err');
+        } catch (e: unknown) {
+          toast(errMsg(e), 'err');
         }
       },
     });
@@ -410,7 +410,7 @@ export function DomainsPage({
                   toast(`Added ${dnsForm.rtype} record ${dnsForm.name}`);
                   setDnsForm({ ...dnsForm, name: '', content: '' });
                   loadDns();
-                } catch (e: any) { toast(e.message, 'err'); }
+                } catch (e: unknown) { toast(errMsg(e), 'err'); }
               }}
             >
               <Plus className="h-3.5 w-3.5" /> Add
@@ -429,7 +429,7 @@ export function DomainsPage({
                   </div>
                   <Button size="sm" variant="danger" onClick={async () => {
                     try { await api(`/api/tunnels/dns/${encodeURIComponent(r.id)}`, { method: 'DELETE' }); toast('Record deleted'); loadDns(); }
-                    catch (e: any) { toast(e.message, 'err'); }
+                    catch (e: unknown) { toast(errMsg(e), 'err'); }
                   }}><Trash2 className="h-3 w-3" /></Button>
                 </div>
               ))}

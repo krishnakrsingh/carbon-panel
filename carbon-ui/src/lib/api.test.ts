@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
-import { api, ApiError, setAuthExpiredHandler } from './api';
+import { api, ApiError, errMsg, setAuthExpiredHandler } from './api';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -26,5 +26,11 @@ describe('lib/api', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('unauthorized', { status: 401 })));
     await expect(api('/api/sites')).rejects.toThrow('Session expired');
     expect(expired).toHaveBeenCalledTimes(1);
+  });
+
+  it('extracts message safely from unknown errors', () => {
+    expect(errMsg(new Error('nope'))).toBe('nope');
+    expect(errMsg('plain')).toBe('plain');
+    expect(errMsg({}, 'fallback')).toBe('fallback');
   });
 });

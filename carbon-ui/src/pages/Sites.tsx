@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { BarChart3, FileCode, Globe, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
-import { api, fmtBytes, fmtTime } from '../lib/api';
+import {api, fmtBytes, fmtTime, errMsg } from '../lib/api';
 import { Badge, Button, ConfirmDialog, Drawer, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
 
 const EMPTY_FORM = { name: '', domains: '', docroot: '', proxy_to: '', ssl_cert: '', ssl_key: '' };
@@ -74,7 +74,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
         toast(r.renewed ? `Renewed ${r.renewed} certificate(s)` : 'No certificates due for renewal');
       }
       loadCerts(); load();
-    } catch (e: any) { toast(e.message, 'err'); }
+    } catch (e: unknown) { toast(errMsg(e), 'err'); }
     finally { setRenewing(''); }
   };
 
@@ -110,8 +110,8 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
             } as any,
           });
           toast(`Issued Let's Encrypt HTTPS for ${domains[0]}`);
-        } catch (err: any) {
-          toast(`Site created, SSL skipped: ${err.message}`, 'err');
+        } catch (err: unknown) {
+          toast(`Site created, SSL skipped: ${errMsg(err)}`, 'err');
         }
       }
 
@@ -120,7 +120,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
       setAutoSsl(false);
       load();
       loadCerts();
-    } catch (e: any) { toast(e.message, 'err'); } finally { setBusy(false); }
+    } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setBusy(false); }
   };
 
   const act = async (id: string, action: string) => {
@@ -133,7 +133,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
             const r = await api<any>(`/api/sites/${encodeURIComponent(id)}/delete`, { method: 'POST' });
             toast(r.note || 'Site deleted');
             load();
-          } catch (e: any) { toast(e.message, 'err'); }
+          } catch (e: unknown) { toast(errMsg(e), 'err'); }
         },
       });
       return;
@@ -142,7 +142,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
       const r = await api<any>(`/api/sites/${encodeURIComponent(id)}/${action}`, { method: 'POST' });
       toast(r.note || `${action} done`);
       load();
-    } catch (e: any) { toast(e.message, 'err'); }
+    } catch (e: unknown) { toast(errMsg(e), 'err'); }
   };
 
   const openStats = async (name: string) => {
@@ -157,12 +157,12 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
       ]);
       setSiteStats(a?.analytics || null);
       setSiteLogs(l || null);
-    } catch (e: any) { toast(e.message, 'err'); }
+    } catch (e: unknown) { toast(errMsg(e), 'err'); }
   };
 
   const viewConfig = async (id: string) => {
     try { setCfg(await api(`/api/sites/${encodeURIComponent(id)}/config`)); }
-    catch (e: any) { toast(e.message, 'err'); }
+    catch (e: unknown) { toast(errMsg(e), 'err'); }
   };
 
   const sites: any[] = data.sites || [];
@@ -192,10 +192,10 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                   <div className="font-mono text-[11px] text-[#8f8f8f]">stack {w.stack} · port {w.port} · admin {w.admin_user} · since {fmtTime(w.created_epoch)}</div>
                 </div>
                 <a className="text-[12.5px] text-blue-600 hover:underline" href={w.wp_admin_url} target="_blank" rel="noreferrer">WP Admin</a>
-                <Button size="sm" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await api(`/api/wordpress/${encodeURIComponent(w.domain)}/maintenance`, { method: 'POST', body: { enabled: true } as any }); toast(`Maintenance on for ${w.domain}`); } catch (e: any) { toast(e.message, 'err'); } finally { setWpBusy(false); } }}>Maintenance On</Button>
-                <Button size="sm" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await api(`/api/wordpress/${encodeURIComponent(w.domain)}/maintenance`, { method: 'POST', body: { enabled: false } as any }); toast(`Maintenance off for ${w.domain}`); } catch (e: any) { toast(e.message, 'err'); } finally { setWpBusy(false); } }}>Off</Button>
-                <Button size="sm" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await api(`/api/wordpress/${encodeURIComponent(w.domain)}/update-core`, { method: 'POST' }); toast(`WordPress core updated for ${w.domain}`); } catch (e: any) { toast(e.message, 'err'); } finally { setWpBusy(false); } }}>Update Core</Button>
-                <Button size="sm" variant="danger" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await api(`/api/wordpress/${encodeURIComponent(w.domain)}`, { method: 'DELETE' }); toast(`WordPress torn down for ${w.domain} (data volumes kept)`); loadWp(); load(); } catch (e: any) { toast(e.message, 'err'); } finally { setWpBusy(false); } }}>Tear Down</Button>
+                <Button size="sm" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await api(`/api/wordpress/${encodeURIComponent(w.domain)}/maintenance`, { method: 'POST', body: { enabled: true } as any }); toast(`Maintenance on for ${w.domain}`); } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setWpBusy(false); } }}>Maintenance On</Button>
+                <Button size="sm" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await api(`/api/wordpress/${encodeURIComponent(w.domain)}/maintenance`, { method: 'POST', body: { enabled: false } as any }); toast(`Maintenance off for ${w.domain}`); } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setWpBusy(false); } }}>Off</Button>
+                <Button size="sm" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await api(`/api/wordpress/${encodeURIComponent(w.domain)}/update-core`, { method: 'POST' }); toast(`WordPress core updated for ${w.domain}`); } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setWpBusy(false); } }}>Update Core</Button>
+                <Button size="sm" variant="danger" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await api(`/api/wordpress/${encodeURIComponent(w.domain)}`, { method: 'DELETE' }); toast(`WordPress torn down for ${w.domain} (data volumes kept)`); loadWp(); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setWpBusy(false); } }}>Tear Down</Button>
               </div>
             ))}
           </div>
@@ -209,7 +209,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
             const r = await api<any>('/api/wordpress/provision', { method: 'POST', body: { ...wpForm, title: wpForm.title.trim() || undefined } as any });
             toast(r.warning ? `WordPress live at ${r.url} — ${r.warning}` : `WordPress live at ${r.url}`, r.warning ? 'err' : 'ok');
             setWpOpen(false); loadWp(); load();
-          } catch (e: any) { toast(e.message, 'err'); } finally { setWpBusy(false); }
+          } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setWpBusy(false); }
         }}>{wpBusy ? 'Provisioning…' : 'Provision'}</Button>
       </>}>
         <div className="space-y-3">
@@ -358,8 +358,8 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                       body: { config: cfg.config } as any,
                     });
                     toast(r.message || 'Config saved');
-                  } catch (e: any) {
-                    toast(e.message, 'err');
+                  } catch (e: unknown) {
+                    toast(errMsg(e), 'err');
                   }
                 }}
               >
@@ -428,7 +428,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                             message: `Delete certificate ${c.name}?`,
                             onConfirm: async () => {
                               try { await api(`/api/certs/${encodeURIComponent(c.id)}`, { method: 'DELETE' }); toast('Certificate deleted'); loadCerts(); }
-                              catch (e: any) { toast(e.message, 'err'); }
+                              catch (e: unknown) { toast(errMsg(e), 'err'); }
                             },
                           })}><Trash2 className="h-3.5 w-3.5" /></Button>
                         </div>
@@ -446,7 +446,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
         try {
           await api('/api/certs', { method: 'POST', body: certForm as any });
           toast('Certificate stored'); setCertOpen(false); setCertForm(EMPTY_CERT); loadCerts();
-        } catch (e: any) { toast(e.message, 'err'); }
+        } catch (e: unknown) { toast(errMsg(e), 'err'); }
       }}>Upload</Button></>}>
         <div className="space-y-3">
           <input value={certForm.name} onChange={(e) => setCertForm({ ...certForm, name: e.target.value })} placeholder="Certificate name" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[12.5px]" />
@@ -468,7 +468,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
           } as any });
           toast(r?.applied?.ok ? `Issued and applied to site` : `Issued for ${domains.join(', ')}`);
           setAcmeOpen(false); loadCerts(); load();
-        } catch (e: any) { toast(e.message, 'err'); }
+        } catch (e: unknown) { toast(errMsg(e), 'err'); }
         finally { setAcmeBusy(false); }
       }}>{acmeBusy ? 'Issuing…' : 'Issue Certificate'}</Button></>}>
         <div className="space-y-3">
@@ -484,7 +484,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                 if (!email) { toast('Email required', 'err'); return; }
                 setAcmeBusy(true);
                 try { await api('/api/certs/acme/account', { method: 'POST', body: { email, staging: acmeForm.staging } as any }); toast('ACME account saved'); loadAcme(); }
-                catch (e: any) { toast(e.message, 'err'); } finally { setAcmeBusy(false); }
+                catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setAcmeBusy(false); }
               }}>Save</Button>
             </div>
             <p className="mt-1.5 text-[11px] text-[#8f8f8f]">Used only for Let's Encrypt expiry notices; stored in the panel config.</p>
@@ -586,7 +586,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                   toast('Proxy rules saved & validated');
                   setRulesSite(null);
                   load();
-                } catch (e: any) { toast(e.message, 'err'); }
+                } catch (e: unknown) { toast(errMsg(e), 'err'); }
               }}
             >
               Save &amp; Test (nginx -t)
@@ -713,7 +713,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
             if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
             toast(`Deployed ${d.files ?? 0} files from ${f.name} (SPA fallback enabled)`);
             load();
-          } catch (err: any) { toast(err.message, 'err'); }
+          } catch (err: unknown) { toast(errMsg(err), 'err'); }
         }}
       />
 
@@ -746,7 +746,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                   toast('Site options saved & validated');
                   setOptsSite(null);
                   load();
-                } catch (e: any) { toast(e.message, 'err'); }
+                } catch (e: unknown) { toast(errMsg(e), 'err'); }
               }}
             >
               Save &amp; Test (nginx -t)
@@ -802,7 +802,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                         toast('Basic Auth disabled');
                         setOptsSite({ ...optsSite, has_basic_auth: false, basic_auth_user: '', basic_auth_password: '' });
                         load();
-                      } catch (e: any) { toast(e.message, 'err'); }
+                      } catch (e: unknown) { toast(errMsg(e), 'err'); }
                     }}
                   >
                     Disable

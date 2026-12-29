@@ -13,7 +13,7 @@ import {
   Upload,
   Users,
 } from 'lucide-react';
-import { api, fmtBytes, type PageId } from '../lib/api';
+import {api, fmtBytes, type PageId, errMsg } from '../lib/api';
 import { Badge, Button, ConfirmDialog, Modal, PageHeader, Panel } from '../components/UI';
 import { AppLogo } from '../components/AppLogo';
 
@@ -103,28 +103,28 @@ export function DatabasesPage({
     try {
       const r: any = await api(`/api/databases/${id}/users`);
       setUsers(Array.isArray(r?.users) ? r.users : []);
-    } catch (e: any) { toast(e.message, 'err'); }
+    } catch (e: unknown) { toast(errMsg(e), 'err'); }
   };
 
   const loadStats = async (id: string) => {
     try {
       const r: any = await api(`/api/databases/${id}/stats`);
       setStats(r?.stats || null);
-    } catch (e: any) { toast(e.message, 'err'); }
+    } catch (e: unknown) { toast(errMsg(e), 'err'); }
   };
 
   const loadProcs = async (id: string) => {
     try {
       const r: any = await api(`/api/databases/${id}/processes`);
       setProcs(Array.isArray(r?.processes) ? r.processes : []);
-    } catch (e: any) { toast(e.message, 'err'); }
+    } catch (e: unknown) { toast(errMsg(e), 'err'); }
   };
 
   const loadTuning = async (id: string) => {
     try {
       const r: any = await api(`/api/databases/${id}/tuning`);
       setTuning(Array.isArray(r?.recommendations) ? r.recommendations : []);
-    } catch (e: any) { toast(e.message, 'err'); }
+    } catch (e: unknown) { toast(errMsg(e), 'err'); }
   };
 
   const loadSlowLog = async (id: string) => {
@@ -132,14 +132,14 @@ export function DatabasesPage({
       const r: any = await api(`/api/databases/${id}/slow-log`);
       const lines = Array.isArray(r?.lines) ? r.lines : (r?.log ? String(r.log).split('\n') : []);
       setSlowLog(lines);
-    } catch (e: any) { toast(e.message, 'err'); }
+    } catch (e: unknown) { toast(errMsg(e), 'err'); }
   };
 
   const openAdminUi = async (id: string) => {
     try {
       const r: any = await api(`/api/databases/${id}/admin-ui`);
       setAdminRec(r);
-    } catch (e: any) { toast(e.message, 'err'); }
+    } catch (e: unknown) { toast(errMsg(e), 'err'); }
   };
 
   const switchTab = (next: DbTab) => {
@@ -160,7 +160,7 @@ export function DatabasesPage({
       toast(`Database ${newName.trim()} created`);
       setNewName('');
       loadNames(selected);
-    } catch (e: any) { toast(e.message, 'err'); } finally { setBusy(false); }
+    } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setBusy(false); }
   };
 
   const dropDb = (name: string) => {
@@ -174,7 +174,7 @@ export function DatabasesPage({
           await api(`/api/databases/${selected}/databases/${encodeURIComponent(name)}`, { method: 'DELETE' });
           toast(`Dropped ${name}`);
           loadNames(selected);
-        } catch (e: any) { toast(e.message, 'err'); } finally { setBusy(false); }
+        } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setBusy(false); }
       },
     });
   };
@@ -198,7 +198,7 @@ export function DatabasesPage({
       a.click();
       URL.revokeObjectURL(url);
       toast(`Dumped ${name}.${gz ? 'sql.gz' : 'sql'}`);
-    } catch (e: any) { toast(e.message, 'err'); } finally { setBusy(false); }
+    } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setBusy(false); }
   };
 
   const restoreFile = async (f: File) => {
@@ -217,7 +217,7 @@ export function DatabasesPage({
         throw new Error(d.error || `Restore failed (HTTP ${res.status})`);
       }
       toast(`Restored into ${restoreTarget}`);
-    } catch (e: any) { toast(e.message, 'err'); } finally { setBusy(false); }
+    } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setBusy(false); }
   };
 
   const createUser = async () => {
@@ -229,7 +229,7 @@ export function DatabasesPage({
       setNewUser({ username: '', database: '', privilege: 'readwrite', host: '%' });
       toast(`User ${r.username} created`);
       loadUsers(selected);
-    } catch (e: any) { toast(e.message, 'err'); } finally { setBusy(false); }
+    } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setBusy(false); }
   };
 
   const rotatePw = async (username: string, host?: string) => {
@@ -242,7 +242,7 @@ export function DatabasesPage({
       });
       setShownPassword({ user: username, pw: r.password });
       toast(`Rotated password for ${username}`);
-    } catch (e: any) { toast(e.message, 'err'); } finally { setBusy(false); }
+    } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setBusy(false); }
   };
 
   const dropUser = (username: string, host?: string) => {
@@ -255,7 +255,7 @@ export function DatabasesPage({
           await api(`/api/databases/${selected}/users/${encodeURIComponent(username)}?host=${encodeURIComponent(host || '%')}`, { method: 'DELETE' });
           toast(`Dropped user ${username}`);
           loadUsers(selected);
-        } catch (e: any) { toast(e.message, 'err'); }
+        } catch (e: unknown) { toast(errMsg(e), 'err'); }
       },
     });
   };
@@ -278,7 +278,7 @@ export function DatabasesPage({
         try { localStorage.setItem('carbon-sql-history', JSON.stringify(next)); } catch {}
         return next;
       });
-    } catch (e: any) { setQueryOut(`ERROR: ${e.message}`); } finally { setBusy(false); }
+    } catch (e: unknown) { setQueryOut(`ERROR: ${errMsg(e)}`); } finally { setBusy(false); }
   };
 
   const selectedDb = dbs.find((d) => d.id === selected);
@@ -463,7 +463,7 @@ export function DatabasesPage({
                         title: 'Kill active query',
                         message: `Kill query/connection #${p.pid}?`,
                         onConfirm: async () => {
-                          try { await api(`/api/databases/${selected}/processes/${p.pid}/kill`, { method: 'POST' }); toast(`Killed #${p.pid}`); loadProcs(selected); } catch (e: any) { toast(e.message, 'err'); }
+                          try { await api(`/api/databases/${selected}/processes/${p.pid}/kill`, { method: 'POST' }); toast(`Killed #${p.pid}`); loadProcs(selected); } catch (e: unknown) { toast(errMsg(e), 'err'); }
                         },
                       })}>Kill</Button>
                     </div>

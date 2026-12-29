@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Bot, Check, Copy, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
-import { api, fmtTime } from '../lib/api';
+import {api, fmtTime, errMsg } from '../lib/api';
 import { Badge, Button, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
 
 interface TokenRecord {
@@ -130,8 +130,8 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
       setSessions(Array.isArray(ss) ? ss : []);
       setUndos(Array.isArray(un) ? un : []);
       setRunbook(rb?.content || '');
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     } finally {
       setLoading(false);
     }
@@ -179,8 +179,8 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
       setRequireApproval(true);
       toast(`Token "${res.record.name}" created`);
       await load();
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     } finally {
       setBusy(false);
     }
@@ -192,8 +192,8 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
       toast(`Revoked "${t.name}"`);
       if (revealed?.record.id === t.id) setRevealed(null);
       await load();
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     }
   };
 
@@ -202,8 +202,8 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
       await api(`/api/mcp/approvals/${a.id}/${decision}`, { method: 'POST' });
       toast(`${decision === 'deny' ? 'Denied' : decision === 'approve15m' ? 'Approved (15m grant)' : 'Approved'} ${a.tool}`);
       await load();
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     }
   };
 
@@ -212,8 +212,8 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
       const r: any = await api('/api/mcp/pause', { method: 'POST', body: { paused_all: !pausedAll } as any });
       setPausedAll(!!r.paused_all);
       toast(r.paused_all ? 'All AI agents paused' : 'AI agents resumed');
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     }
   };
 
@@ -225,8 +225,8 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
       });
       setPairCode(r);
       toast(`Pairing code ${r.code} ready (5m TTL)`);
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     }
   };
 
@@ -591,7 +591,7 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
                   <div key={u.id} className="flex items-center justify-between gap-2 py-1.5">
                     <span className="truncate font-mono">{u.target_path}</span>
                     <Button size="sm" onClick={async () => {
-                      try { await api(`/api/mcp/undo/${u.id}/restore`, { method: 'POST' }); toast('Restored snapshot'); load(); } catch (e: any) { toast(e.message, 'err'); }
+                      try { await api(`/api/mcp/undo/${u.id}/restore`, { method: 'POST' }); toast('Restored snapshot'); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
                     }}>Undo</Button>
                   </div>
                 ))}
@@ -607,7 +607,7 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
         className="mt-4"
         actions={
           <Button size="sm" variant="primary" onClick={async () => {
-            try { await api('/api/mcp/runbook', { method: 'POST', body: { content: runbook } as any }); toast('Runbook saved'); } catch (e: any) { toast(e.message, 'err'); }
+            try { await api('/api/mcp/runbook', { method: 'POST', body: { content: runbook } as any }); toast('Runbook saved'); } catch (e: unknown) { toast(errMsg(e), 'err'); }
           }}>Save Runbook</Button>
         }
       >

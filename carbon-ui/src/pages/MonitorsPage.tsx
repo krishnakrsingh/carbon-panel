@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Activity, ExternalLink, RefreshCw, Trash2 } from 'lucide-react';
-import { api, fmtTime } from '../lib/api';
+import {api, fmtTime, errMsg } from '../lib/api';
 import { Badge, Button, ConfirmDialog, EmptyState, Modal, PageHeader, Panel, TableSkeleton } from '../components/UI';
 
 function latencyColor(ms?: number): string {
@@ -61,7 +61,7 @@ export function MonitorsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
           <input value={form.target} onChange={(e) => setForm({ ...form, target: e.target.value })} placeholder="https://app.example.com/healthz" className="h-8 w-72 rounded-[6px] border border-[#ebebeb] px-2.5 font-mono text-[12.5px]" />
           <label className="flex items-center gap-1.5 text-[12px]"><input type="checkbox" checked={form.public} onChange={(e) => setForm({ ...form, public: e.target.checked })} /> Public /status</label>
           <Button size="sm" variant="primary" onClick={async () => {
-            try { await api('/api/monitors', { method: 'POST', body: form as any }); toast('Monitor added'); setForm({ name: '', kind: 'http', target: 'https://', interval_secs: 60, public: false }); load(); } catch (e: any) { toast(e.message, 'err'); }
+            try { await api('/api/monitors', { method: 'POST', body: form as any }); toast('Monitor added'); setForm({ name: '', kind: 'http', target: 'https://', interval_secs: 60, public: false }); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
           }}>Add</Button>
         </div>
       </Panel>
@@ -140,7 +140,7 @@ export function MonitorsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
               try {
                 await api('/api/monitors/status-config', { method: 'PUT', body: statusCfg as any });
                 toast('Status page settings saved');
-              } catch (e: any) { toast(e.message, 'err'); }
+              } catch (e: unknown) { toast(errMsg(e), 'err'); }
             }}
           >
             Save Branding
@@ -172,7 +172,7 @@ export function MonitorsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
                   toast('Monitor updated');
                   setEditItem(null);
                   load();
-                } catch (e: any) { toast(e.message, 'err'); }
+                } catch (e: unknown) { toast(errMsg(e), 'err'); }
               }}
             >
               Save Changes

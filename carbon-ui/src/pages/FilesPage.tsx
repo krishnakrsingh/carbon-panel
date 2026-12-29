@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Archive, Copy, Download, FilePlus, Folder, FolderPlus, Pencil, RefreshCw, Trash2, Upload } from 'lucide-react';
-import { api, fmtBytes, fmtTime } from '../lib/api';
+import {api, fmtBytes, fmtTime, errMsg } from '../lib/api';
 import { Button, ConfirmDialog, Modal, PageHeader, Panel } from '../components/UI';
 import { CodeEditor } from '../components/CodeEditor';
 
@@ -29,7 +29,7 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
         .then((d) => setEntries((d.results || d || []).map((x: any) => typeof x === 'string' ? { name: x, full: x, is_dir: false, size_bytes: 0 } : x)))
         .catch(() => {});
     } else {
-      api(`/api/files/list?path=${encodeURIComponent(dir)}`).then((d) => setEntries(d.entries || [])).catch((e) => toast(e.message, 'err'));
+      api(`/api/files/list?path=${encodeURIComponent(dir)}`).then((d) => setEntries(d.entries || [])).catch((e) => toast(errMsg(e), 'err'));
     }
   };
 
@@ -48,7 +48,7 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
         xhr.onload = () => xhr.status < 300 ? resolve() : reject(new Error(xhr.responseText));
         xhr.onerror = () => reject(new Error('Network error'));
         xhr.send(f);
-      }).then(() => toast(`Uploaded ${f.name}`)).catch((e) => toast(e.message, 'err'));
+      }).then(() => toast(`Uploaded ${f.name}`)).catch((e) => toast(errMsg(e), 'err'));
     }
     setUploadPct(null);
     load();
@@ -93,7 +93,7 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
               try {
                 const res = await api<any>(`/api/files/disk-usage?path=${encodeURIComponent(cwd)}`);
                 setUsageData(res);
-              } catch (e: any) { toast(e.message, 'err'); }
+              } catch (e: unknown) { toast(errMsg(e), 'err'); }
               finally { setUsageLoading(false); }
             }}>Disk Usage</Button>
             <Button size="sm" onClick={() => { loadTrash(); setTrashOpen(true); }}><Trash2 className="h-3.5 w-3.5" /> Recycle Bin</Button>
@@ -268,7 +268,7 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                 await api('/api/files/write', { method: 'POST', body: { path: editFile.path, content: editFile.content } as any });
                 setEditFile({ ...editFile, orig: editFile.content });
                 toast('Saved');
-              } catch (e: any) { toast(e.message, 'err'); }
+              } catch (e: unknown) { toast(errMsg(e), 'err'); }
             }}>Save (Ctrl+S)</Button>
           </>
         }
@@ -284,7 +284,7 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                 await api('/api/files/write', { method: 'POST', body: { path: editFile.path, content: editFile.content } as any });
                 setEditFile((p) => (p ? { ...p, orig: p.content } : p));
                 toast('Saved');
-              } catch (e: any) { toast(e.message, 'err'); }
+              } catch (e: unknown) { toast(errMsg(e), 'err'); }
             }}
           />
         )}
@@ -310,7 +310,7 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
             <Button variant="primary" onClick={async () => {
               if (!inputModal || !inputModal.value.trim()) return;
               try { await inputModal.onSubmit(inputModal.value.trim()); setInputModal(null); }
-              catch (err: any) { toast(err.message, 'err'); }
+              catch (err: unknown) { toast(errMsg(err), 'err'); }
             }}>Confirm</Button>
           </>
         }
@@ -418,7 +418,7 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                         toast(`Restored ${item.name}`);
                         loadTrash();
                         load();
-                      } catch (err: any) { toast(err.message, 'err'); }
+                      } catch (err: unknown) { toast(errMsg(err), 'err'); }
                     }}
                   >
                     Restore

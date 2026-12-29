@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Box, Play, Plus, RefreshCw, RotateCw, Search, Square, Trash2 } from 'lucide-react';
-import { api, fmtBytes, type PageId } from '../lib/api';
+import {api, fmtBytes, type PageId, errMsg } from '../lib/api';
 import { Badge, Button, ConfirmDialog, Drawer, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
 import { APP_LOGOS, AppLogo } from '../components/AppLogo';
 import { CodeEditor } from '../components/CodeEditor';
@@ -106,7 +106,7 @@ export function ContainersPage({
             await api(`/api/docker/containers/${id}/remove`, { method: 'POST' });
             toast('Container removed');
             load();
-          } catch (e: any) { toast(e.message, 'err'); }
+          } catch (e: unknown) { toast(errMsg(e), 'err'); }
         },
       });
       return;
@@ -115,8 +115,8 @@ export function ContainersPage({
       await api(`/api/docker/containers/${id}/${action}`, { method: 'POST' });
       toast(`Container ${action} completed`);
       load();
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     }
   };
 
@@ -126,8 +126,8 @@ export function ContainersPage({
       await api(`/api/docker/stacks/${encodeURIComponent(name)}/${action}`, { method: 'POST' });
       toast(`Stack ${name} ${action} complete`);
       load();
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     } finally {
       setStackBusy('');
     }
@@ -160,8 +160,8 @@ export function ContainersPage({
       setCreateOpen(false);
       setNewCt({ name: '', image: '', ports: '', env: '', volumes: '', restart: 'unless-stopped' });
       load();
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     }
   };
 
@@ -242,7 +242,7 @@ export function ContainersPage({
                     });
                     setUpdateMap(m);
                     toast(avail > 0 ? `${avail} container update(s) available` : 'All checked images are up to date');
-                  } catch (e: any) { toast(e.message, 'err'); }
+                  } catch (e: unknown) { toast(errMsg(e), 'err'); }
                   finally { setCheckingUpdates(false); }
                 }}
               >
@@ -324,7 +324,7 @@ export function ContainersPage({
                                     toast(r.recreated ? `Upgraded & recreated ${name}` : (r.note || 'Image pulled'));
                                     setUpdateMap((prev) => { const n = { ...prev }; delete n[id]; return n; });
                                     load();
-                                  } catch (e: any) { toast(e.message, 'err'); }
+                                  } catch (e: unknown) { toast(errMsg(e), 'err'); }
                                   finally { setUpgradingId(''); }
                                 }}
                               >
@@ -411,7 +411,7 @@ export function ContainersPage({
                     try {
                       await api(`/api/docker/stacks/${encodeURIComponent(envStack)}/env`, { method: 'POST', body: { env: envText } as any });
                       toast('Env saved — redeploy the stack to apply'); setEnvText(''); load();
-                    } catch (e: any) { toast(e.message, 'err'); }
+                    } catch (e: unknown) { toast(errMsg(e), 'err'); }
                   }}>Save env</Button>
                   <span className="text-[11.5px] text-[#8f8f8f]">Replaces the whole .env for this stack.</span>
                 </div>
@@ -426,7 +426,7 @@ export function ContainersPage({
                     try {
                       await api(`/api/docker/stacks/${encodeURIComponent(envStack)}/publish`, { method: 'POST', body: { domain: pubDomain.trim(), port: Number(pubPort) } as any });
                       toast(`Published ${envStack} on ${pubDomain} — issue TLS from Sites`);
-                    } catch (e: any) { toast(e.message, 'err'); }
+                    } catch (e: unknown) { toast(errMsg(e), 'err'); }
                   }}>Publish domain</Button>
                 </div>
               </div>
@@ -452,7 +452,7 @@ export function ContainersPage({
                     toast(`Deployed stack ${cmpName}`);
                   }
                   load();
-                } catch (e: any) { toast(e.message, 'err'); }
+                } catch (e: unknown) { toast(errMsg(e), 'err'); }
               }}>{stacks.some((s) => s.name === cmpName.trim()) ? 'Save & Redeploy' : 'Deploy Stack'}</Button>
             </div>
           </Panel>
@@ -473,7 +473,7 @@ export function ContainersPage({
                   toast(`Logged into ${regForm.server}`);
                   setRegForm({ name: '', server: 'ghcr.io', username: '', password: '' });
                   load();
-                } catch (e: any) { toast(e.message, 'err'); }
+                } catch (e: unknown) { toast(errMsg(e), 'err'); }
               }}>Login &amp; Save</Button>
             </div>
             {registries.length > 0 && (
@@ -521,7 +521,7 @@ export function ContainersPage({
               <Button size="sm" variant="primary" onClick={async () => {
                 if (!pullImg.trim()) return;
                 toast(`Pulling ${pullImg}…`);
-                try { await api('/api/docker/images/pull', { method: 'POST', body: { image: pullImg } as any }); toast('Image pulled'); setPullImg(''); load(); } catch (e: any) { toast(e.message, 'err'); }
+                try { await api('/api/docker/images/pull', { method: 'POST', body: { image: pullImg } as any }); toast('Image pulled'); setPullImg(''); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
               }}>Pull</Button>
               <Button size="sm" variant="danger" onClick={() => setConfirmState({
                 title: 'Prune unused images',
@@ -706,7 +706,7 @@ export function ContainersPage({
                   toast(`Updated limits on ${limitCt.name}`);
                   setLimitCt(null);
                   load();
-                } catch (e: any) { toast(e.message, 'err'); }
+                } catch (e: unknown) { toast(errMsg(e), 'err'); }
               }}
             >
               Apply Live

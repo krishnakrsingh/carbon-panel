@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { api } from '../lib/api';
+import { errMsg } from '../lib/api';
+import { hostApi, type JournalEntry } from '../features/host/api';
 import { Badge, Button, PageHeader, Panel } from '../components/UI';
 
 export function SystemLogsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => void }) {
@@ -8,13 +9,13 @@ export function SystemLogsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err')
   const [unit, setUnit] = useState('');
   const [prio, setPrio] = useState('');
   const [q, setQ] = useState('');
-  const [entries, setEntries] = useState<any[]>([]);
+  const [entries, setEntries] = useState<JournalEntry[]>([]);
   const [live, setLive] = useState(false);
   const [liveText, setLiveText] = useState('');
   const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
-    api('/api/logs/units').then((u) => setUnits(Array.isArray(u) ? u : [])).catch(() => {});
+    hostApi.listJournalUnits().then((u) => setUnits(Array.isArray(u) ? u : [])).catch(() => {});
   }, []);
 
   const load = () => {
@@ -22,7 +23,7 @@ export function SystemLogsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err')
     if (unit) params.set('unit', unit);
     if (prio) params.set('priority', prio);
     if (q) params.set('q', q);
-    api(`/api/logs/journal?${params}`).then((d) => setEntries(d.entries || [])).catch((e) => toast(e.message, 'err'));
+    hostApi.getJournal(params).then((d) => setEntries(d.entries || [])).catch((e: unknown) => toast(errMsg(e), 'err'));
   };
 
   useEffect(() => { if (!live) load(); }, [unit, prio, live]);

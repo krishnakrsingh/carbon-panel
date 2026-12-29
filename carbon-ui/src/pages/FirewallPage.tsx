@@ -1,30 +1,37 @@
 import { useEffect, useState } from 'react';
 import { RefreshCw, Shield, ShieldCheck } from 'lucide-react';
-import { api } from '../lib/api';
+import { errMsg } from '../lib/api';
+import {
+  hostApi,
+  type FirewallPreset,
+  type FirewallRulePayload,
+  type FirewallStatus,
+  type ListeningPort,
+} from '../features/host/api';
 import { Badge, Button, ConfirmDialog, PageHeader, Panel } from '../components/UI';
 
 export function FirewallPage({ toast }: { toast?: (m: string, k?: 'ok' | 'err') => void }) {
   const say = toast || (() => {});
-  const [ports, setPorts] = useState<any[]>([]);
-  const [fw, setFw] = useState<any>(null);
+  const [ports, setPorts] = useState<ListeningPort[]>([]);
+  const [fw, setFw] = useState<FirewallStatus | null>(null);
   const [proto, setProto] = useState('tcp');
   const [port, setPort] = useState('8080');
   const [source, setSource] = useState('');
   const [direction, setDirection] = useState('in');
   const [target, setTarget] = useState<'ACCEPT' | 'DROP' | 'REJECT'>('ACCEPT');
-  const [presets, setPresets] = useState<any[]>([]);
+  const [presets, setPresets] = useState<FirewallPreset[]>([]);
   const [preview, setPreview] = useState('');
   const [busy, setBusy] = useState(false);
-  const [confirmFw, setConfirmFw] = useState<{ action: string; body: any; msg: string } | null>(null);
+  const [confirmFw, setConfirmFw] = useState<{ action: string; body: FirewallRulePayload; msg: string } | null>(null);
   const load = () => {
-    api('/api/network/ports').then((d) => setPorts(Array.isArray(d) ? d : [])).catch(() => {});
-    api('/api/network/firewall').then(setFw).catch(() => {});
-    api('/api/network/firewall/presets').then((d: any) => setPresets(Array.isArray(d?.presets) ? d.presets : [])).catch(() => {});
+    hostApi.listPorts().then((d) => setPorts(Array.isArray(d) ? d : [])).catch(() => {});
+    hostApi.getFirewall().then(setFw).catch(() => {});
+    hostApi.getFirewallPresets().then((d) => setPresets(Array.isArray(d?.presets) ? d.presets : [])).catch(() => {});
   };
   useEffect(() => { load(); }, []);
 
   const submitRule = async (action: string, dryRun: boolean) => {
-    const body = { action, protocol: proto, port: Number(port), source: source.trim() || undefined, direction, target, dry_run: dryRun };
+    const body: FirewallRulePayload = { action, protocol: proto, port: Number(port), source: source.trim() || undefined, direction, target, dry_run: dryRun };
     if (!dryRun) {
       setConfirmFw({
         action,
@@ -35,10 +42,10 @@ export function FirewallPage({ toast }: { toast?: (m: string, k?: 'ok' | 'err') 
     }
     setBusy(true);
     try {
-      const res: any = await api('/api/network/firewall/rule', { method: 'POST', body: body as any });
+      const res = await hostApi.applyFirewallRule(body);
       setPreview((res.command || []).join(' '));
-    } catch (e: any) {
-      say(e.message || 'Firewall rule failed', 'err');
+    } catch (e: unknown) {
+      say(errMsg(e, 'Firewall rule failed'), 'err');
     } finally {
       setBusy(false);
     }
@@ -48,12 +55,12 @@ export function FirewallPage({ toast }: { toast?: (m: string, k?: 'ok' | 'err') 
     <div>
       <PageHeader
         title="Firewall & Ports"
-        subtitle="Inspect listening TCP/UDP sockets and active iptables rules protecting this host."
+        subtitle="Inspect listening TCP/UDP sockets and active firewall rules protecting this host."
         actions={
           <div className="flex items-center gap-2">
             <Badge tone={fw?.service_status === 'active' ? 'ok' : 'err'}>
               {fw?.service_status === 'active' ? <ShieldCheck className="h-3 w-3" /> : <Shield className="h-3 w-3" />}
-              carbon-firewall: {fw?.service_status || '—'}
+              firewall: {fw?.engine || fw?.service_status || '—'}
             </Badge>
             <Button size="sm" onClick={load}><RefreshCw className="h-3.5 w-3.5" /></Button>
           </div>
@@ -82,7 +89,7 @@ export function FirewallPage({ toast }: { toast?: (m: string, k?: 'ok' | 'err') 
           </div>
         </Panel>
 
-        <Panel title="Firewall Rule Editor" subtitle="Single-rule ACCEPT/DROP/REJECT via iptables. Dry-run previews the exact command; unrestricted SSH/panel lockouts are refused server-side.">
+        <Panel title="Firewall Rule Editor" subtitle="Single-rule ACCEPT/DROP/REJECT. Dry-run previews the exact command; unrestricted SSH/panel lockouts are refused server-side.">
           {presets.length > 0 && (
             <div className="mb-3 flex flex-wrap items-center gap-1.5">
               <span className="mr-1 font-mono text-[10.5px] uppercase text-[#8f8f8f]">Presets:</span>
@@ -139,13 +146,13 @@ export function FirewallPage({ toast }: { toast?: (m: string, k?: 'ok' | 'err') 
           )}
         </Panel>
 
-        <Panel title="Active iptables Rules">
+        <Panel title="Active Rules">
           {fw?.rules ? (
             <pre className="max-h-96 overflow-auto rounded-[8px] bg-[#171717] p-3.5 font-mono text-[11.5px] leading-relaxed text-[#ededed]">
               {fw.rules}
             </pre>
           ) : (
-            <p className="text-[13px] text-[#8f8f8f]">{fw?.note || 'No iptables rules returned.'}</p>
+            <p className="text-[13px] text-[#8f8f8f]">{fw?.note || 'No firewall rules returned.'}</p>
           )}
         </Panel>
       </div>
@@ -158,11 +165,11 @@ export function FirewallPage({ toast }: { toast?: (m: string, k?: 'ok' | 'err') 
           if (!confirmFw) return;
           setBusy(true);
           try {
-            await api('/api/network/firewall/rule', { method: 'POST', body: confirmFw.body });
+            await hostApi.applyFirewallRule(confirmFw.body);
             say(`Firewall rule ${confirmFw.action} applied`);
             setPreview('');
             load();
-          } catch (e: any) { say(e.message || 'Firewall rule failed', 'err'); }
+          } catch (e: unknown) { say(errMsg(e, 'Firewall rule failed'), 'err'); }
           finally { setBusy(false); }
         }}
         onClose={() => setConfirmFw(null)}

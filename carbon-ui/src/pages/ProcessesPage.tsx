@@ -1,17 +1,18 @@
 import { useEffect, useState } from 'react';
 import { RefreshCw, Search, Skull } from 'lucide-react';
-import { api, fmtBytes } from '../lib/api';
+import { errMsg, fmtBytes } from '../lib/api';
+import { hostApi, type ProcessItem } from '../features/host/api';
 import { Badge, Button, ConfirmDialog, PageHeader, Panel } from '../components/UI';
 
 export function ProcessesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => void }) {
-  const [procs, setProcs] = useState<any[]>([]);
+  const [procs, setProcs] = useState<ProcessItem[]>([]);
   const [total, setTotal] = useState(0);
   const [q, setQ] = useState('');
   const [sort, setSort] = useState<'cpu' | 'mem' | 'pid' | 'name'>('cpu');
   const [confirmKill, setConfirmKill] = useState<{ pid: number; comm: string; sig: string } | null>(null);
 
   const load = () => {
-    api(`/api/processes?q=${encodeURIComponent(q)}&sort=${sort}&limit=120`)
+    hostApi.listProcesses(q, sort, 120)
       .then((d) => { setProcs(d.processes || []); setTotal(d.total || 0); })
       .catch(() => {});
   };
@@ -21,10 +22,6 @@ export function ProcessesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') 
     const id = setInterval(load, 4000);
     return () => clearInterval(id);
   }, [q, sort]);
-
-  const kill = (pid: number, comm: string, sig: string) => {
-    setConfirmKill({ pid, comm, sig });
-  };
 
   return (
     <div>
@@ -37,7 +34,7 @@ export function ProcessesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') 
               <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-[#a1a1a1]" />
               <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter process, user, PID…" className="h-8 w-52 rounded-[6px] border border-[#ebebeb] bg-white pl-8 pr-3 text-[12.5px] outline-none focus:border-[#171717]" />
             </div>
-            <select value={sort} onChange={(e) => setSort(e.target.value as any)} className="h-8 rounded-[6px] border border-[#ebebeb] bg-white px-2.5 text-[12.5px]">
+            <select value={sort} onChange={(e) => setSort(e.target.value as 'cpu' | 'mem' | 'pid' | 'name')} className="h-8 rounded-[6px] border border-[#ebebeb] bg-white px-2.5 text-[12.5px]">
               <option value="cpu">Sort: CPU</option>
               <option value="mem">Sort: Memory</option>
               <option value="pid">Sort: PID</option>
@@ -76,7 +73,7 @@ export function ProcessesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') 
                   <td className="max-w-[260px] truncate px-4 py-2 font-mono text-[11.5px] text-[#666]" title={p.args}>{p.args}</td>
                   <td className="px-4 py-2 text-right">
                     {!p.protected ? (
-                      <Button size="sm" variant="danger" onClick={() => kill(p.pid, p.comm, 'TERM')}>
+                      <Button size="sm" variant="danger" onClick={() => setConfirmKill({ pid: p.pid, comm: p.comm, sig: 'TERM' })}>
                         <Skull className="h-3 w-3" /> Stop
                       </Button>
                     ) : (
@@ -97,10 +94,10 @@ export function ProcessesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') 
         onConfirm={async () => {
           if (!confirmKill) return;
           try {
-            await api(`/api/processes/${confirmKill.pid}/signal`, { method: 'POST', body: { signal: confirmKill.sig } as any });
+            await hostApi.signalProcess(confirmKill.pid, confirmKill.sig);
             toast(`Sent SIG${confirmKill.sig} to ${confirmKill.comm}`);
             load();
-          } catch (e: any) { toast(e.message, 'err'); }
+          } catch (e: unknown) { toast(errMsg(e), 'err'); }
         }}
         onClose={() => setConfirmKill(null)}
       />

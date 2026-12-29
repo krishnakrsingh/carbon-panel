@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Archive, Download, FolderOpen, Lock, LockOpen, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
-import { api, fmtBytes, fmtTime } from '../lib/api';
+import {api, fmtBytes, fmtTime, errMsg } from '../lib/api';
 import { Badge, Button, ConfirmDialog, EmptyState, Modal, PageHeader, Panel, TableSkeleton } from '../components/UI';
 import { BrandLogo } from '../components/AppLogo';
 
@@ -33,12 +33,12 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
       const r = await api<any>(`/api/backups/${encodeURIComponent(restoreModal.name)}/restore`, { method: 'POST', body: { target_dir: restoreModal.targetDir.trim() } as any });
       toast(`Restored ${r.entries ?? 0} entries into ${restoreModal.targetDir.trim()}`);
       setRestoreModal(null);
-    } catch (e: any) { toast(e.message, 'err'); }
+    } catch (e: unknown) { toast(errMsg(e), 'err'); }
   };
 
   const create = async (target: string, label: string) => {
     setCreating(true);
-    try { await api('/api/backups/create', { method: 'POST', body: { target, label } as any }); toast('Backup snapshot created'); load(); } catch (e: any) { toast(e.message, 'err'); } finally { setCreating(false); }
+    try { await api('/api/backups/create', { method: 'POST', body: { target, label } as any }); toast('Backup snapshot created'); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setCreating(false); }
   };
 
   return (
@@ -68,12 +68,12 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
                   if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
                   toast(`Imported ${(d.imported || []).length} config file(s) from migration bundle`);
                   load(); loadPolicies(); loadCloud();
-                } catch (err: any) { toast(err.message, 'err'); }
+                } catch (err: unknown) { toast(errMsg(err), 'err'); }
               }}
             />
             <Button size="sm" onClick={() => importRef.current?.click()}><Upload className="h-3.5 w-3.5" /> Import Migration</Button>
             <Button size="sm" onClick={async () => {
-              try { const r: any = await api('/api/backups/migration/export', { method: 'POST' }); toast(`Migration bundle ready: ${r.name}`); load(); } catch (e: any) { toast(e.message, 'err'); }
+              try { const r: any = await api('/api/backups/migration/export', { method: 'POST' }); toast(`Migration bundle ready: ${r.name}`); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
             }}>Export Migration</Button>
             <Button size="sm" disabled={creating} onClick={() => create('config', 'config')}>Snapshot Config</Button>
             <Button size="sm" variant="primary" disabled={creating} onClick={() => create('compose', 'stacks')}>Snapshot Compose Stacks</Button>
@@ -140,7 +140,7 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
               try {
                 await api('/api/backups/policies', { method: 'POST', body: { name: policyForm.name, target: policyForm.target, interval: policyForm.interval, retention: parseInt(policyForm.retention || '7', 10), destination: policyForm.destination } as any });
                 toast('Backup policy created'); setPolicyForm({ name: '', target: 'config', interval: 'daily', retention: '7', destination: '' }); loadPolicies();
-              } catch (e: any) { toast(e.message, 'err'); }
+              } catch (e: unknown) { toast(errMsg(e), 'err'); }
             }}>Add Policy</Button>
           </div>
           <p className="mt-2 text-[11.5px] text-[#8f8f8f]">Policies run automatically on schedule (and keep only the newest N snapshots per label). Remote copy uses scp with your SSH keys.</p>
@@ -163,14 +163,14 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
                     <div className="inline-flex gap-1.5">
                       <Button size="sm" onClick={async () => {
                         try { const r = await api<any>(`/api/backups/policies/${encodeURIComponent(p.id)}/run`, { method: 'POST' }); toast(`Policy ran: ${r.name}`); load(); loadPolicies(); }
-                        catch (e: any) { toast(e.message, 'err'); }
+                        catch (e: unknown) { toast(errMsg(e), 'err'); }
                       }}>Run now</Button>
                       <Button size="sm" variant="danger" onClick={() => setConfirmState({
                         title: 'Delete backup policy',
                         message: `Delete policy "${p.name}"? Existing snapshots are kept.`,
                         onConfirm: async () => {
                           try { await api(`/api/backups/policies/${encodeURIComponent(p.id)}`, { method: 'DELETE' }); toast('Policy deleted'); loadPolicies(); }
-                          catch (e: any) { toast(e.message, 'err'); }
+                          catch (e: unknown) { toast(errMsg(e), 'err'); }
                         },
                       })}><Trash2 className="h-3.5 w-3.5" /></Button>
                     </div>
@@ -221,7 +221,7 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
           <input value={cloudForm.access_key} onChange={(e) => setCloudForm({ ...cloudForm, access_key: e.target.value })} placeholder="access key / user" className="h-8 w-36 rounded-[6px] border border-[#ebebeb] px-2.5 font-mono text-[12px]" />
           <input type="password" value={cloudForm.secret_key} onChange={(e) => setCloudForm({ ...cloudForm, secret_key: e.target.value })} placeholder="secret key" className="h-8 w-36 rounded-[6px] border border-[#ebebeb] px-2.5 font-mono text-[12px]" />
           <Button size="sm" variant="primary" onClick={async () => {
-            try { await api('/api/backups/cloud', { method: 'POST', body: cloudForm as any }); toast('Cloud destination added'); setCloudForm({ name: '', provider: 'r2', bucket_or_path: '', endpoint: '', access_key: '', secret_key: '', region: '' }); loadCloud(); } catch (e: any) { toast(e.message, 'err'); }
+            try { await api('/api/backups/cloud', { method: 'POST', body: cloudForm as any }); toast('Cloud destination added'); setCloudForm({ name: '', provider: 'r2', bucket_or_path: '', endpoint: '', access_key: '', secret_key: '', region: '' }); loadCloud(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
           }}>Add Remote</Button>
         </div>
         {cloudDests.length > 0 && (
@@ -235,19 +235,19 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
                     try {
                       const r = await api<any>(`/api/backups/cloud/${encodeURIComponent(d.id)}/files`);
                       setCloudBrowser({ id: d.id, name: d.name, files: Array.isArray(r.files) ? r.files : [], loading: false });
-                    } catch (e: any) {
-                      toast(e.message, 'err');
+                    } catch (e: unknown) {
+                      toast(errMsg(e), 'err');
                       setCloudBrowser(null);
                     }
                   }}><FolderOpen className="h-3 w-3" /> Browse</Button>
-                  <Button size="sm" onClick={async () => { try { await api(`/api/backups/cloud/${d.id}/test`, { method: 'POST' }); toast('Connection OK'); } catch (e: any) { toast(e.message, 'err'); } }}>Test</Button>
+                  <Button size="sm" onClick={async () => { try { await api(`/api/backups/cloud/${d.id}/test`, { method: 'POST' }); toast('Connection OK'); } catch (e: unknown) { toast(errMsg(e), 'err'); } }}>Test</Button>
                   <Button size="sm" disabled={list.length === 0} title={list.length === 0 ? 'Create a local backup first' : 'Upload the most recent local backup'} onClick={async () => {
                     const latest = [...list].sort((a, b) => (b.modified_epoch || 0) - (a.modified_epoch || 0))[0];
                     if (!latest) { toast('No local backups to upload', 'err'); return; }
                     try {
                       await api(`/api/backups/cloud/${encodeURIComponent(d.id)}/upload`, { method: 'POST', body: { name: latest.name } as any });
                       toast(`Uploaded ${latest.name} to ${d.name}`);
-                    } catch (e: any) { toast(e.message, 'err'); }
+                    } catch (e: unknown) { toast(errMsg(e), 'err'); }
                   }}><Upload className="h-3 w-3" /> Upload latest</Button>
                   <Button size="sm" variant="danger" onClick={async () => { await api(`/api/backups/cloud/${d.id}`, { method: 'DELETE' }); loadCloud(); }}><Trash2 className="h-3 w-3" /></Button>
                 </div>
@@ -296,7 +296,7 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
                 toast(passModal.mode === 'encrypt' ? `Encrypted backup created: ${r.name}` : `Decrypted backup ready: ${r.name}`);
                 setPassModal(null);
                 load();
-              } catch (e: any) { toast(e.message, 'err'); }
+              } catch (e: unknown) { toast(errMsg(e), 'err'); }
             }}>{passModal?.mode === 'encrypt' ? 'Encrypt' : 'Decrypt'}</Button>
           </>
         }
@@ -350,7 +350,7 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
                         });
                         toast(`Downloaded ${f.Name || f.Path} into local backups`);
                         load();
-                      } catch (e: any) { toast(e.message, 'err'); }
+                      } catch (e: unknown) { toast(errMsg(e), 'err'); }
                     }}
                   >
                     <Download className="h-3 w-3" /> Pull to Local

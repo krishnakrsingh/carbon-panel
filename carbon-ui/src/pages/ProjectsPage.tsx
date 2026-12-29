@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { GitBranch, History, Play, Plus, RefreshCw, RotateCcw, Sparkles, Square, TestTube, Trash2 } from 'lucide-react';
-import { api, fmtTime } from '../lib/api';
+import {api, fmtTime, errMsg } from '../lib/api';
 import { Badge, Button, ConfirmDialog, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
 import { BrandLogo } from '../components/AppLogo';
 
@@ -75,8 +75,8 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
       const r = await api<any>(`/api/deploys/branches?url=${encodeURIComponent(repoUrl.trim())}`);
       setBranches(r.branches || []);
       if (r.branches?.length && !r.branches.includes(branch)) setBranch(r.branches[0]);
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     }
   };
 
@@ -99,8 +99,8 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
       toast(`Detected: ${d.framework}`);
       setStep(2);
       return true;
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
       // Detection is best-effort: still let the operator configure manually
       // (for example a private repo detectable only after a deploy key).
       setStep(2);
@@ -140,8 +140,8 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
       setOpen(false);
       resetWizard();
       load();
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     } finally {
       setBusy(false);
     }
@@ -174,8 +174,8 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
     try {
       await api<any>(`/api/deploys/${id}/trigger/async`, { method: 'POST' });
       openLiveStream(id, name || id);
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
       setRunningId('');
     }
   };
@@ -187,8 +187,8 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
       setRunningId('');
       setLiveLog((prev) => (prev && prev.id === id ? { ...prev, status: 'done' } : prev));
       load();
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     }
   };
 
@@ -202,8 +202,8 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
           await api(`/api/deploys/${id}/rollback`, { method: 'POST' });
           toast('Rolled back to previous image');
           load();
-        } catch (e: any) {
-          toast(e.message, 'err');
+        } catch (e: unknown) {
+          toast(errMsg(e), 'err');
         } finally {
           setRunningId('');
         }
@@ -220,8 +220,8 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
           await api(`/api/deploys/${id}`, { method: 'DELETE' });
           toast('Project removed');
           load();
-        } catch (e: any) {
-          toast(e.message, 'err');
+        } catch (e: unknown) {
+          toast(errMsg(e), 'err');
         }
       },
     });
@@ -304,7 +304,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
                     try {
                       const r = await api<any>(`/api/deploys/${encodeURIComponent(p.id)}/deploy-key`);
                       setKeyModal({ id: p.id, name: p.name, has_key: !!r.has_key, public_key: r.public_key || '' });
-                    } catch (e: any) { toast(e.message, 'err'); }
+                    } catch (e: unknown) { toast(errMsg(e), 'err'); }
                   }}
                 >
                   Deploy Key
@@ -543,7 +543,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
                   toast('Project updated');
                   setEditItem(null);
                   load();
-                } catch (e: any) { toast(e.message, 'err'); }
+                } catch (e: unknown) { toast(errMsg(e), 'err'); }
               }}
             >
               Save Changes
@@ -596,7 +596,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
                 toast(`Preview for PR #${previewModal.pr} torn down`);
                 setPreviewModal(null);
                 load();
-              } catch (e: any) { toast(e.message, 'err'); }
+              } catch (e: unknown) { toast(errMsg(e), 'err'); }
             }}>Tear Down</Button>
             <Button variant="primary" disabled={!previewModal?.pr} onClick={async () => {
               if (!previewModal) return;
@@ -605,7 +605,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
                 toast(`Preview live at https://${r.domain}`);
                 setPreviewModal(null);
                 load();
-              } catch (e: any) { toast(e.message, 'err'); }
+              } catch (e: unknown) { toast(errMsg(e), 'err'); }
             }}>Deploy Preview</Button>
           </>
         }
@@ -641,7 +641,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
                     await api(`/api/deploys/${encodeURIComponent(keyModal.id)}/deploy-key`, { method: 'DELETE' });
                     setKeyModal({ ...keyModal, has_key: false, public_key: '' });
                     toast('Deploy key deleted');
-                  } catch (e: any) { toast(e.message, 'err'); }
+                  } catch (e: unknown) { toast(errMsg(e), 'err'); }
                 }}
               >
                 Revoke Key
@@ -656,7 +656,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
                   const r = await api<any>(`/api/deploys/${encodeURIComponent(keyModal.id)}/deploy-key`, { method: 'POST' });
                   setKeyModal({ ...keyModal, has_key: true, public_key: r.public_key || '' });
                   toast('Generated ed25519 deploy key');
-                } catch (e: any) { toast(e.message, 'err'); }
+                } catch (e: unknown) { toast(errMsg(e), 'err'); }
               }}
             >
               {keyModal?.has_key ? 'Regenerate Key' : 'Generate Key'}

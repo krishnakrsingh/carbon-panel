@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, ChevronDown, Eye, EyeOff, Plus, RefreshCw, Search, Store, Trash2 } from 'lucide-react';
-import { api, type PageId, type StackTemplate } from '../lib/api';
+import {api, type PageId, type StackTemplate, errMsg } from '../lib/api';
 import { Badge, Button, ConfirmDialog, Drawer, Modal, PageHeader } from '../components/UI';
 import { AppLogo } from '../components/AppLogo';
 
@@ -48,7 +48,7 @@ export function AppStorePage({
   const [confirmDelete, setConfirmDelete] = useState<StackTemplate | null>(null);
 
   const load = () => {
-    api<StackTemplate[]>('/api/docker/templates').then(setApps).catch((e) => toast(e.message, 'err'));
+    api<StackTemplate[]>('/api/docker/templates').then(setApps).catch((e) => toast(errMsg(e), 'err'));
     api<any[]>('/api/docker/containers')
       .then((list) => {
         const names = new Set<string>();
@@ -167,8 +167,8 @@ export function AppStorePage({
             body: { subdomain: cfSub.trim(), service: cfUrl.trim(), protect_access: true } as any,
           });
           toast(`Published ${cfSub.trim()} via Cloudflare Tunnel`);
-        } catch (err: any) {
-          toast(`Deployed, tunnel publish skipped: ${err.message}`, 'err');
+        } catch (err: unknown) {
+          toast(`Deployed, tunnel publish skipped: ${errMsg(err)}`, 'err');
         }
       }
       setDeployedSummary({
@@ -180,8 +180,8 @@ export function AppStorePage({
           .map((f) => ({ key: f.key, label: f.label, value: (envValues[f.key] || '').trim() })),
       });
       load();
-    } catch (e: any) {
-      toast(e.message, 'err');
+    } catch (e: unknown) {
+      toast(errMsg(e), 'err');
     } finally {
       setDeploying(false);
     }
@@ -527,8 +527,8 @@ export function AppStorePage({
                   setImportOpen(false);
                   setImportForm({ name: '', category: 'Custom', port: '8080', description: '', source_url: '', yaml: '' });
                   load();
-                } catch (e: any) {
-                  toast(e.message, 'err');
+                } catch (e: unknown) {
+                  toast(errMsg(e), 'err');
                 } finally {
                   setImporting(false);
                 }
@@ -576,8 +576,8 @@ export function AppStorePage({
             await api(`/api/docker/templates/custom/${encodeURIComponent(confirmDelete.id)}`, { method: 'DELETE' });
             toast('Custom template removed');
             load();
-          } catch (e: any) {
-            toast(e.message, 'err');
+          } catch (e: unknown) {
+            toast(errMsg(e), 'err');
           }
         }}
         onClose={() => setConfirmDelete(null)}
