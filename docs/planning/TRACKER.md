@@ -9,15 +9,16 @@
 |---|---|
 | Active phase | **Phase 2 🔴 DONE → Phase 3 god-file splits (hardest-first)** |
 | Active task | none |
-| Next task | `E3.1` 🔴 — extract `platform/docker_client.rs` from `features/containers/docker.rs` (socket client: `docker_http*`, chunked decode, `run_bounded`, `redact_env`), then split containers into `containers/images/stacks/networks/volumes/registries/log_rotation` |
+| Next task | `E3.2` 🔴 — split `features/deploys/pipelines.rs` into `engine/webhook/live_logs/validate`, keep `crate::deploys::*` facade |
 | Blockers | none |
 | Tree state | green — 175 tests after every batch; inventory 234/104/13 unchanged, diffs = paths only |
 
-> **Next exact step:** E3.1 🔴 docker-client extraction. Read
-> `features/containers/docker.rs` top ~360 lines (socket client section);
-> move those fns to `platform/docker_client.rs`, keep `docker.rs` public
-> surface stable via `pub use`, gate G-RUST+G-INV, commit. Then split the
-> containers feature files. `main.rs` is 114 LOC — do not grow it.
+> **Next exact step:** E3.2 🔴 deploys split. Slice `features/deploys/pipelines.rs`
+> by section (inventory its fns first): pure helpers (ports/preview/webhook-parse)
+> → `domain.rs`-style `validate.rs`, live-build state → `live_logs.rs`,
+> git/clone/build/probe/rollback engine → `engine.rs`, handlers+webhook →
+> `routes.rs`/`webhook.rs`. Keep `crate::deploys::*` facade via `mod.rs` glob
+> re-exports (mcp tools + wordpress call it). Gate G-RUST+G-INV per commit.
 
 ## Task board
 
@@ -43,7 +44,7 @@
 - [x] `app/router.rs::build()` assembly — `main.rs` now **114 LOC bootstrap only**
 
 ### Phase 3 — Split god-files (E3.1–E3.8) 🔴 hardest
-- [ ] `E3.1` docker client extraction + containers split ← **NEXT**
+- [x] `E3.1` docker client extraction + containers split — `platform/docker_client.rs` (socket transport/decode/redact), `core/exec.rs::run_bounded`, feature files `lifecycle(637) logs images stacks(567) registries volumes networks log_rotation validate`; `docker.rs` deleted; facade `crate::docker::*` preserved via glob re-exports + shim alias ← **NEXT is E3.2**
 
 ### Phase 4 — Kernel extraction (E4.1–E4.5)
 - [ ] not started

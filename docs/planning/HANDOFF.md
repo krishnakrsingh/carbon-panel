@@ -116,3 +116,25 @@ by appending.
 - **Next:** Phase 3 🔴 — E3.1 docker-client extraction from
   `features/containers/docker.rs` (2,109 LOC), then containers split,
   E3.2 deploys split, E3.3 `mcp/tools.rs` domain split.
+
+---
+
+## 2026-12-29 — Session 6 (E3.1: docker split)
+
+- **Did:** `docker.rs` (2,109 LOC) deleted. Socket client →
+  `platform/docker_client.rs` (`docker_http*`, chunked decode, stream-header
+  strip, `redact_env`); generic bounded runner → `core/exec.rs::run_bounded`
+  (it was already used for nft/iptables/curl — never docker-specific).
+  Feature files: `lifecycle` (637) / `logs` / `images` / `stacks` (567) /
+  `registries` / `volumes` / `networks` / `log_rotation` / `validate`
+  (pure restart/mount/port validators, tests followed their subjects).
+  `crate::docker::*` facade preserved: `main.rs` shim now aliases
+  `features::containers as docker`, feature `mod.rs` glob re-exports.
+- **Gotchas:** slice boundaries dropping `#[derive]` lines (3 structs),
+  last-test-block swallowing the tests-mod closing brace, copied headers
+  bringing unused imports (clippy-guided trims), `containers::containers`
+  inception → renamed `lifecycle.rs`.
+- **Verification:** fmt ✓ clippy `-D warnings` ✓ test **175 passed** ✓
+  inventory `--check` ✓ (234/104/13).
+- **Next:** E3.2 🔴 split `deploys/pipelines.rs` (engine/webhook/live_logs/
+  validate), then E3.3 `mcp/tools.rs` domain split.

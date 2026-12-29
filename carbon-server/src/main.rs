@@ -14,7 +14,7 @@ pub(crate) use features::backups::cloud_backup;
 pub(crate) use features::backups::local as backups;
 pub(crate) use features::backups::migration;
 pub(crate) use features::catalog::templates as catalog;
-pub(crate) use features::containers::docker;
+pub(crate) use features::containers as docker;
 pub(crate) use features::databases::db_ops;
 pub(crate) use features::databases::engines as databases;
 pub(crate) use features::deploys::detect;
