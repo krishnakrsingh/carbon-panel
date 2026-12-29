@@ -25,11 +25,11 @@ pub async fn list_updates() -> impl IntoResponse {
     let out = tokio::task::spawn_blocking(move || Command::new(prog).args(&args).output()).await;
 
     let Ok(Ok(o)) = out else {
-        return (
+        return crate::core::error::CarbonError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("package manager '{prog}' failed") })),
+            format!("package manager '{prog}' failed"),
         )
-            .into_response();
+        .into_response();
     };
     let mut updates = Vec::new();
     for line in String::from_utf8_lossy(&o.stdout).lines() {
@@ -53,11 +53,11 @@ pub async fn list_installed(Query(q): Query<PkgQuery>) -> impl IntoResponse {
     let out = tokio::task::spawn_blocking(move || Command::new(prog).args(&args).output()).await;
 
     let Ok(Ok(o)) = out else {
-        return (
+        return crate::core::error::CarbonError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("package listing via '{prog}' failed") })),
+            format!("package listing via '{prog}' failed"),
         )
-            .into_response();
+        .into_response();
     };
 
     let mut packages = Vec::new();
@@ -97,11 +97,23 @@ pub async fn refresh_updates() -> impl IntoResponse {
             if o.status.success()
                 || ((prog == "dnf" || prog == "yum") && o.status.code() == Some(100)) =>
         {
-            crate::features::observability::activity::record("packages", &format!("refreshed {prog} index"), "ok");
+            crate::features::observability::activity::record(
+                "packages",
+                &format!("refreshed {prog} index"),
+                "ok",
+            );
             (StatusCode::OK, Json(serde_json::json!({ "status": "ok", "output": String::from_utf8_lossy(&o.stdout).to_string() }))).into_response()
         }
-        Ok(Ok(o)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim().to_string() }))).into_response(),
-        _ => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": format!("{prog} index refresh failed") }))).into_response(),
+        Ok(Ok(o)) => crate::core::error::CarbonError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            String::from_utf8_lossy(&o.stderr).trim().to_string(),
+        )
+        .into_response(),
+        _ => crate::core::error::CarbonError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("{prog} index refresh failed"),
+        )
+        .into_response(),
     }
 }
 
@@ -148,8 +160,16 @@ async fn pkg_action(verb: &str, name: &str) -> impl IntoResponse {
             crate::features::observability::activity::record("packages", &label, "ok");
             (StatusCode::OK, Json(serde_json::json!({ "status": "ok", "output": String::from_utf8_lossy(&o.stdout).to_string() }))).into_response()
         }
-        Ok(Ok(o)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim().to_string() }))).into_response(),
-        _ => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": format!("{prog} failed to run") }))).into_response(),
+        Ok(Ok(o)) => crate::core::error::CarbonError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            String::from_utf8_lossy(&o.stderr).trim().to_string(),
+        )
+        .into_response(),
+        _ => crate::core::error::CarbonError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("{prog} failed to run"),
+        )
+        .into_response(),
     }
 }
 
@@ -244,11 +264,23 @@ pub async fn set_hostname(Json(body): Json<HostnameBody>) -> impl IntoResponse {
     .await;
     match out {
         Ok(Ok(o)) if o.status.success() => {
-            crate::features::observability::activity::record("system", &format!("hostname set to {name}"), "ok");
+            crate::features::observability::activity::record(
+                "system",
+                &format!("hostname set to {name}"),
+                "ok",
+            );
             (StatusCode::OK, Json(serde_json::json!({ "status": "ok" }))).into_response()
         }
-        Ok(Ok(o)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim().to_string() }))).into_response(),
-        _ => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "hostnamectl failed to run" }))).into_response(),
+        Ok(Ok(o)) => crate::core::error::CarbonError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            String::from_utf8_lossy(&o.stderr).trim().to_string(),
+        )
+        .into_response(),
+        _ => crate::core::error::CarbonError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "hostnamectl failed to run",
+        )
+        .into_response(),
     }
 }
 
@@ -271,11 +303,23 @@ pub async fn set_timezone(Json(body): Json<TimezoneBody>) -> impl IntoResponse {
     .await;
     match out {
         Ok(Ok(o)) if o.status.success() => {
-            crate::features::observability::activity::record("system", &format!("timezone set to {tz}"), "ok");
+            crate::features::observability::activity::record(
+                "system",
+                &format!("timezone set to {tz}"),
+                "ok",
+            );
             (StatusCode::OK, Json(serde_json::json!({ "status": "ok" }))).into_response()
         }
-        Ok(Ok(o)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim().to_string() }))).into_response(),
-        _ => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "timedatectl failed to run" }))).into_response(),
+        Ok(Ok(o)) => crate::core::error::CarbonError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            String::from_utf8_lossy(&o.stderr).trim().to_string(),
+        )
+        .into_response(),
+        _ => crate::core::error::CarbonError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "timedatectl failed to run",
+        )
+        .into_response(),
     }
 }
 

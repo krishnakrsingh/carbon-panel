@@ -120,11 +120,11 @@ pub async fn save_access(
         .filter(|s| !s.is_empty())
         .collect();
     if let Some(bad) = entries.iter().find(|e| !valid_access_entry(e)) {
-        return (
+        return crate::core::error::CarbonError::new(
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": format!("invalid allowlist entry: {bad}") })),
+            format!("invalid allowlist entry: {bad}"),
         )
-            .into_response();
+        .into_response();
     }
     let mut cfg = auth
         .config
@@ -141,11 +141,11 @@ pub async fn save_access(
         .filter(|b| !b.is_empty())
     {
         if bind.parse::<std::net::SocketAddr>().is_err() {
-            return (
+            return crate::core::error::CarbonError::new(
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": format!("invalid bind address: {bind}") })),
+                format!("invalid bind address: {bind}"),
             )
-                .into_response();
+            .into_response();
         }
         if bind != cfg.bind {
             cfg.bind = bind.to_string();

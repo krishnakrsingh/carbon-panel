@@ -38,11 +38,9 @@ pub async fn list_containers() -> impl IntoResponse {
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => {
+            crate::core::error::CarbonError::new(StatusCode::SERVICE_UNAVAILABLE, e).into_response()
+        }
     }
 }
 
@@ -102,11 +100,9 @@ pub async fn container_stats(AxumPath(id): AxumPath<String>) -> impl IntoRespons
             Json(serde_json::json!({ "error": body })),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => {
+            crate::core::error::CarbonError::new(StatusCode::SERVICE_UNAVAILABLE, e).into_response()
+        }
     }
 }
 
@@ -134,11 +130,11 @@ pub async fn create_container(Json(req): Json<CreateContainerRequest>) -> impl I
     for v in req.volumes.iter().flatten() {
         let vv = v.trim();
         if !vv.is_empty() && !valid_volume_mount(vv) {
-            return (
+            return crate::core::error::CarbonError::new(
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": format!("volume mount '{vv}' targets a protected host path") })),
+                format!("volume mount '{vv}' targets a protected host path"),
             )
-                .into_response();
+            .into_response();
         }
     }
     let mut args = vec![
@@ -158,11 +154,11 @@ pub async fn create_container(Json(req): Json<CreateContainerRequest>) -> impl I
             continue;
         }
         if !valid_port_mapping(pt) {
-            return (
+            return crate::core::error::CarbonError::new(
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": format!("invalid port mapping '{pt}' (expected [ip:]host:container[/tcp|udp])") })),
+                format!("invalid port mapping '{pt}' (expected [ip:]host:container[/tcp|udp])"),
             )
-                .into_response();
+            .into_response();
         }
         args.push("-p".to_string());
         args.push(pt.to_string());
@@ -237,11 +233,9 @@ pub async fn container_action(
             Json(serde_json::json!({ "error": body })),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => {
+            crate::core::error::CarbonError::new(StatusCode::SERVICE_UNAVAILABLE, e).into_response()
+        }
     }
 }
 
@@ -274,11 +268,9 @@ pub async fn inspect_container(AxumPath(id): AxumPath<String>) -> impl IntoRespo
             Json(serde_json::json!({ "error": body })),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => {
+            crate::core::error::CarbonError::new(StatusCode::SERVICE_UNAVAILABLE, e).into_response()
+        }
     }
 }
 
@@ -348,11 +340,9 @@ pub async fn update_container_resources(
         Ok((false, _, stderr)) => {
             crate::core::error::CarbonError::internal(stderr.trim().to_string()).into_response()
         }
-        Err(e) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => {
+            crate::core::error::CarbonError::new(StatusCode::SERVICE_UNAVAILABLE, e).into_response()
+        }
     }
 }
 
@@ -471,10 +461,7 @@ pub async fn upgrade_container_image(AxumPath(id): AxumPath<String>) -> impl Int
                 .into_response()
         }
         Err(e) => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({ "error": e })),
-            )
+            return crate::core::error::CarbonError::new(StatusCode::SERVICE_UNAVAILABLE, e)
                 .into_response()
         }
     };
@@ -531,10 +518,7 @@ pub async fn upgrade_container_image(AxumPath(id): AxumPath<String>) -> impl Int
                 .into_response()
         }
         Err(e) => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(serde_json::json!({ "error": e })),
-            )
+            return crate::core::error::CarbonError::new(StatusCode::SERVICE_UNAVAILABLE, e)
                 .into_response()
         }
     }
@@ -574,10 +558,7 @@ pub async fn upgrade_container_image(AxumPath(id): AxumPath<String>) -> impl Int
                     .into_response()
             }
             Err(e) => {
-                return (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(serde_json::json!({ "error": e })),
-                )
+                return crate::core::error::CarbonError::new(StatusCode::SERVICE_UNAVAILABLE, e)
                     .into_response()
             }
         }

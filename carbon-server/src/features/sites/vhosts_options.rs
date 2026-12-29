@@ -43,20 +43,18 @@ pub async fn update_site_rules(
 ) -> impl IntoResponse {
     for r in &body.proxy_rules {
         if !valid_proxy_path(&r.path) {
-            return (
+            return crate::core::error::CarbonError::new(
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": format!("invalid location path: {}", r.path) })),
+                format!("invalid location path: {}", r.path),
             )
-                .into_response();
+            .into_response();
         }
         if !valid_upstream(&r.upstream) {
-            return (
+            return crate::core::error::CarbonError::new(
                 StatusCode::BAD_REQUEST,
-                Json(
-                    serde_json::json!({ "error": format!("invalid upstream URL: {}", r.upstream) }),
-                ),
+                format!("invalid upstream URL: {}", r.upstream),
             )
-                .into_response();
+            .into_response();
         }
     }
     let mut sites = load_sites();
@@ -94,13 +92,11 @@ pub async fn update_site_rules(
                 }
                 sites[pos] = prev_site;
                 let _ = save_sites(&sites);
-                return (
+                return crate::core::error::CarbonError::new(
                     StatusCode::BAD_REQUEST,
-                    Json(
-                        serde_json::json!({ "error": format!("nginx -t failed, reverted: {err}") }),
-                    ),
+                    format!("nginx -t failed, reverted: {err}"),
                 )
-                    .into_response();
+                .into_response();
             }
         }
     }
@@ -201,20 +197,18 @@ pub async fn update_site_options(
     }
     for rd in &body.redirects {
         if !valid_proxy_path(&rd.from) {
-            return (
+            return crate::core::error::CarbonError::new(
                 StatusCode::BAD_REQUEST,
-                Json(
-                    serde_json::json!({ "error": format!("invalid redirect source: {}", rd.from) }),
-                ),
+                format!("invalid redirect source: {}", rd.from),
             )
-                .into_response();
+            .into_response();
         }
         if !valid_redirect_target(&rd.to) {
-            return (
+            return crate::core::error::CarbonError::new(
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": format!("invalid redirect target: {}", rd.to) })),
+                format!("invalid redirect target: {}", rd.to),
             )
-                .into_response();
+            .into_response();
         }
         if !matches!(rd.code, 301 | 302) {
             return crate::core::error::CarbonError::bad_request(
@@ -224,13 +218,11 @@ pub async fn update_site_options(
         }
     }
     if !valid_cors_origin(&body.cors_origin) {
-        return (
+        return crate::core::error::CarbonError::new(
             StatusCode::BAD_REQUEST,
-            Json(
-                serde_json::json!({ "error": "invalid CORS origin (use *, http://, or https://)" }),
-            ),
+            "invalid CORS origin (use *, http://, or https://)",
         )
-            .into_response();
+        .into_response();
     }
 
     let mut sites = load_sites();
@@ -293,11 +285,11 @@ pub async fn update_site_options(
                 .into_response()
             }
             Err(e) => {
-                return (
+                return crate::core::error::CarbonError::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": format!("failed to hash password: {e}") })),
+                    format!("failed to hash password: {e}"),
                 )
-                    .into_response()
+                .into_response()
             }
         };
         let ht_dir = crate::platform::paths::config_dir().join("htpasswd");
@@ -355,13 +347,11 @@ pub async fn update_site_options(
                 }
                 sites[pos] = prev_site;
                 let _ = save_sites(&sites);
-                return (
+                return crate::core::error::CarbonError::new(
                     StatusCode::BAD_REQUEST,
-                    Json(
-                        serde_json::json!({ "error": format!("nginx -t failed, reverted: {err}") }),
-                    ),
+                    format!("nginx -t failed, reverted: {err}"),
                 )
-                    .into_response();
+                .into_response();
             }
         }
     }
@@ -393,11 +383,11 @@ pub async fn upload_static_zip(
             .into_response();
     }
     if body.len() > 100 * 1024 * 1024 {
-        return (
+        return crate::core::error::CarbonError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
-            Json(serde_json::json!({ "error": "zip file exceeds 100 MB limit" })),
+            "zip file exceeds 100 MB limit",
         )
-            .into_response();
+        .into_response();
     }
     let is_zip = (body[0] == b'P' && body[1] == b'K' && body[2] == 0x03 && body[3] == 0x04)
         || (body[0] == b'P' && body[1] == b'K' && body[2] == 0x05 && body[3] == 0x06);
@@ -445,11 +435,11 @@ pub async fn upload_static_zip(
     for e in &entries {
         if !is_safe_zip_entry(e) {
             let _ = fs::remove_file(&tmp_zip);
-            return (
+            return crate::core::error::CarbonError::new(
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": format!("unsafe path in zip archive: {e}") })),
+                format!("unsafe path in zip archive: {e}"),
             )
-                .into_response();
+            .into_response();
         }
     }
     // Reject symlink entries (`zipinfo` prints `l...` permission strings):

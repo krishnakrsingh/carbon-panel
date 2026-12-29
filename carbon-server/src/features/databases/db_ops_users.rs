@@ -30,7 +30,7 @@ fn pg_escape_single(s: &str) -> String {
 pub async fn list_users(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let info = match container_info(&id).await {
         Ok(i) => i,
-        Err((c, e)) => return (c, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err((c, e)) => return crate::core::error::CarbonError::new(c, e).into_response(),
     };
     let user = pg_user(&info);
     let owned: Vec<String> = match info.engine.as_str() {
@@ -140,7 +140,7 @@ pub async fn create_user(
 ) -> impl IntoResponse {
     let info = match container_info(&id).await {
         Ok(i) => i,
-        Err((c, e)) => return (c, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err((c, e)) => return crate::core::error::CarbonError::new(c, e).into_response(),
     };
     let username = body.username.trim().to_string();
     if !valid_db_user(&username) || is_reserved_user(&info.engine, &username) {
@@ -315,7 +315,7 @@ pub async fn rotate_user_password(
 ) -> impl IntoResponse {
     let info = match container_info(&id).await {
         Ok(i) => i,
-        Err((c, e)) => return (c, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err((c, e)) => return crate::core::error::CarbonError::new(c, e).into_response(),
     };
     if !valid_db_user(&username) || is_reserved_user(&info.engine, &username) {
         return crate::core::error::CarbonError::bad_request("invalid or reserved username")
@@ -402,7 +402,7 @@ pub async fn drop_user(
 ) -> impl IntoResponse {
     let info = match container_info(&id).await {
         Ok(i) => i,
-        Err((c, e)) => return (c, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err((c, e)) => return crate::core::error::CarbonError::new(c, e).into_response(),
     };
     if !valid_db_user(&username) || is_reserved_user(&info.engine, &username) {
         return crate::core::error::CarbonError::bad_request(

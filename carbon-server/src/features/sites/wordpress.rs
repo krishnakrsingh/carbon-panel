@@ -204,11 +204,11 @@ pub async fn provision_wordpress(Json(body): Json<ProvisionBody>) -> impl IntoRe
     }
     let mut records = load_records();
     if records.iter().any(|r| r.domain == domain) {
-        return (
+        return crate::core::error::CarbonError::new(
             StatusCode::CONFLICT,
-            Json(serde_json::json!({ "error": format!("WordPress site for {domain} already exists") })),
+            format!("WordPress site for {domain} already exists"),
         )
-            .into_response();
+        .into_response();
     }
 
     let stack = format!("wp-{}", crate::features::sites::vhosts::slugify(&domain));
@@ -262,11 +262,11 @@ pub async fn provision_wordpress(Json(body): Json<ProvisionBody>) -> impl IntoRe
             .await
             .unwrap_or_default();
         let msg = String::from_utf8_lossy(&bytes).trim().to_string();
-        return (
+        return crate::core::error::CarbonError::new(
             StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": format!("stack deploy failed: {msg}") })),
+            format!("stack deploy failed: {msg}"),
         )
-            .into_response();
+        .into_response();
     }
     // Wait for the container, then for WordPress HTTP to answer.
     let mut container = None;
@@ -300,11 +300,11 @@ pub async fn provision_wordpress(Json(body): Json<ProvisionBody>) -> impl IntoRe
         --admin_user=\"$WP_ADMIN_USER\" --admin_password=\"$WP_ADMIN_PASSWORD\" \
         --admin_email=\"$WP_ADMIN_EMAIL\" --skip-email --allow-root";
     if let Err(e) = wp_cli(&container, install_script, &envs).await {
-        return (
+        return crate::core::error::CarbonError::new(
             StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": format!("wp core install failed: {e}") })),
+            format!("wp core install failed: {e}"),
         )
-            .into_response();
+        .into_response();
     }
     // Publish the domain in front of the stack.
     let site_name = crate::features::sites::vhosts::slugify(&domain);
@@ -320,11 +320,11 @@ pub async fn provision_wordpress(Json(body): Json<ProvisionBody>) -> impl IntoRe
     {
         Ok(Ok(site)) => site,
         Ok(Err(e)) => {
-            return (
+            return crate::core::error::CarbonError::new(
                 StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({ "error": format!("site publish failed: {e}") })),
+                format!("site publish failed: {e}"),
             )
-                .into_response();
+            .into_response();
         }
         Err(_) => {
             return crate::core::error::CarbonError::internal("publish task failed")
@@ -388,11 +388,11 @@ pub async fn provision_wordpress(Json(body): Json<ProvisionBody>) -> impl IntoRe
     };
     records.push(record.clone());
     if let Err(e) = save_records(&records) {
-        return (
+        return crate::core::error::CarbonError::new(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": format!("wordpress installed but registry save failed: {e}") })),
+            format!("wordpress installed but registry save failed: {e}"),
         )
-            .into_response();
+        .into_response();
     }
     crate::features::observability::activity::record(
         "wordpress",

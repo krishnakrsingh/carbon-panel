@@ -223,20 +223,20 @@ pub async fn update_cron(
     };
     if let Some(name) = body.name.as_deref() {
         if name.chars().count() > CRON_MAX_NAME_LEN {
-            return (
+            return crate::core::error::CarbonError::new(
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": format!("name exceeds {CRON_MAX_NAME_LEN} characters") })),
+                format!("name exceeds {CRON_MAX_NAME_LEN} characters"),
             )
-                .into_response();
+            .into_response();
         }
     }
     if let Some(cmd) = body.command.as_deref() {
         if cmd.len() > CRON_MAX_COMMAND_LEN {
-            return (
+            return crate::core::error::CarbonError::new(
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": format!("command exceeds {CRON_MAX_COMMAND_LEN} bytes") })),
+                format!("command exceeds {CRON_MAX_COMMAND_LEN} bytes"),
             )
-                .into_response();
+            .into_response();
         }
     }
     let job = &mut jobs[pos];

@@ -22,11 +22,9 @@ pub async fn list_images() -> impl IntoResponse {
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => {
+            crate::core::error::CarbonError::new(StatusCode::SERVICE_UNAVAILABLE, e).into_response()
+        }
     }
 }
 
@@ -63,11 +61,9 @@ pub async fn delete_image(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
             Json(serde_json::json!({ "error": body })),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => {
+            crate::core::error::CarbonError::new(StatusCode::SERVICE_UNAVAILABLE, e).into_response()
+        }
     }
 }
 
@@ -82,11 +78,9 @@ pub async fn system_df() -> impl IntoResponse {
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => {
+            crate::core::error::CarbonError::new(StatusCode::SERVICE_UNAVAILABLE, e).into_response()
+        }
     }
 }
 
@@ -106,10 +100,8 @@ pub async fn prune_images() -> impl IntoResponse {
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => {
+            crate::core::error::CarbonError::new(StatusCode::SERVICE_UNAVAILABLE, e).into_response()
+        }
     }
 }

@@ -129,13 +129,11 @@ pub async fn list_branches(AxumQuery(q): AxumQuery<BranchesQuery>) -> impl IntoR
             branches.sort();
             Json(serde_json::json!({ "branches": branches })).into_response()
         }
-        Ok((false, _, stderr)) => (
+        Ok((false, _, stderr)) => crate::core::error::CarbonError::new(
             StatusCode::BAD_GATEWAY,
-            Json(
-                serde_json::json!({ "error": format!("git ls-remote failed: {}", stderr.trim()) }),
-            ),
+            format!("git ls-remote failed: {}", stderr.trim()),
         )
-            .into_response(),
+        .into_response(),
         Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
     }
 }
@@ -144,13 +142,11 @@ pub async fn create_deploy(Json(req): Json<CreateDeployRequest>) -> impl IntoRes
     let name = req.name.trim().to_string();
     let repo_url = req.repo_url.trim().to_string();
     if name.is_empty() || (!repo_url.starts_with("https://") && !repo_url.starts_with("git@")) {
-        return (
+        return crate::core::error::CarbonError::new(
             StatusCode::BAD_REQUEST,
-            Json(
-                serde_json::json!({ "error": "valid name and https:// or git@ repo URL required" }),
-            ),
+            "valid name and https:// or git@ repo URL required",
         )
-            .into_response();
+        .into_response();
     }
     let target_type = req
         .target_type
@@ -159,13 +155,11 @@ pub async fn create_deploy(Json(req): Json<CreateDeployRequest>) -> impl IntoRes
         .trim()
         .to_ascii_lowercase();
     if !valid_target_type(&target_type) {
-        return (
+        return crate::core::error::CarbonError::new(
             StatusCode::BAD_REQUEST,
-            Json(
-                serde_json::json!({ "error": "target_type must be compose, dockerfile or static" }),
-            ),
+            "target_type must be compose, dockerfile or static",
         )
-            .into_response();
+        .into_response();
     }
     let domain = req
         .domain

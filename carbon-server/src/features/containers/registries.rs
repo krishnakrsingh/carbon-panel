@@ -93,11 +93,11 @@ pub async fn add_registry(Json(req): Json<AddRegistryRequest>) -> impl IntoRespo
     .await
     .unwrap_or_else(|e| Err(e.to_string()));
     if let Err(e) = login_res {
-        return (
+        return crate::core::error::CarbonError::new(
             StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": format!("docker login failed: {e}") })),
+            format!("docker login failed: {e}"),
         )
-            .into_response();
+        .into_response();
     }
     let mut list = load_registries();
     let id = format!(

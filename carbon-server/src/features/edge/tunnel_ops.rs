@@ -345,11 +345,11 @@ pub async fn start_quick_tunnel(
         let mut store = quick.0.lock().unwrap_or_else(|e| e.into_inner());
         store.retain_mut(|p| matches!(p.child.try_wait(), Ok(None)));
         if store.len() >= 3 {
-            return (
+            return crate::core::error::CarbonError::new(
                 StatusCode::TOO_MANY_REQUESTS,
-                Json(serde_json::json!({ "error": "max 3 active quick tunnels" })),
+                "max 3 active quick tunnels",
             )
-                .into_response();
+            .into_response();
         }
     }
 

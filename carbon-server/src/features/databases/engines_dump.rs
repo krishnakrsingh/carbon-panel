@@ -83,7 +83,7 @@ pub async fn dump_database(
     let name = body.name.trim().to_string();
     let info = match container_info(&id).await {
         Ok(i) => i,
-        Err((code, e)) => return (code, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err((code, e)) => return crate::core::error::CarbonError::new(code, e).into_response(),
     };
     if !sql_engine(&info.engine) || !valid_db_name(&name) {
         return crate::core::error::CarbonError::bad_request("invalid database name")
@@ -192,7 +192,7 @@ pub async fn restore_database(
     };
     let info = match container_info(&id).await {
         Ok(i) => i,
-        Err((code, e)) => return (code, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err((code, e)) => return crate::core::error::CarbonError::new(code, e).into_response(),
     };
     if !sql_engine(&info.engine) {
         return crate::core::error::CarbonError::bad_request("engine does not support SQL restore")
@@ -201,10 +201,7 @@ pub async fn restore_database(
     let sql = match collect_capped(body, 32 * 1024 * 1024).await {
         Ok(s) => s,
         Err(e) => {
-            return (
-                StatusCode::PAYLOAD_TOO_LARGE,
-                Json(serde_json::json!({ "error": e })),
-            )
+            return crate::core::error::CarbonError::new(StatusCode::PAYLOAD_TOO_LARGE, e)
                 .into_response()
         }
     };

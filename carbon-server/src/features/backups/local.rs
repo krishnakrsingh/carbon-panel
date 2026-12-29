@@ -322,7 +322,7 @@ pub async fn create_backup(Json(body): Json<CreateBackupBody>) -> impl IntoRespo
             )
                 .into_response()
         }
-        Err((status, e)) => (status, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err((status, e)) => crate::core::error::CarbonError::new(status, e).into_response(),
     }
 }
 

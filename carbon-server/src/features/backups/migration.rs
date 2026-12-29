@@ -144,11 +144,11 @@ pub async fn import_migration_bundle(body: Bytes) -> impl IntoResponse {
             .into_response();
     }
     if body.len() > 32 * 1024 * 1024 {
-        return (
+        return crate::core::error::CarbonError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
-            Json(serde_json::json!({ "error": "migration bundle exceeds 32 MB limit" })),
+            "migration bundle exceeds 32 MB limit",
         )
-            .into_response();
+        .into_response();
     }
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -185,11 +185,11 @@ pub async fn import_migration_bundle(body: Bytes) -> impl IntoResponse {
     for m in &members {
         if !is_allowed_migration_member(m) {
             let _ = fs::remove_file(&tmp_path);
-            return (
+            return crate::core::error::CarbonError::new(
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": format!("disallowed entry in migration bundle: {m}") })),
+                format!("disallowed entry in migration bundle: {m}"),
             )
-                .into_response();
+            .into_response();
         }
     }
     let tmp_str = tmp_path.to_string_lossy().to_string();
@@ -222,13 +222,13 @@ pub async fn import_migration_bundle(body: Bytes) -> impl IntoResponse {
                 {
                     Ok(()) => {}
                     Err(e) => {
-                        return (
+                        return crate::core::error::CarbonError::new(
                             StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(serde_json::json!({
-                                "error": format!("imported files but failed to sync '{name}' into state store: {e}")
-                            })),
+                            format!(
+                                "imported files but failed to sync '{name}' into state store: {e}"
+                            ),
                         )
-                            .into_response();
+                        .into_response();
                     }
                 }
             }

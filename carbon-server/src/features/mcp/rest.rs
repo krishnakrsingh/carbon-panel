@@ -91,7 +91,7 @@ pub async fn create_token(
             )
                 .into_response()
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+        Err(e) => crate::core::error::CarbonError::new(StatusCode::BAD_REQUEST, e).into_response(),
     }
 }
 
@@ -105,15 +105,9 @@ pub async fn revoke_token(
             activity::record("mcp.token.revoke", &format!("revoked MCP token {id}"), "ok");
             Json(json!({ "revoked": true, "id": id })).into_response()
         }
-        Ok(false) => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "token not found" })),
-        )
+        Ok(false) => crate::core::error::CarbonError::new(StatusCode::NOT_FOUND, "token not found")
             .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e })),
-        )
+        Err(e) => crate::core::error::CarbonError::new(StatusCode::INTERNAL_SERVER_ERROR, e)
             .into_response(),
     }
 }
@@ -135,11 +129,11 @@ pub async fn decide_approval(
         "approve15m" => (true, true),
         "deny" => (false, false),
         _ => {
-            return (
+            return crate::core::error::CarbonError::new(
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "decision must be approve, approve15m, or deny" })),
+                "decision must be approve, approve15m, or deny",
             )
-                .into_response()
+            .into_response()
         }
     };
     if state.approvals.decide_with_mode(&id, approve, allow_15m) {
@@ -155,11 +149,11 @@ pub async fn decide_approval(
         Json(json!({ "status": "ok", "id": id, "approved": approve, "allow_15m": allow_15m }))
             .into_response()
     } else {
-        (
+        crate::core::error::CarbonError::new(
             StatusCode::NOT_FOUND,
-            Json(json!({ "error": "approval not found or no longer pending" })),
+            "approval not found or no longer pending",
         )
-            .into_response()
+        .into_response()
     }
 }
 
@@ -211,10 +205,7 @@ pub async fn set_paused(Json(body): Json<PauseBody>) -> impl IntoResponse {
             );
             Json(s).into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e })),
-        )
+        Err(e) => crate::core::error::CarbonError::new(StatusCode::INTERNAL_SERVER_ERROR, e)
             .into_response(),
     }
 }
@@ -245,7 +236,7 @@ pub async fn list_undo() -> impl IntoResponse {
 pub async fn restore_undo(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     match super::undo::restore_snapshot(&id) {
         Ok(path) => Json(json!({ "status": "restored", "path": path })).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+        Err(e) => crate::core::error::CarbonError::new(StatusCode::BAD_REQUEST, e).into_response(),
     }
 }
 
@@ -264,6 +255,6 @@ pub async fn save_runbook(Json(body): Json<RunbookBody>) -> impl IntoResponse {
             activity::record("mcp.runbook", "updated agent runbook", "ok");
             Json(json!({ "status": "saved" })).into_response()
         }
-        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+        Err(e) => crate::core::error::CarbonError::new(StatusCode::BAD_REQUEST, e).into_response(),
     }
 }

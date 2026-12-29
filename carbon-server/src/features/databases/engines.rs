@@ -352,7 +352,7 @@ fn names_sql(engine: &str, user: &str) -> (Vec<String>, Option<String>) {
 pub async fn list_database_names(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let info = match container_info(&id).await {
         Ok(i) => i,
-        Err((code, e)) => return (code, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err((code, e)) => return crate::core::error::CarbonError::new(code, e).into_response(),
     };
     if !sql_engine(&info.engine) {
         return crate::core::error::CarbonError::bad_request(
@@ -385,7 +385,7 @@ pub async fn create_database(
     let name = body.name.trim().to_string();
     let info = match container_info(&id).await {
         Ok(i) => i,
-        Err((code, e)) => return (code, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err((code, e)) => return crate::core::error::CarbonError::new(code, e).into_response(),
     };
     if !sql_engine(&info.engine) || !valid_db_name(&name) || is_reserved_db(&info.engine, &name) {
         return crate::core::error::CarbonError::bad_request("invalid or reserved database name")
@@ -437,10 +437,14 @@ pub async fn create_database(
 pub async fn drop_database(AxumPath((id, name)): AxumPath<(String, String)>) -> impl IntoResponse {
     let info = match container_info(&id).await {
         Ok(i) => i,
-        Err((code, e)) => return (code, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err((code, e)) => return crate::core::error::CarbonError::new(code, e).into_response(),
     };
     if !sql_engine(&info.engine) || !valid_db_name(&name) || is_reserved_db(&info.engine, &name) {
-        return (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": "invalid or reserved database name; refusing to drop" }))).into_response();
+        return crate::core::error::CarbonError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid or reserved database name; refusing to drop",
+        )
+        .into_response();
     }
     let user = pg_user(&info);
     let owned: Vec<String>;

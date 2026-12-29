@@ -195,7 +195,7 @@ pub async fn get_stats(
 ) -> impl IntoResponse {
     let info = match container_info(&id).await {
         Ok(i) => i,
-        Err((c, e)) => return (c, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err((c, e)) => return crate::core::error::CarbonError::new(c, e).into_response(),
     };
     let user = pg_user(&info);
     let db = q
@@ -317,7 +317,7 @@ pub async fn get_stats(
 pub async fn list_processes(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let info = match container_info(&id).await {
         Ok(i) => i,
-        Err((c, e)) => return (c, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err((c, e)) => return crate::core::error::CarbonError::new(c, e).into_response(),
     };
     let user = pg_user(&info);
     let owned: Vec<String> = match info.engine.as_str() {
@@ -401,7 +401,7 @@ pub async fn kill_process(AxumPath((id, pid)): AxumPath<(String, u64)>) -> impl 
     }
     let info = match container_info(&id).await {
         Ok(i) => i,
-        Err((c, e)) => return (c, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err((c, e)) => return crate::core::error::CarbonError::new(c, e).into_response(),
     };
     let user = pg_user(&info);
     let owned: Vec<String> = match info.engine.as_str() {
@@ -451,7 +451,7 @@ pub async fn kill_process(AxumPath((id, pid)): AxumPath<(String, u64)>) -> impl 
 pub async fn get_tuning(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let info = match container_info(&id).await {
         Ok(i) => i,
-        Err((c, e)) => return (c, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err((c, e)) => return crate::core::error::CarbonError::new(c, e).into_response(),
     };
     let snap = crate::features::observability::telemetry::collect_snapshot((0, 0)).0;
     let total_mb = snap.memory.total_kb / 1024;
@@ -467,7 +467,7 @@ pub async fn get_tuning(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
 pub async fn get_slow_log(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let info = match container_info(&id).await {
         Ok(i) => i,
-        Err((c, e)) => return (c, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err((c, e)) => return crate::core::error::CarbonError::new(c, e).into_response(),
     };
     match crate::features::containers::docker_http_raw(
         "GET",
@@ -516,7 +516,7 @@ pub async fn run_query(
 ) -> impl IntoResponse {
     let info = match container_info(&id).await {
         Ok(i) => i,
-        Err((c, e)) => return (c, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err((c, e)) => return crate::core::error::CarbonError::new(c, e).into_response(),
     };
     let sql = body.sql.trim();
     if sql.is_empty() || sql.len() > 16_384 {
@@ -629,7 +629,7 @@ pub fn recommended_admin_ui(engine: &str) -> &'static str {
 pub async fn get_admin_ui_recommendation(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let info = match container_info(&id).await {
         Ok(i) => i,
-        Err((c, e)) => return (c, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err((c, e)) => return crate::core::error::CarbonError::new(c, e).into_response(),
     };
     let rec = recommended_admin_ui(&info.engine);
     let tpl = crate::features::catalog::templates::all_templates()

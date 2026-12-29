@@ -39,11 +39,9 @@ pub async fn container_logs(
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => {
+            crate::core::error::CarbonError::new(StatusCode::SERVICE_UNAVAILABLE, e).into_response()
+        }
     }
 }
 

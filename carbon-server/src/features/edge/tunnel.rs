@@ -325,7 +325,7 @@ pub async fn list_routes() -> impl IntoResponse {
             "configured": true, "cloudflared": cloudflared_active(), "tunnel_status": tunnel_status,
             "connections": conns, "zone_name": cfg.zone_name, "routes": routes
         }))).into_response(),
-        Err(e) => (StatusCode::BAD_GATEWAY, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err(e) => crate::core::error::CarbonError::new(StatusCode::BAD_GATEWAY, e).into_response(),
     }
 }
 
@@ -394,7 +394,7 @@ pub async fn publish_route(Json(req): Json<PublishRequest>) -> impl IntoResponse
 
     match res {
         Ok((host, access)) => (StatusCode::OK, Json(serde_json::json!({ "status": "published", "url": format!("https://{host}"), "hostname": host, "access_protected": access }))).into_response(),
-        Err(e) => (StatusCode::BAD_GATEWAY, Json(serde_json::json!({ "error": e }))).into_response(),
+        Err(e) => crate::core::error::CarbonError::new(StatusCode::BAD_GATEWAY, e).into_response(),
     }
 }
 

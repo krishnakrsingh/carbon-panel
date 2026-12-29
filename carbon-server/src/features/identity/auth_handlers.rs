@@ -116,11 +116,11 @@ pub async fn setup(
     }
     let rate_key = client_rate_key("setup", addr.ip(), &headers);
     if !auth.check_rate_limit(&rate_key) {
-        return (
+        return crate::core::error::CarbonError::new(
             StatusCode::TOO_MANY_REQUESTS,
-            Json(serde_json::json!({ "error": "too many setup attempts, wait 1 minute" })),
+            "too many setup attempts, wait 1 minute",
         )
-            .into_response();
+        .into_response();
     }
     if auth.has_setup_token() {
         let supplied = body
@@ -208,11 +208,11 @@ pub async fn login(
             .into_response();
     }
     if !auth.check_rate_limit(&rate_key) {
-        return (
+        return crate::core::error::CarbonError::new(
             StatusCode::TOO_MANY_REQUESTS,
-            Json(serde_json::json!({ "error": "too many login attempts, wait 1 minute" })),
+            "too many login attempts, wait 1 minute",
         )
-            .into_response();
+        .into_response();
     }
     let cfg_snapshot = auth
         .config

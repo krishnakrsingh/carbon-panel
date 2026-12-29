@@ -15,11 +15,9 @@ pub async fn list_volumes() -> impl IntoResponse {
             )
                 .into_response()
         }
-        Err(e) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => {
+            crate::core::error::CarbonError::new(StatusCode::SERVICE_UNAVAILABLE, e).into_response()
+        }
     }
 }
 
@@ -38,10 +36,8 @@ pub async fn delete_volume(AxumPath(name): AxumPath<String>) -> impl IntoRespons
             Json(serde_json::json!({ "error": body })),
         )
             .into_response(),
-        Err(e) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
+        Err(e) => {
+            crate::core::error::CarbonError::new(StatusCode::SERVICE_UNAVAILABLE, e).into_response()
+        }
     }
 }

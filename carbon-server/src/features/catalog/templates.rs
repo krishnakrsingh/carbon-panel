@@ -204,13 +204,11 @@ pub async fn create_custom_template(
                     yaml = String::from_utf8_lossy(&out.stdout).to_string();
                 }
                 _ => {
-                    return (
+                    return crate::core::error::CarbonError::new(
                         StatusCode::BAD_GATEWAY,
-                        Json(
-                            serde_json::json!({ "error": "Failed to fetch Compose YAML from URL" }),
-                        ),
+                        "Failed to fetch Compose YAML from URL",
                     )
-                        .into_response();
+                    .into_response();
                 }
             }
         }

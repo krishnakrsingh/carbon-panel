@@ -40,13 +40,10 @@ use axum::{
     http::{header, HeaderValue, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
-    Json,
 };
 use rmcp::transport::streamable_http_server::{
     session::local::LocalSessionManager, StreamableHttpServerConfig, StreamableHttpService,
 };
-use serde_json::json;
-
 use tools::CarbonMcp;
 
 // MCP state is constructed once in `main()` and injected explicitly:
@@ -273,7 +270,7 @@ pub async fn require_mcp_auth(
 }
 
 fn reject(status: StatusCode, message: &str) -> Response {
-    let mut resp = (status, Json(json!({ "error": message }))).into_response();
+    let mut resp = crate::core::error::CarbonError::new(status, message).into_response();
     resp.headers_mut().insert(
         header::WWW_AUTHENTICATE,
         HeaderValue::from_static("Bearer realm=\"carbon-mcp\""),

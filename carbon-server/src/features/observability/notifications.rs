@@ -482,11 +482,11 @@ pub async fn save_settings(Json(body): Json<NotifySettingsBody>) -> impl IntoRes
     .flatten()
     {
         if !valid_channel_url(u) {
-            return (
+            return crate::core::error::CarbonError::new(
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": format!("invalid channel URL: {u}") })),
+                format!("invalid channel URL: {u}"),
             )
-                .into_response();
+            .into_response();
         }
     }
     let _lock = store_lock();

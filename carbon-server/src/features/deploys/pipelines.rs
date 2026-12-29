@@ -234,11 +234,11 @@ pub(super) fn try_start_live_build(id: &str) -> bool {
 }
 
 pub(super) fn build_conflict(id: &str) -> axum::response::Response<axum::body::Body> {
-    (
+    crate::core::error::CarbonError::new(
         StatusCode::CONFLICT,
-        Json(serde_json::json!({ "error": format!("a deploy is already running for pipeline {id}") })),
+        format!("a deploy is already running for pipeline {id}"),
     )
-        .into_response()
+    .into_response()
 }
 
 pub(super) fn set_live_abort(id: &str, handle: tokio::task::AbortHandle) {
