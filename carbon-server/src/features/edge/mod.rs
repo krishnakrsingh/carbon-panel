@@ -1,6 +1,8 @@
 //! Feature `edge` (Phase-1 move; layering split in Phase 3 — see docs/planning/FILE_MAP.md).
 
 pub mod acme;
+mod acme_handlers;
+mod acme_proto;
 pub mod certs;
 mod certs_pem;
 pub mod dns_check;
