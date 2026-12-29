@@ -5,7 +5,7 @@
 - REST routes: **234**
 - MCP tools: **104**
 - MCP resources/templates: **13**
-- Rust files scanned: **72**
+- Rust files scanned: **73**
 
 ## REST routes
 
@@ -382,16 +382,16 @@
 | `carbon-server/src/features/containers/docker.rs` | 2210 | 6 |
 | `carbon-server/src/features/sites/sites.rs` | 1893 | 9 |
 | `carbon-server/src/features/identity/auth.rs` | 1752 | 15 |
-| `carbon-server/src/acme.rs` | 1667 | 8 |
+| `carbon-server/src/features/edge/acme.rs` | 1667 | 8 |
 | `carbon-server/src/files.rs` | 1261 | 4 |
 | `carbon-server/src/db_ops.rs` | 1231 | 4 |
-| `carbon-server/src/tunnel.rs` | 1196 | 3 |
+| `carbon-server/src/features/edge/tunnel.rs` | 1196 | 3 |
 | `carbon-server/src/main.rs` | 1025 | 0 |
 | `carbon-server/src/network.rs` | 1000 | 3 |
 | `carbon-server/src/backups.rs` | 908 | 4 |
 | `carbon-server/src/features/catalog/catalog.rs` | 845 | 2 |
 | `carbon-server/src/databases.rs` | 813 | 1 |
-| `carbon-server/src/certs.rs` | 745 | 9 |
+| `carbon-server/src/features/edge/certs.rs` | 745 | 9 |
 | `carbon-server/src/cloud_backup.rs` | 699 | 1 |
 | `carbon-server/src/doctor.rs` | 680 | 9 |
 | `carbon-server/src/notifications.rs` | 646 | 4 |
@@ -408,7 +408,7 @@
 | `carbon-server/src/features/identity/totp.rs` | 366 | 9 |
 | `carbon-server/src/cron.rs` | 355 | 1 |
 | `carbon-server/src/features/deploys/detect.rs` | 344 | 3 |
-| `carbon-server/src/profile.rs` | 341 | 2 |
+| `carbon-server/src/features/edge/profile.rs` | 341 | 2 |
 | `carbon-server/src/mcp/exec.rs` | 339 | 0 |
 | `carbon-server/src/mcp/pair.rs` | 331 | 1 |
 | `carbon-server/src/features/identity/sshkeys.rs` | 329 | 5 |
@@ -420,14 +420,14 @@
 | `carbon-server/src/metrics.rs` | 235 | 3 |
 | `carbon-server/src/mcp/policy.rs` | 233 | 1 |
 | `carbon-server/src/fail2ban.rs` | 232 | 1 |
-| `carbon-server/src/publish.rs` | 224 | 1 |
+| `carbon-server/src/features/edge/publish.rs` | 224 | 1 |
 | `carbon-server/src/mcp/jobs.rs` | 220 | 0 |
 | `carbon-server/src/vpn.rs` | 219 | 1 |
 | `carbon-server/src/journal.rs` | 215 | 0 |
 | `carbon-server/src/processes.rs` | 214 | 1 |
 | `carbon-server/src/distro.rs` | 212 | 4 |
 | `carbon-server/src/store/state_db.rs` | 203 | 2 |
-| `carbon-server/src/dns_check.rs` | 202 | 1 |
+| `carbon-server/src/features/edge/dns_check.rs` | 202 | 1 |
 | `carbon-server/src/ssh_hardening.rs` | 195 | 1 |
 | `carbon-server/src/terminal.rs` | 195 | 0 |
 | `carbon-server/src/features/sites/site_analytics.rs` | 151 | 1 |
@@ -439,7 +439,8 @@
 | `carbon-server/src/app/static_ui.rs` | 61 | 0 |
 | `carbon-server/src/mcp/runbook.rs` | 48 | 0 |
 | `carbon-server/src/core/log.rs` | 33 | 0 |
-| `carbon-server/src/features/mod.rs` | 9 | 0 |
+| `carbon-server/src/features/mod.rs` | 10 | 0 |
+| `carbon-server/src/features/edge/mod.rs` | 9 | 0 |
 | `carbon-server/src/app/mod.rs` | 6 | 0 |
 | `carbon-server/src/features/identity/mod.rs` | 6 | 0 |
 | `carbon-server/src/features/sites/mod.rs` | 6 | 0 |

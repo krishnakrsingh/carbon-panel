@@ -4,5 +4,6 @@
 pub mod catalog;
 pub mod containers;
 pub mod deploys;
+pub mod edge;
 pub mod identity;
 pub mod sites;
