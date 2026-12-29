@@ -6,8 +6,6 @@ mod cloud_backup;
 mod cron;
 mod databases;
 mod db_ops;
-mod deploys;
-mod detect;
 mod distro;
 mod dns_check;
 mod doctor;
@@ -28,8 +26,6 @@ mod publish;
 mod search;
 mod security_audit;
 mod services;
-mod site_analytics;
-mod sites;
 mod ssh_hardening;
 mod tamper;
 mod telemetry;
@@ -38,7 +34,6 @@ mod tunnel;
 mod updater;
 mod vpn;
 mod waf;
-mod wordpress;
 
 // Reorganisation Phase 1: kernel modules live in app/core/platform/store.
 // Re-exported at the crate root so existing `crate::log::` / `crate::paths::`
@@ -54,9 +49,14 @@ pub(crate) use app::static_ui as ui;
 pub(crate) use core::log;
 pub(crate) use features::catalog::catalog;
 pub(crate) use features::containers::docker;
+pub(crate) use features::deploys::deploys;
+pub(crate) use features::deploys::detect;
 pub(crate) use features::identity::auth;
 pub(crate) use features::identity::sshkeys;
 pub(crate) use features::identity::totp;
+pub(crate) use features::sites::site_analytics;
+pub(crate) use features::sites::sites;
+pub(crate) use features::sites::wordpress;
 pub(crate) use platform::paths;
 pub(crate) use store::state_db;
 

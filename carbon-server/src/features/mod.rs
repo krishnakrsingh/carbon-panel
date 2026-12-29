@@ -3,4 +3,6 @@
 //! docs/planning/FILE_MAP.md for the destination of every file.
 pub mod catalog;
 pub mod containers;
+pub mod deploys;
 pub mod identity;
+pub mod sites;
