@@ -15,7 +15,14 @@ import {
   type StackItem,
   type VolumeItem,
 } from '../features/containers/api';
-import { Badge, Button, ConfirmDialog, Drawer, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
+import {
+  ContainerInspectorDrawer,
+  ContainerLimitsModal,
+  CreateContainerModal,
+  type LimitTarget,
+  type NewContainerForm,
+} from '../features/containers/ContainerModals';
+import { Badge, Button, ConfirmDialog, EmptyState, PageHeader, Panel } from '../components/UI';
 import { APP_LOGOS, AppLogo } from '../components/AppLogo';
 import { CodeEditor } from '../components/CodeEditor';
 
@@ -53,7 +60,7 @@ export function ContainersPage({
   const [pubDomain, setPubDomain] = useState('');
   const [pubPort, setPubPort] = useState('3000');
   const [createOpen, setCreateOpen] = useState(false);
-  const [newCt, setNewCt] = useState({ name: '', image: '', ports: '', env: '', volumes: '', restart: 'unless-stopped' });
+  const [newCt, setNewCt] = useState<NewContainerForm>({ name: '', image: '', ports: '', env: '', volumes: '', restart: 'unless-stopped' });
 
   const [insp, setInsp] = useState<{ id: string; name: string } | null>(null);
   const [ctQuery, setCtQuery] = useState('');
@@ -62,7 +69,7 @@ export function ContainersPage({
   const [updateMap, setUpdateMap] = useState<Record<string, boolean>>({});
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [upgradingId, setUpgradingId] = useState('');
-  const [limitCt, setLimitCt] = useState<{ id: string; name: string; cpus: string; memory_mb: string; restart: string } | null>(null);
+  const [limitCt, setLimitCt] = useState<LimitTarget | null>(null);
   const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => Promise<void> } | null>(null);
   const [inspTab, setInspTab] = useState<'logs' | 'stats' | 'info'>('logs');
   const [inspInfo, setInspInfo] = useState<ContainerInspect | null>(null);
@@ -620,136 +627,37 @@ export function ContainersPage({
       )}
 
       {/* Container Inspector Drawer */}
-      <Drawer open={!!insp} title={insp?.name || ''} subtitle={insp?.id} onClose={() => setInsp(null)}>
-        <div className="mb-4 flex gap-1 border-b border-[#ebebeb]">
-          {(['logs', 'stats', 'info'] as const).map((t) => (
-            <button key={t} onClick={() => setInspTab(t)} className={`-mb-px border-b-2 px-3 py-1.5 text-[13px] font-medium capitalize ${inspTab === t ? 'border-[#171717] text-[#171717]' : 'border-transparent text-[#8f8f8f]'}`}>
-              {t}
-            </button>
-          ))}
-        </div>
-        {inspTab === 'logs' && (
-          <div>
-            <div className="mb-2 flex flex-wrap gap-2">
-              <input value={logFilter} onChange={(e) => setLogFilter(e.target.value)} placeholder="Filter logs (e.g. error, warn)…" className="flex-1 rounded-[6px] border border-[#ebebeb] px-3 py-1.5 text-[12.5px]" />
-              <Button size="sm" onClick={() => setLogsPaused((v) => !v)}>{logsPaused ? 'Resume' : 'Pause'}</Button>
-              <Button size="sm" onClick={() => setLogLines([])}>Clear</Button>
-              <Button size="sm" onClick={() => { navigator.clipboard.writeText(filteredLogs.join('\n')); toast('Copied'); }}>Copy</Button>
-              <Button size="sm" onClick={() => {
-                const blob = new Blob([filteredLogs.join('\n')], { type: 'text/plain' });
-                const a = document.createElement('a');
-                a.href = URL.createObjectURL(blob);
-                a.download = `${insp?.name || 'container'}-logs.txt`;
-                a.click();
-                URL.revokeObjectURL(a.href);
-              }}>Download</Button>
-            </div>
-            <pre className="h-[460px] overflow-auto rounded-[8px] bg-[#171717] p-3.5 font-mono text-[11.5px] leading-relaxed text-[#ededed] whitespace-pre-wrap">
-              {filteredLogs.join('\n') || 'Waiting for log output…'}
-            </pre>
-          </div>
-        )}
-        {inspTab === 'stats' && (
-          <div className="grid grid-cols-2 gap-3">
-            <div className="rounded-[8px] border border-[#ebebeb] p-4"><div className="text-[11px] uppercase text-[#8f8f8f]">CPU</div><div className="mt-1 text-[24px] font-semibold">{inspStats ? `${inspStats.cpu_percent}%` : '—'}</div></div>
-            <div className="rounded-[8px] border border-[#ebebeb] p-4"><div className="text-[11px] uppercase text-[#8f8f8f]">Memory</div><div className="mt-1 text-[24px] font-semibold">{inspStats ? fmtBytes(inspStats.mem_usage_bytes) : '—'}</div></div>
-            <div className="rounded-[8px] border border-[#ebebeb] p-4"><div className="text-[11px] uppercase text-[#8f8f8f]">PIDs</div><div className="mt-1 text-[24px] font-semibold">{inspStats?.pids ?? '—'}</div></div>
-            <div className="rounded-[8px] border border-[#ebebeb] p-4"><div className="text-[11px] uppercase text-[#8f8f8f]">Limit</div><div className="mt-1 text-[24px] font-semibold">{inspStats ? fmtBytes(inspStats.mem_limit_bytes) : '—'}</div></div>
-          </div>
-        )}
-        {inspTab === 'info' && inspInfo && (
-          <div className="space-y-4 text-[12.5px]">
-            <div className="divide-y divide-[#ebebeb] rounded-[8px] border border-[#ebebeb] px-3.5">
-              <div className="flex justify-between py-2"><span className="text-[#8f8f8f]">Image</span><span className="font-mono">{inspInfo.image}</span></div>
-              <div className="flex justify-between py-2"><span className="text-[#8f8f8f]">State</span><span className="font-mono">{inspInfo.state}</span></div>
-              <div className="flex justify-between py-2"><span className="text-[#8f8f8f]">Restart Policy</span><span className="font-mono">{inspInfo.restart_policy}</span></div>
-            </div>
-            <div>
-              <div className="mb-1.5 text-[12px] font-semibold text-[#4d4d4d]">Environment Variables</div>
-              <pre className="max-h-56 overflow-auto rounded-[8px] border border-[#ebebeb] bg-[#fafafa] p-3 font-mono text-[11.5px]">
-                {(inspInfo.env || []).join('\n') || 'None'}
-              </pre>
-            </div>
-          </div>
-        )}
-      </Drawer>
+      <ContainerInspectorDrawer
+        insp={insp}
+        inspTab={inspTab}
+        setInspTab={setInspTab}
+        inspInfo={inspInfo}
+        inspStats={inspStats}
+        logLines={logLines}
+        logFilter={logFilter}
+        setLogFilter={setLogFilter}
+        logsPaused={logsPaused}
+        setLogsPaused={setLogsPaused}
+        onClearLogs={() => setLogLines([])}
+        onClose={() => setInsp(null)}
+        toast={toast}
+      />
 
       {/* Create Container Wizard */}
-      <Modal
+      <CreateContainerModal
         open={createOpen}
-        title="Create Container"
+        newCt={newCt}
+        setNewCt={setNewCt}
+        onCreate={createContainer}
         onClose={() => setCreateOpen(false)}
-        footer={
-          <>
-            <Button onClick={() => setCreateOpen(false)}>Cancel</Button>
-            <Button variant="primary" onClick={createContainer}>Create &amp; Start</Button>
-          </>
-        }
-      >
-        <div className="space-y-3">
-          <div className="grid grid-cols-2 gap-3">
-            <label className="block"><span className="mb-1 block text-[12px] text-[#4d4d4d]">Name</span><input value={newCt.name} onChange={(e) => setNewCt({ ...newCt, name: e.target.value })} placeholder="my-app" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" /></label>
-            <label className="block"><span className="mb-1 block text-[12px] text-[#4d4d4d]">Image</span><input value={newCt.image} onChange={(e) => setNewCt({ ...newCt, image: e.target.value })} placeholder="nginx:alpine" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" /></label>
-          </div>
-          <label className="block"><span className="mb-1 block text-[12px] text-[#4d4d4d]">Ports (one per line, e.g. 8080:80)</span><textarea rows={2} value={newCt.ports} onChange={(e) => setNewCt({ ...newCt, ports: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] p-2 font-mono text-[12px]" /></label>
-          <label className="block"><span className="mb-1 block text-[12px] text-[#4d4d4d]">Environment (KEY=VAL per line)</span><textarea rows={2} value={newCt.env} onChange={(e) => setNewCt({ ...newCt, env: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] p-2 font-mono text-[12px]" /></label>
-          <label className="block"><span className="mb-1 block text-[12px] text-[#4d4d4d]">Volumes (host:container per line)</span><textarea rows={2} value={newCt.volumes} onChange={(e) => setNewCt({ ...newCt, volumes: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] p-2 font-mono text-[12px]" /></label>
-        </div>
-      </Modal>
+      />
 
-      <Modal
-        open={!!limitCt}
-        title={limitCt ? `Resource Limits · ${limitCt.name}` : 'Resource Limits'}
-        onClose={() => setLimitCt(null)}
-        footer={
-          <>
-            <Button onClick={() => setLimitCt(null)}>Cancel</Button>
-            <Button
-              variant="primary"
-              onClick={async () => {
-                if (!limitCt) return;
-                const body: Record<string, unknown> = {};
-                if (limitCt.cpus.trim()) body.cpus = Number(limitCt.cpus);
-                if (limitCt.memory_mb.trim()) body.memory_mb = Number(limitCt.memory_mb);
-                if (limitCt.restart) body.restart = limitCt.restart;
-                try {
-                  await containersApi.updateLimits(limitCt.id, body);
-                  toast(`Updated limits on ${limitCt.name}`);
-                  setLimitCt(null);
-                  load();
-                } catch (e: unknown) { toast(errMsg(e), 'err'); }
-              }}
-            >
-              Apply Live
-            </Button>
-          </>
-        }
-      >
-        {limitCt && (
-          <div className="space-y-3">
-            <p className="text-[12px] text-[#666]">Updates take effect immediately via <span className="font-mono">docker update</span> without recreating the container.</p>
-            <div className="grid grid-cols-2 gap-3">
-              <label className="block">
-                <span className="mb-1 block text-[12px] text-[#4d4d4d]">CPU Limit (cores, optional)</span>
-                <input value={limitCt.cpus} onChange={(e) => setLimitCt({ ...limitCt, cpus: e.target.value })} placeholder="e.g. 1.5" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" />
-              </label>
-              <label className="block">
-                <span className="mb-1 block text-[12px] text-[#4d4d4d]">Memory Limit (MB, optional)</span>
-                <input value={limitCt.memory_mb} onChange={(e) => setLimitCt({ ...limitCt, memory_mb: e.target.value })} placeholder="e.g. 512" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" />
-              </label>
-            </div>
-            <label className="block">
-              <span className="mb-1 block text-[12px] text-[#4d4d4d]">Restart Policy</span>
-              <select value={limitCt.restart} onChange={(e) => setLimitCt({ ...limitCt, restart: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 text-[13px]">
-                <option value="unless-stopped">unless-stopped</option>
-                <option value="always">always</option>
-                <option value="on-failure">on-failure</option>
-                <option value="no">no</option>
-              </select>
-            </label>
-          </div>
-        )}
-      </Modal>
+      <ContainerLimitsModal
+        limitCt={limitCt}
+        setLimitCt={setLimitCt}
+        onSaved={load}
+        toast={toast}
+      />
 
       <ConfirmDialog
         open={!!confirmState}

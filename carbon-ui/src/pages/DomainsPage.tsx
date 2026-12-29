@@ -4,7 +4,6 @@ import { type PageId, errMsg } from '../lib/api';
 import {
   domainsApi,
   type CfDiscoverResponse,
-  type CfZone,
   type DnsCheckResult,
   type DnsRecord,
   type DomainProfileInfo as ProfileInfo,
@@ -13,7 +12,8 @@ import {
   type TunnelRoute,
   type TunnelRoutesResponse,
 } from '../features/domains/api';
-import { Badge, Button, ConfirmDialog, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
+import { CfBootstrapModal, PanelHttpsModal, PublishAppModal } from '../features/domains/DomainModals';
+import { Badge, Button, ConfirmDialog, EmptyState, PageHeader, Panel } from '../components/UI';
 
 export function DomainsPage({
   toast,
@@ -520,155 +520,53 @@ export function DomainsPage({
         )}
       </div>
 
-      {/* Publish modal */}
-      <Modal
+      <PublishAppModal
         open={publishOpen}
-        title="Publish a local app"
         onClose={() => setPublishOpen(false)}
-        footer={
-          <>
-            <Button onClick={() => setPublishOpen(false)}>Cancel</Button>
-            <Button variant="primary" onClick={publish} disabled={busy}>
-              {busy ? 'Publishing…' : 'Publish'}
-            </Button>
-          </>
-        }
-      >
-        <div className="space-y-3.5">
-          {cfEnabled && (
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setPubMode('direct')}
-                className={`rounded-[8px] border px-3 py-2 text-left text-[12.5px] ${
-                  pubMode === 'direct' ? 'border-[#171717] bg-[#f7f7f7] font-medium' : 'border-[#ebebeb]'
-                }`}
-              >
-                Direct (Nginx)
-                <div className="text-[11px] font-normal text-[#8f8f8f]">Public VPS domain</div>
-              </button>
-              <button
-                type="button"
-                onClick={() => setPubMode('tunnel')}
-                className={`rounded-[8px] border px-3 py-2 text-left text-[12.5px] ${
-                  pubMode === 'tunnel' ? 'border-[#171717] bg-[#f7f7f7] font-medium' : 'border-[#ebebeb]'
-                }`}
-              >
-                Cloudflare Tunnel
-                <div className="text-[11px] font-normal text-[#8f8f8f]">No open ports</div>
-              </button>
-            </div>
-          )}
-          <label className="block">
-            <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">App name</span>
-            <input value={pubName} onChange={(e) => setPubName(e.target.value)} placeholder="my-api" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13px]" />
-          </label>
-          <label className="block">
-            <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">{pubMode === 'tunnel' ? 'Subdomain' : 'Domain'}</span>
-            <input value={pubHost} onChange={(e) => setPubHost(e.target.value)} placeholder={pubMode === 'tunnel' ? 'app' : 'app.example.com'} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
-          </label>
-          <label className="block">
-            <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Local upstream URL</span>
-            <input value={pubUpstream} onChange={(e) => setPubUpstream(e.target.value)} placeholder="http://127.0.0.1:3000" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
-          </label>
-          {pubMode === 'tunnel' && (
-            <div className="space-y-2 rounded-[8px] border border-[#ebebeb] bg-[#fafafa] p-3">
-              <label className="flex cursor-pointer items-center gap-2 text-[12.5px]">
-                <input type="checkbox" checked={pubProtect} onChange={(e) => setPubProtect(e.target.checked)} />
-                <span>Protect with Cloudflare Access (email OTP)</span>
-              </label>
-              {pubProtect && (
-                <input value={pubEmail} onChange={(e) => setPubEmail(e.target.value)} placeholder="Allowed email (optional)" className="w-full rounded-[6px] border border-[#ebebeb] bg-white px-3 py-1.5 text-[12.5px]" />
-              )}
-            </div>
-          )}
-        </div>
-      </Modal>
+        onPublish={publish}
+        busy={busy}
+        cfEnabled={cfEnabled}
+        pubMode={pubMode}
+        setPubMode={setPubMode}
+        pubName={pubName}
+        setPubName={setPubName}
+        pubHost={pubHost}
+        setPubHost={setPubHost}
+        pubUpstream={pubUpstream}
+        setPubUpstream={setPubUpstream}
+        pubProtect={pubProtect}
+        setPubProtect={setPubProtect}
+        pubEmail={pubEmail}
+        setPubEmail={setPubEmail}
+      />
 
-      {/* Panel HTTPS modal */}
-      <Modal
+      <PanelHttpsModal
         open={panelOpen}
-        title="Configure Panel Domain & HTTPS"
         onClose={() => setPanelOpen(false)}
-        footer={
-          <>
-            <Button onClick={() => setPanelOpen(false)}>Cancel</Button>
-            <Button variant="primary" onClick={savePanelDomain} disabled={panelBusy}>
-              {panelBusy ? 'Applying…' : 'Create Nginx Proxy'}
-            </Button>
-          </>
-        }
-      >
-        <div className="space-y-3">
-          <p className="text-[12.5px] text-[#666]">
-            Proxies this panel (`127.0.0.1:18080`) behind Nginx and sets your public MCP URL automatically.
-          </p>
-          <input value={panelDomain} onChange={(e) => setPanelDomain(e.target.value)} placeholder="panel.example.com" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
-          <input value={panelEmail} onChange={(e) => setPanelEmail(e.target.value)} placeholder="Let's Encrypt email (optional)" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[12.5px]" />
-        </div>
-      </Modal>
+        onSave={savePanelDomain}
+        busy={panelBusy}
+        panelDomain={panelDomain}
+        setPanelDomain={setPanelDomain}
+        panelEmail={panelEmail}
+        setPanelEmail={setPanelEmail}
+      />
 
-      {/* 1-Token CF Bootstrap modal */}
-      <Modal
+      <CfBootstrapModal
         open={cfOpen}
-        title="1-Token Cloudflare Tunnel Setup"
         onClose={() => setCfOpen(false)}
-        footer={
-          <>
-            <Button onClick={() => setCfOpen(false)}>Cancel</Button>
-            {!cfDiscovered ? (
-              <Button variant="primary" onClick={discoverCf} disabled={cfBusy}>
-                {cfBusy ? 'Discovering…' : 'Discover Account & Zones'}
-              </Button>
-            ) : (
-              <Button variant="primary" onClick={bootstrapCf} disabled={cfBusy}>
-                {cfBusy ? 'Installing…' : 'Install & Connect Tunnel'}
-              </Button>
-            )}
-          </>
-        }
-      >
-        <div className="space-y-3">
-          <p className="text-[12px] leading-relaxed text-[#666]">
-            Paste a Cloudflare API token with <strong>Account: Cloudflare Tunnel: Edit</strong> and <strong>Zone: DNS: Edit</strong>. Carbon auto-discovers your IDs, installs <code>cloudflared</code>, and stores the run token in a <code>0600</code> env file.
-          </p>
-          <input
-            type="password"
-            value={cfToken}
-            onChange={(e) => setCfToken(e.target.value)}
-            placeholder="Cloudflare API Token"
-            className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]"
-          />
-          {cfDiscovered && (
-            <>
-              <label className="block">
-                <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Select domain</span>
-                <select
-                  value={cfZoneIdx}
-                  onChange={(e) => setCfZoneIdx(Number(e.target.value))}
-                  className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13px]"
-                >
-                  {(cfDiscovered.zones || []).map((z: CfZone, i: number) => (
-                    <option key={z.id} value={i}>{z.name}</option>
-                  ))}
-                </select>
-              </label>
-              <label className="block">
-                <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Tunnel name</span>
-                <input
-                  value={cfTunnelName}
-                  onChange={(e) => setCfTunnelName(e.target.value)}
-                  className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]"
-                />
-              </label>
-              <label className="flex cursor-pointer items-center gap-2 text-[12.5px]">
-                <input type="checkbox" checked={cfExposePanel} onChange={(e) => setCfExposePanel(e.target.checked)} />
-                <span>Also expose this panel at <code>panel.&lt;domain&gt;</code></span>
-              </label>
-            </>
-          )}
-        </div>
-      </Modal>
+        busy={cfBusy}
+        cfToken={cfToken}
+        setCfToken={setCfToken}
+        cfDiscovered={cfDiscovered}
+        cfZoneIdx={cfZoneIdx}
+        setCfZoneIdx={setCfZoneIdx}
+        cfTunnelName={cfTunnelName}
+        setCfTunnelName={setCfTunnelName}
+        cfExposePanel={cfExposePanel}
+        setCfExposePanel={setCfExposePanel}
+        onDiscover={discoverCf}
+        onBootstrap={bootstrapCf}
+      />
       <ConfirmDialog
         open={!!confirmState}
         title={confirmState?.title || ''}

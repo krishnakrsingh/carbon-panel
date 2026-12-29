@@ -80,10 +80,16 @@ pub struct McpState {
     pub pair: pair::PairStore,
     /// Live MCP bearer-token session tracker.
     pub sessions: policy::SessionTracker,
+    /// Shared deploy live-build registry (prevents MCP vs webhook/UI deploy races).
+    pub live_builds: crate::features::deploys::pipelines::LiveBuildStore,
 }
 
 impl McpState {
-    pub fn new(tokens: TokenStore, auth: crate::features::identity::auth::AuthState) -> Self {
+    pub fn new(
+        tokens: TokenStore,
+        auth: crate::features::identity::auth::AuthState,
+        live_builds: crate::features::deploys::pipelines::LiveBuildStore,
+    ) -> Self {
         let exec_timeout = env_secs("CARBON_MCP_EXEC_TIMEOUT", 300);
         let exec_max_timeout = env_secs("CARBON_MCP_EXEC_MAX_TIMEOUT", 1800).max(exec_timeout);
         let exec_max_output = env_usize("CARBON_MCP_EXEC_MAX_OUTPUT", 1 << 20);
@@ -111,6 +117,7 @@ impl McpState {
             oauth: oauth::OAuthStore::new(),
             pair: pair::PairStore::new(),
             sessions: policy::SessionTracker::new(),
+            live_builds,
         }
     }
 }

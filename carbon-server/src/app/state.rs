@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use crate::features::deploys::pipelines::LiveBuildStore;
 use crate::features::edge::tunnel::QuickTunnelStore;
 use crate::features::host::terminal::TerminalSlots;
 use crate::features::identity::auth::AuthState;
@@ -15,15 +16,17 @@ pub struct AppState {
     pub mcp: Arc<McpState>,
     pub terminal_slots: TerminalSlots,
     pub quick_tunnels: QuickTunnelStore,
+    pub live_builds: LiveBuildStore,
 }
 
 impl AppState {
-    pub fn new(auth: AuthState, mcp: Arc<McpState>) -> Self {
+    pub fn new(auth: AuthState, mcp: Arc<McpState>, live_builds: LiveBuildStore) -> Self {
         Self {
             auth,
             mcp,
             terminal_slots: TerminalSlots::default(),
             quick_tunnels: QuickTunnelStore::default(),
+            live_builds,
         }
     }
 }

@@ -5,8 +5,8 @@ use std::{fs, path::Path};
 
 use super::pipelines::{
     alternate_port, container_is_running, container_published_port, deploy_base_dir,
-    pipeline_env_path, publish_pipeline_upstream, push_history, push_live_chunk, site_slug,
-    ssh_prefix_for, target_of, DeployPipeline, DeployRun,
+    pipeline_env_path, publish_pipeline_upstream, push_history, site_slug, ssh_prefix_for,
+    target_of, DeployPipeline, DeployRun, LiveBuildStore,
 };
 use super::pipelines_handlers::valid_relative_deploy_path;
 use crate::core::time::now_secs;
@@ -24,7 +24,7 @@ pub(super) async fn run_logged(
     args: &[String],
     cwd: Option<&str>,
     timeout_secs: u64,
-    live_id: Option<&str>,
+    live: Option<(&LiveBuildStore, &str)>,
 ) -> bool {
     use tokio::io::AsyncReadExt;
 
@@ -59,8 +59,8 @@ pub(super) async fn run_logged(
     }
 
     log.push_str(&format!("\n--- {label} ---\n"));
-    if let Some(id) = live_id {
-        push_live_chunk(id, &format!("--- {label} ---"));
+    if let Some((store, id)) = live {
+        store.push_chunk(id, &format!("--- {label} ---"));
     }
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(args)
@@ -99,8 +99,8 @@ pub(super) async fn run_logged(
                 }
                 log.drain(..cut);
             }
-            if let Some(id) = live_id {
-                push_live_chunk(id, &line);
+            if let Some((store, id)) = live {
+                store.push_chunk(id, &line);
             }
         }
         child.wait().await
@@ -114,8 +114,8 @@ pub(super) async fn run_logged(
         Err(_) => {
             let msg = format!("\n--- {label} timed out after {timeout_secs}s\n");
             log.push_str(&msg);
-            if let Some(id) = live_id {
-                push_live_chunk(id, msg.trim());
+            if let Some((store, id)) = live {
+                store.push_chunk(id, msg.trim());
             }
             let _ = child.kill().await;
             false
@@ -187,7 +187,7 @@ async fn read_git_head_message(dir: &str) -> Option<String> {
     }
 }
 
-pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
+pub(super) async fn run_pipeline(live: &LiveBuildStore, p: &mut DeployPipeline) {
     let started = now_secs();
     let dir = format!("{}/{}", deploy_base_dir().display(), p.id);
     let previous_head = read_git_head(&dir).await;
@@ -197,10 +197,10 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
         ($msg:expr) => {{
             let text = $msg.to_string();
             log.push_str(&text);
-            push_live_chunk(&p.id, text.trim());
+            live.push_chunk(&p.id, text.trim());
         }};
     }
-    push_live_chunk(
+    live.push_chunk(
         &p.id,
         &format!("==> Starting deploy for {} ({})", p.name, p.branch),
     );
@@ -221,7 +221,16 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
             p.repo_url.clone(),
             dir.clone(),
         ]);
-        let first = run_logged(&mut log, "git clone", "git", &args, None, 600, Some(&p.id)).await;
+        let first = run_logged(
+            &mut log,
+            "git clone",
+            "git",
+            &args,
+            None,
+            600,
+            Some((live, &p.id)),
+        )
+        .await;
         if first {
             true
         } else {
@@ -242,7 +251,7 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
                 &args2,
                 None,
                 600,
-                Some(&p.id),
+                Some((live, &p.id)),
             )
             .await;
             if second {
@@ -260,7 +269,7 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
                     &co,
                     None,
                     120,
-                    Some(&p.id),
+                    Some((live, &p.id)),
                 )
                 .await;
                 if !checked {
@@ -286,8 +295,16 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
             "origin".to_string(),
             p.branch.clone(),
         ]);
-        let fetched =
-            run_logged(&mut log, "git fetch", "git", &fetch, None, 600, Some(&p.id)).await;
+        let fetched = run_logged(
+            &mut log,
+            "git fetch",
+            "git",
+            &fetch,
+            None,
+            600,
+            Some((live, &p.id)),
+        )
+        .await;
         let reset_target: Option<&str> = if fetched {
             Some("FETCH_HEAD")
         } else {
@@ -309,7 +326,7 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
                 &fetch_all,
                 None,
                 600,
-                Some(&p.id),
+                Some((live, &p.id)),
             )
             .await;
             if fetched_all {
@@ -335,7 +352,7 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
                     &reset,
                     None,
                     120,
-                    Some(&p.id),
+                    Some((live, &p.id)),
                 )
                 .await
             }
@@ -356,7 +373,7 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
             &["-c".to_string(), p.build_command.clone()],
             Some(&dir),
             900,
-            Some(&p.id),
+            Some((live, &p.id)),
         )
         .await;
     }
@@ -448,7 +465,7 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
                         ],
                         None,
                         900,
-                        Some(&p.id),
+                        Some((live, &p.id)),
                     )
                     .await
                 } else {
@@ -474,7 +491,7 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
                         &["tag".to_string(), image.clone(), bg_image.clone()],
                         None,
                         60,
-                        Some(&p.id),
+                        Some((live, &p.id)),
                     )
                     .await;
                     let _ = run_logged(
@@ -484,7 +501,7 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
                         &["rm".to_string(), "-f".to_string(), bg_name.clone()],
                         None,
                         60,
-                        Some(&p.id),
+                        Some((live, &p.id)),
                     )
                     .await;
                     let mut bg_args = vec![
@@ -510,7 +527,7 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
                             &bg_args,
                             None,
                             120,
-                            Some(&p.id),
+                            Some((live, &p.id)),
                         )
                         .await;
                     let healthy =
@@ -524,7 +541,7 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
                             &["rm".to_string(), "-f".to_string(), bg_name.clone()],
                             None,
                             60,
-                            Some(&p.id),
+                            Some((live, &p.id)),
                         )
                         .await;
                         false
@@ -537,7 +554,7 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
                             &["rm".to_string(), "-f".to_string(), bg_name.clone()],
                             None,
                             60,
-                            Some(&p.id),
+                            Some((live, &p.id)),
                         )
                         .await;
                         false
@@ -551,7 +568,7 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
                             &["stop".to_string(), cname.clone()],
                             None,
                             120,
-                            Some(&p.id),
+                            Some((live, &p.id)),
                         )
                         .await;
                         let _ = run_logged(
@@ -561,7 +578,7 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
                             &["rm".to_string(), cname.clone()],
                             None,
                             60,
-                            Some(&p.id),
+                            Some((live, &p.id)),
                         )
                         .await;
                         let _ = run_logged(
@@ -571,7 +588,7 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
                             &["rename".to_string(), bg_name.clone(), cname.clone()],
                             None,
                             60,
-                            Some(&p.id),
+                            Some((live, &p.id)),
                         )
                         .await;
                         note!(format!(
@@ -590,7 +607,7 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
                         &["rm".to_string(), "-f".to_string(), cname.clone()],
                         None,
                         60,
-                        Some(&p.id),
+                        Some((live, &p.id)),
                     )
                     .await;
                     let port = if p.app_port == 0 { 80 } else { p.app_port };
@@ -616,7 +633,7 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
                         &run_args,
                         None,
                         120,
-                        Some(&p.id),
+                        Some((live, &p.id)),
                     )
                     .await;
                     if started_ok {
@@ -694,7 +711,7 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
                         &args,
                         None,
                         900,
-                        Some(&p.id),
+                        Some((live, &p.id)),
                     )
                     .await
                 }
@@ -761,7 +778,7 @@ pub(super) async fn run_pipeline(p: &mut DeployPipeline) {
     );
     // Lines were already streamed (and buffered for replay) by run_logged;
     // pushing the whole log again here duplicated every line for viewers.
-    push_live_chunk(
+    live.push_chunk(
         &p.id,
         &format!(
             "==> Deploy {} in {}s",

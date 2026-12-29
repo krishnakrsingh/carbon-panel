@@ -15,11 +15,12 @@ pub fn build(state: AppState) -> Router<()> {
     let mcp_state = state.mcp;
     let terminal_slots = state.terminal_slots;
     let quick_tunnels = state.quick_tunnels;
+    let live_builds = state.live_builds;
     let protected = Router::new()
         .merge(crate::features::identity::router())
         .merge(crate::features::containers::router())
         .merge(crate::features::catalog::router())
-        .merge(crate::features::deploys::router())
+        .merge(crate::features::deploys::router().layer(axum::Extension(live_builds.clone())))
         .merge(crate::features::sites::router())
         .merge(crate::features::edge::router().layer(axum::Extension(quick_tunnels)))
         .merge(crate::features::databases::router())
@@ -39,7 +40,7 @@ pub fn build(state: AppState) -> Router<()> {
         .route("/readyz", get(super::health::healthz))
         .route("/livez", get(super::health::livez))
         .merge(crate::features::identity::public_router())
-        .merge(crate::features::deploys::public_router())
+        .merge(crate::features::deploys::public_router().layer(axum::Extension(live_builds)))
         .merge(crate::features::observability::public_router())
         .merge(mcp::public_router(mcp_state.clone()))
         .merge(mcp::router(mcp_state))

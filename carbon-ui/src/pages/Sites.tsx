@@ -14,11 +14,11 @@ import {
   type SitesResponse,
   type WordPressSite,
 } from '../features/sites/api';
+import { WordPressPanel } from '../features/sites/WordPressPanel';
+import { CertsPanel } from '../features/sites/CertsPanel';
 import { Badge, Button, ConfirmDialog, Drawer, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
 
 const EMPTY_FORM = { name: '', domains: '', docroot: '', proxy_to: '', ssl_cert: '', ssl_key: '' };
-const EMPTY_CERT = { name: '', cert_pem: '', key_pem: '' };
-const EMPTY_ACME = { domains: '', challenge: 'http-01', site_id: '', staging: false, email: '' };
 
 export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => void }) {
   const [data, setData] = useState<SitesResponse>({ sites: [], nginx_installed: false, nginx_dir: '' });
@@ -30,13 +30,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
   const [busy, setBusy] = useState(false);
   const [cfg, setCfg] = useState<SiteConfigView | null>(null);
   const [certs, setCerts] = useState<CertRecord[]>([]);
-  const [certOpen, setCertOpen] = useState(false);
-  const [certForm, setCertForm] = useState(EMPTY_CERT);
-  const [acmeOpen, setAcmeOpen] = useState(false);
-  const [acmeForm, setAcmeForm] = useState(EMPTY_ACME);
   const [acmeAccount, setAcmeAccount] = useState<AcmeAccount | null>(null);
-  const [acmeBusy, setAcmeBusy] = useState(false);
-  const [renewing, setRenewing] = useState('');
   const [statsSite, setStatsSite] = useState<string | null>(null);
   const [siteStats, setSiteStats] = useState<SiteAnalytics | null>(null);
   const [siteLogs, setSiteLogs] = useState<SiteLogs | null>(null);
@@ -68,28 +62,10 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
 
   const loadCerts = () => sitesApi.listCerts().then((d) => setCerts(Array.isArray(d) ? d : [])).catch(() => {});
   const [wpSites, setWpSites] = useState<WordPressSite[]>([]);
-  const [wpOpen, setWpOpen] = useState(false);
-  const [wpBusy, setWpBusy] = useState(false);
-  const [wpForm, setWpForm] = useState({ domain: '', title: '', admin_user: 'admin', admin_password: '', admin_email: '', with_ssl: false });
   const loadWp = () => sitesApi.listWordPress().then((d) => setWpSites(d.sites || [])).catch(() => {});
   const load = () => sitesApi.list().then((d) => setData(d)).catch(() => {});
   const loadAcme = () => sitesApi.getAcmeAccount().then(setAcmeAccount).catch(() => {});
   useEffect(() => { load(); loadCerts(); loadAcme(); loadWp(); }, []);
-
-  const renew = async (id?: string) => {
-    setRenewing(id || 'due');
-    try {
-      const r = await sitesApi.renewAcme(id);
-      if (id) {
-        const row = (r.results || [])[0];
-        toast(row?.ok ? 'Certificate renewed' : (row?.error || 'Renewal failed'), row?.ok ? 'ok' : 'err');
-      } else {
-        toast(r.renewed ? `Renewed ${r.renewed} certificate(s)` : 'No certificates due for renewal');
-      }
-      loadCerts(); load();
-    } catch (e: unknown) { toast(errMsg(e), 'err'); }
-    finally { setRenewing(''); }
-  };
 
   const create = async () => {
     const domains = form.domains.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
@@ -187,47 +163,7 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
           </div>
         }
       />
-      <Panel title="Managed WordPress" className="mb-4" actions={<Button size="sm" variant="primary" disabled={wpBusy} onClick={() => setWpOpen(true)}><Plus className="h-3.5 w-3.5" /> Provision WordPress</Button>}>
-        {wpSites.length === 0 ? (
-          <EmptyState icon={<Globe className="h-5 w-5" />} title="No WordPress sites" desc="Provision a one-click WordPress + MariaDB install with optional SSL." />
-        ) : (
-          <div className="divide-y divide-[#ebebeb]">
-            {wpSites.map((w) => (
-              <div key={w.domain} className="flex flex-wrap items-center gap-3 px-4 py-3">
-                <div className="min-w-0 flex-1">
-                  <div className="font-medium text-[13px]">{w.domain} {w.ssl && <Badge tone="ok">SSL</Badge>} {!w.site_present && <Badge tone="warn">site missing</Badge>}</div>
-                  <div className="font-mono text-[11px] text-[#8f8f8f]">stack {w.stack} · port {w.port} · admin {w.admin_user} · since {fmtTime(w.created_epoch)}</div>
-                </div>
-                <a className="text-[12.5px] text-blue-600 hover:underline" href={w.wp_admin_url} target="_blank" rel="noreferrer">WP Admin</a>
-                <Button size="sm" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await sitesApi.setWordPressMaintenance(w.domain, true); toast(`Maintenance on for ${w.domain}`); } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setWpBusy(false); } }}>Maintenance On</Button>
-                <Button size="sm" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await sitesApi.setWordPressMaintenance(w.domain, false); toast(`Maintenance off for ${w.domain}`); } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setWpBusy(false); } }}>Off</Button>
-                <Button size="sm" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await sitesApi.updateWordPressCore(w.domain); toast(`WordPress core updated for ${w.domain}`); } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setWpBusy(false); } }}>Update Core</Button>
-                <Button size="sm" variant="danger" disabled={wpBusy} onClick={async () => { setWpBusy(true); try { await sitesApi.deleteWordPress(w.domain); toast(`WordPress torn down for ${w.domain} (data volumes kept)`); loadWp(); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setWpBusy(false); } }}>Tear Down</Button>
-              </div>
-            ))}
-          </div>
-        )}
-      </Panel>
-      <Modal open={wpOpen} title="Provision WordPress" onClose={() => setWpOpen(false)} footer={<>
-        <Button onClick={() => setWpOpen(false)}>Cancel</Button>
-        <Button variant="primary" disabled={wpBusy} onClick={async () => {
-          setWpBusy(true);
-          try {
-            const r = await sitesApi.provisionWordPress({ ...wpForm, title: wpForm.title.trim() || undefined });
-            toast(r.warning ? `WordPress live at ${r.url} — ${r.warning}` : `WordPress live at ${r.url}`, r.warning ? 'err' : 'ok');
-            setWpOpen(false); loadWp(); load();
-          } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setWpBusy(false); }
-        }}>{wpBusy ? 'Provisioning…' : 'Provision'}</Button>
-      </>}>
-        <div className="space-y-3">
-          {([['domain', 'Domain (e.g. blog.example.com)'], ['title', 'Site title (optional)'], ['admin_user', 'Admin username'], ['admin_password', 'Admin password'], ['admin_email', 'Admin email']] as const).map(([k, label]) => (
-            <label key={k} className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">{label}</span>
-              <input type={k === 'admin_password' ? 'password' : 'text'} value={wpForm[k]} onChange={(e) => setWpForm({ ...wpForm, [k]: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" /></label>
-          ))}
-          <label className="flex cursor-pointer items-center gap-2 text-[12.5px]"><input type="checkbox" checked={wpForm.with_ssl} onChange={(e) => setWpForm({ ...wpForm, with_ssl: e.target.checked })} /> Issue HTTPS certificate via ACME (HTTP-01) right after provisioning</label>
-          <p className="text-[11.5px] text-[#8f8f8f]">Creates a WordPress + MariaDB compose stack on a loopback port, installs via WP-CLI, and publishes the domain in nginx. Database passwords are generated and stored only in the stack .env.</p>
-        </div>
-      </Modal>
+      <WordPressPanel wpSites={wpSites} onReload={() => { loadWp(); load(); }} toast={toast} />
       <Panel bodyClass="p-0">
         {sites.length === 0 ? (
           <EmptyState icon={<Globe className="h-5 w-5" />} title="No sites yet" desc="Create a site to serve a folder or proxy a local port on a domain." />
@@ -386,140 +322,16 @@ export function SitesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
         )}
       </Modal>
 
-      <div className="mt-4">
-        <Panel
-          title={`TLS Certificates (${certs.length})`}
-          bodyClass="p-0"
-          actions={
-            <div className="flex gap-2">
-              {certs.some((c) => c.acme) && (
-                <Button size="sm" disabled={!!renewing} onClick={() => renew()}>{renewing === 'due' ? 'Renewing...' : 'Renew due'}</Button>
-              )}
-              <Button size="sm" onClick={() => { loadAcme(); setAcmeOpen(true); }}>{"Let's Encrypt"}</Button>
-              <Button size="sm" variant="primary" onClick={() => setCertOpen(true)}><Plus className="h-3.5 w-3.5" /> Upload</Button>
-            </div>
-          }
-        >
-          {certs.length === 0 ? (
-            <EmptyState icon={<FileCode className="h-5 w-5" />} title="No certificates stored" desc="Upload a PEM certificate + private key to use it on a site." />
-          ) : (
-            <table className="w-full text-left text-[13px]">
-              <thead className="border-b border-[#ebebeb] bg-[#fafafa] font-mono text-[10.5px] uppercase text-[#8f8f8f]">
-                <tr><th className="px-4 py-2">Name</th><th className="px-4 py-2">Expires</th><th className="px-4 py-2">Fingerprint</th><th className="px-4 py-2 text-right">Actions</th></tr>
-              </thead>
-              <tbody className="divide-y divide-[#ebebeb]">
-                {certs.map((c) => {
-                  const daysLeft = Math.floor((Number(c.expiry_epoch || 0) * 1000 - Date.now()) / 86400_000);
-                  const expiring = daysLeft <= 14;
-                  return (
-                    <tr key={c.id} className="hover:bg-[#fafafa]">
-                      <td className="px-4 py-2.5">
-                        <div className="flex items-center gap-1.5 font-medium">{c.name}{c.acme && <Badge tone="ok">ACME</Badge>}</div>
-                        <div className="font-mono text-[11px] text-[#8f8f8f]">{(c.domains && c.domains.length ? c.domains.join(', ') : c.cert_path)}</div>
-                      </td>
-                      <td className="px-4 py-2.5">
-                        <Badge tone={expiring ? 'warn' : 'ok'}>{fmtTime(c.expiry_epoch)}</Badge>
-                        <div className="mt-1 text-[11px] text-[#8f8f8f]">{daysLeft < 0 ? `expired ${-daysLeft}d ago` : `${daysLeft}d left`}{c.acme ? ' · auto-renew' : ''}</div>
-                      </td>
-                      <td className="px-4 py-2.5 font-mono text-[11px] text-[#8f8f8f]">{(c.fingerprint_sha256 || '').slice(0, 16)}…</td>
-                      <td className="px-4 py-2.5 text-right">
-                        <div className="inline-flex gap-1.5">
-                          {c.acme && (
-                            <Button size="sm" disabled={!!renewing} onClick={() => renew(c.id)}>{renewing === c.id ? 'Renewing...' : 'Renew'}</Button>
-                          )}
-                          <Button size="sm" variant="danger" onClick={() => setConfirmState({
-                            title: 'Delete certificate',
-                            message: `Delete certificate ${c.name}?`,
-                            onConfirm: async () => {
-                              try { await sitesApi.deleteCert(c.id); toast('Certificate deleted'); loadCerts(); }
-                              catch (e: unknown) { toast(errMsg(e), 'err'); }
-                            },
-                          })}><Trash2 className="h-3.5 w-3.5" /></Button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </Panel>
-      </div>
-
-      <Modal open={certOpen} title="Upload TLS Certificate" onClose={() => setCertOpen(false)} footer={<><Button onClick={() => setCertOpen(false)}>Cancel</Button><Button variant="primary" onClick={async () => {
-        try {
-          await sitesApi.uploadCert(certForm);
-          toast('Certificate stored'); setCertOpen(false); setCertForm(EMPTY_CERT); loadCerts();
-        } catch (e: unknown) { toast(errMsg(e), 'err'); }
-      }}>Upload</Button></>}>
-        <div className="space-y-3">
-          <input value={certForm.name} onChange={(e) => setCertForm({ ...certForm, name: e.target.value })} placeholder="Certificate name" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[12.5px]" />
-          <textarea value={certForm.cert_pem} onChange={(e) => setCertForm({ ...certForm, cert_pem: e.target.value })} rows={5} placeholder="-----BEGIN CERTIFICATE-----" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[11px]" />
-          <textarea value={certForm.key_pem} onChange={(e) => setCertForm({ ...certForm, key_pem: e.target.value })} rows={5} placeholder="-----BEGIN PRIVATE KEY-----" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[11px]" />
-          <p className="text-[11.5px] text-[#8f8f8f]">The key is stored on this host only (0600) and never returned by the API.</p>
-        </div>
-      </Modal>
-
-      <Modal open={acmeOpen} title="Issue Certificate - Let's Encrypt" onClose={() => setAcmeOpen(false)} footer={<><Button onClick={() => setAcmeOpen(false)}>Close</Button><Button variant="primary" disabled={acmeBusy} onClick={async () => {
-        const domains = acmeForm.domains.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
-        if (domains.length === 0) { toast('Enter at least one domain', 'err'); return; }
-        if (!acmeAccount?.email) { toast('Save an ACME account email first', 'err'); return; }
-        setAcmeBusy(true);
-        try {
-          const r = await sitesApi.issueAcme({
-            domains, challenge: acmeForm.challenge, staging: acmeForm.staging,
-            site_id: acmeForm.site_id || undefined,
-          });
-          toast(r?.applied?.ok ? `Issued and applied to site` : `Issued for ${domains.join(', ')}`);
-          setAcmeOpen(false); loadCerts(); load();
-        } catch (e: unknown) { toast(errMsg(e), 'err'); }
-        finally { setAcmeBusy(false); }
-      }}>{acmeBusy ? 'Issuing…' : 'Issue Certificate'}</Button></>}>
-        <div className="space-y-3">
-          <div className="rounded-[8px] border border-[#ebebeb] bg-[#fafafa] p-3">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-[12px] font-medium text-[#4d4d4d]">ACME account</span>
-              <Badge tone={acmeAccount?.email ? 'ok' : 'warn'}>{acmeAccount?.email ? 'registered' : 'email needed'}</Badge>
-            </div>
-            <div className="flex gap-2">
-              <input value={acmeForm.email || acmeAccount?.email || ''} onChange={(e) => setAcmeForm({ ...acmeForm, email: e.target.value })} placeholder="ops@example.com" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 text-[12.5px]" />
-              <Button size="sm" disabled={acmeBusy} onClick={async () => {
-                const email = (acmeForm.email || acmeAccount?.email || '').trim();
-                if (!email) { toast('Email required', 'err'); return; }
-                setAcmeBusy(true);
-                try { await sitesApi.saveAcmeAccount(email, acmeForm.staging); toast('ACME account saved'); loadAcme(); }
-                catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setAcmeBusy(false); }
-              }}>Save</Button>
-            </div>
-            <p className="mt-1.5 text-[11px] text-[#8f8f8f]">Used only for Let's Encrypt expiry notices; stored in the panel config.</p>
-          </div>
-          <label className="block">
-            <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Domains (first = primary)</span>
-            <input value={acmeForm.domains} onChange={(e) => setAcmeForm({ ...acmeForm, domains: e.target.value })} placeholder="example.com www.example.com" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
-          </label>
-          <div className="grid grid-cols-2 gap-3">
-            <label className="block">
-              <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Challenge</span>
-              <select value={acmeForm.challenge} onChange={(e) => setAcmeForm({ ...acmeForm, challenge: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[12.5px]">
-                <option value="http-01">HTTP-01 (needs port 80)</option>
-                <option value="dns-01">DNS-01 (Cloudflare)</option>
-              </select>
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Apply to site (optional)</span>
-              <select value={acmeForm.site_id} onChange={(e) => setAcmeForm({ ...acmeForm, site_id: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[12.5px]">
-                <option value="">Store only</option>
-                {sites.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-              </select>
-            </label>
-          </div>
-          <label className="flex items-center gap-2 text-[12.5px] text-[#4d4d4d]">
-            <input type="checkbox" checked={acmeForm.staging} onChange={(e) => setAcmeForm({ ...acmeForm, staging: e.target.checked })} />
-            Use Let's Encrypt staging (safe for testing)
-          </label>
-          <p className="text-[11.5px] leading-relaxed text-[#8f8f8f]">Uses OpenSSL for keys and the existing Cloudflare API config for DNS-01. The issued cert and key are stored in the encrypted panel cert store (0600).</p>
-        </div>
-      </Modal>
+      <CertsPanel
+        certs={certs}
+        sites={sites}
+        acmeAccount={acmeAccount}
+        onReloadCerts={loadCerts}
+        onReloadAll={() => { loadCerts(); load(); }}
+        onReloadAcme={loadAcme}
+        onConfirm={setConfirmState}
+        toast={toast}
+      />
 
       <Drawer open={!!statsSite} title={statsSite ? `${statsSite} — Analytics & Logs` : ''} subtitle="Parsed from Nginx combined access & error logs." onClose={() => setStatsSite(null)}>
         <div className="mb-4 flex gap-1.5 border-b border-[#ebebeb] pb-3">

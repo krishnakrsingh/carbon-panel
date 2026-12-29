@@ -16,9 +16,8 @@ use std::convert::Infallible;
 use std::path::Path;
 
 use super::pipelines::{
-    build_conflict, finish_live_build, live_logs, load_pipelines, persist_pipeline_result,
-    pipelines_lock, save_pipelines, set_live_abort, try_start_live_build, valid_target_type,
-    CreateDeployRequest, DeployPipeline, DONE_SENTINEL,
+    build_conflict, load_pipelines, persist_pipeline_result, pipelines_lock, save_pipelines,
+    valid_target_type, CreateDeployRequest, DeployPipeline, LiveBuildStore, DONE_SENTINEL,
 };
 use super::pipelines_engine::run_pipeline;
 
@@ -385,16 +384,19 @@ pub async fn delete_deploy(AxumPath(id): AxumPath<String>) -> impl IntoResponse 
         .into_response()
 }
 
-pub async fn trigger_deploy(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+pub async fn trigger_deploy(
+    axum::Extension(live): axum::Extension<LiveBuildStore>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
     let mut list = load_pipelines();
     let Some(pos) = list.iter().position(|p| p.id == id) else {
         return crate::core::error::CarbonError::not_found("pipeline not found").into_response();
     };
-    if !try_start_live_build(&id) {
+    if !live.try_start(&id) {
         return build_conflict(&id);
     }
-    run_pipeline(&mut list[pos]).await;
-    finish_live_build(&id);
+    run_pipeline(&live, &mut list[pos]).await;
+    live.finish(&id);
     let updated = list[pos].clone();
     persist_pipeline_result(&updated);
     (
@@ -406,24 +408,28 @@ pub async fn trigger_deploy(AxumPath(id): AxumPath<String>) -> impl IntoResponse
 
 /// Starts a deploy asynchronously and returns `202 Accepted` immediately so
 /// clients can attach to `GET /api/deploys/{id}/logs/stream` (`DEP-01`).
-pub async fn trigger_deploy_async(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+pub async fn trigger_deploy_async(
+    axum::Extension(live): axum::Extension<LiveBuildStore>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
     let exists = load_pipelines().iter().any(|p| p.id == id);
     if !exists {
         return crate::core::error::CarbonError::not_found("pipeline not found").into_response();
     }
-    if !try_start_live_build(&id) {
+    if !live.try_start(&id) {
         return build_conflict(&id);
     }
     let build_id = id.clone();
+    let live_task = live.clone();
     let handle = tokio::spawn(async move {
         let mut list = load_pipelines();
         if let Some(pos) = list.iter().position(|p| p.id == build_id) {
-            run_pipeline(&mut list[pos]).await;
+            run_pipeline(&live_task, &mut list[pos]).await;
             persist_pipeline_result(&list[pos].clone());
         }
-        finish_live_build(&build_id);
+        live_task.finish(&build_id);
     });
-    set_live_abort(&id, handle.abort_handle());
+    live.set_abort(&id, handle.abort_handle());
     (
         StatusCode::ACCEPTED,
         Json(serde_json::json!({ "ok": true, "id": id, "status": "running" })),
@@ -432,9 +438,12 @@ pub async fn trigger_deploy_async(AxumPath(id): AxumPath<String>) -> impl IntoRe
 }
 
 /// Cancels a running async deploy (`DEP-06`).
-pub async fn cancel_deploy(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+pub async fn cancel_deploy(
+    axum::Extension(live): axum::Extension<LiveBuildStore>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
     let aborted = {
-        let mut map = live_logs().lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = live.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(build) = map.get_mut(&id) {
             if build.running {
                 if let Some(h) = build.abort.take() {
@@ -469,9 +478,12 @@ pub async fn cancel_deploy(AxumPath(id): AxumPath<String>) -> impl IntoResponse 
 }
 
 /// Streams buffered + live deploy log lines over Server-Sent Events (`DEP-01`).
-pub async fn stream_deploy_logs(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
+pub async fn stream_deploy_logs(
+    axum::Extension(live): axum::Extension<LiveBuildStore>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
     let (buffered, rx, _running) = {
-        let map = live_logs().lock().unwrap_or_else(|e| e.into_inner());
+        let map = live.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(build) = map.get(&id) {
             (
                 build.lines.clone(),

@@ -290,3 +290,22 @@ by appending.
   `npm --prefix carbon-ui run build` ✓ ·
   `route_inventory.py --check-contract` ✓ ·
   `check_boundaries.py --update` ✓.
+
+---
+
+## 2026-12-29 — Session 12 (zero feature static globals + split 5 largest UI pages)
+
+- **Moved `deploys/pipelines.rs::LIVE` into `AppState` & `McpState`:**
+  Added `LiveBuildStore` (`Arc<Mutex<HashMap<String, LiveBuild>>>`) shared between
+  the HTTP/SSE/webhook deploy routes and MCP `trigger_deploy`.
+  `feature_static_globals` is now **0** (down from 19).
+- **Split all 5 largest UI pages under 700 LOC:**
+  - `Sites.tsx`: 851 → **658 LOC** (`features/sites/{WordPressPanel,CertsPanel}.tsx`)
+  - `Containers.tsx`: 754 → **673 LOC** (`features/containers/ContainerModals.tsx`)
+  - `Agents.tsx`: 730 → **569 LOC** (`features/agents/AgentSnippets.tsx`)
+  - `ProjectsPage.tsx`: 704 → **538 LOC** (`features/deploys/DeployModals.tsx`)
+  - `DomainsPage.tsx`: 701 → **581 LOC** (`features/domains/DomainModals.tsx`)
+- **Verification (all green):** `cargo fmt` ✓ · clippy `-D warnings` ✓ ·
+  `cargo test --locked` **184/184 passed** ✓ · `npm test` **7/7 passed** ✓ ·
+  `npm run build` ✓ · `route_inventory.py --check-contract` ✓ ·
+  `check_boundaries.py --update` ✓.

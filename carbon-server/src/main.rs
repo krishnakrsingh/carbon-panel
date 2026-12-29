@@ -39,12 +39,14 @@ async fn main() {
 
     // Install the MCP control plane: shared scoped-token store, guarded exec
     // limits and the agent workspace. Must run before any /mcp route is served.
+    let live_builds = features::deploys::pipelines::LiveBuildStore::default();
     let mcp_state = std::sync::Arc::new(features::mcp::McpState::new(
         features::mcp::TokenStore::load(),
         auth_state.clone(),
+        live_builds.clone(),
     ));
 
-    let state = app::state::AppState::new(auth_state, mcp_state);
+    let state = app::state::AppState::new(auth_state, mcp_state, live_builds);
     let app = app::router::build(state);
 
     let listener = match tokio::net::TcpListener::bind(addr).await {

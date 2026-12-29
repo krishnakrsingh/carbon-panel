@@ -2,11 +2,7 @@ use axum::{extract::Path as AxumPath, http::StatusCode, response::IntoResponse, 
 use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
-use std::{
-    collections::HashMap,
-    fs,
-    sync::{Mutex, OnceLock},
-};
+use std::{collections::HashMap, fs, sync::Mutex};
 use tokio::sync::broadcast;
 
 pub(super) const DONE_SENTINEL: &str = "[CARBON:DONE]";
@@ -206,31 +202,59 @@ pub(super) struct LiveBuild {
     pub(super) abort: Option<tokio::task::AbortHandle>,
 }
 
-pub(super) fn live_logs() -> &'static Mutex<HashMap<String, LiveBuild>> {
-    static LIVE: OnceLock<Mutex<HashMap<String, LiveBuild>>> = OnceLock::new();
-    LIVE.get_or_init(|| Mutex::new(HashMap::new()))
-}
+/// Shared registry of active live-build SSE log buffers and abort handles,
+/// owned by `AppState` and shared with `McpState`.
+#[derive(Clone, Default)]
+pub struct LiveBuildStore(pub(super) std::sync::Arc<Mutex<HashMap<String, LiveBuild>>>);
 
-/// Atomically claim the live-build slot for `id`. Returns `false` when a
-/// build is already running — callers must refuse (409) instead of
-/// clobbering the running build's log/abort state. Check-and-insert under
-/// one lock acquisition closes the webhook-vs-manual-trigger race.
-pub(super) fn try_start_live_build(id: &str) -> bool {
-    let mut map = live_logs().lock().unwrap_or_else(|e| e.into_inner());
-    if map.get(id).map(|b| b.running).unwrap_or(false) {
-        return false;
+impl LiveBuildStore {
+    pub(super) fn try_start(&self, id: &str) -> bool {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if map.get(id).map(|b| b.running).unwrap_or(false) {
+            return false;
+        }
+        let (tx, _) = broadcast::channel(256);
+        map.insert(
+            id.to_string(),
+            LiveBuild {
+                running: true,
+                lines: Vec::new(),
+                tx,
+                abort: None,
+            },
+        );
+        true
     }
-    let (tx, _) = broadcast::channel(256);
-    map.insert(
-        id.to_string(),
-        LiveBuild {
-            running: true,
-            lines: Vec::new(),
-            tx,
-            abort: None,
-        },
-    );
-    true
+
+    pub(super) fn set_abort(&self, id: &str, handle: tokio::task::AbortHandle) {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(build) = map.get_mut(id) {
+            build.abort = Some(handle);
+        }
+    }
+
+    pub(super) fn push_chunk(&self, id: &str, chunk: &str) {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(build) = map.get_mut(id) else {
+            return;
+        };
+        for line in chunk.lines() {
+            if build.lines.len() >= MAX_LIVE_LINES {
+                build.lines.remove(0);
+            }
+            let s = line.to_string();
+            let _ = build.tx.send(s.clone());
+            build.lines.push(s);
+        }
+    }
+
+    pub(super) fn finish(&self, id: &str) {
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(build) = map.get_mut(id) {
+            build.running = false;
+            let _ = build.tx.send(DONE_SENTINEL.to_string());
+        }
+    }
 }
 
 pub(super) fn build_conflict(id: &str) -> axum::response::Response<axum::body::Body> {
@@ -239,36 +263,6 @@ pub(super) fn build_conflict(id: &str) -> axum::response::Response<axum::body::B
         format!("a deploy is already running for pipeline {id}"),
     )
     .into_response()
-}
-
-pub(super) fn set_live_abort(id: &str, handle: tokio::task::AbortHandle) {
-    let mut map = live_logs().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(build) = map.get_mut(id) {
-        build.abort = Some(handle);
-    }
-}
-
-pub(super) fn push_live_chunk(id: &str, chunk: &str) {
-    let mut map = live_logs().lock().unwrap_or_else(|e| e.into_inner());
-    let Some(build) = map.get_mut(id) else {
-        return;
-    };
-    for line in chunk.lines() {
-        if build.lines.len() >= MAX_LIVE_LINES {
-            build.lines.remove(0);
-        }
-        let s = line.to_string();
-        let _ = build.tx.send(s.clone());
-        build.lines.push(s);
-    }
-}
-
-pub(super) fn finish_live_build(id: &str) {
-    let mut map = live_logs().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(build) = map.get_mut(id) {
-        build.running = false;
-        let _ = build.tx.send(DONE_SENTINEL.to_string());
-    }
 }
 
 type HmacSha256 = Hmac<Sha256>;
@@ -738,11 +732,12 @@ mod tests {
 
     #[test]
     fn live_log_buffer_and_finish_work() {
+        let store = LiveBuildStore::default();
         let id = "test-live-log-dep01";
-        assert!(try_start_live_build(id));
-        push_live_chunk(id, "line 1\nline 2");
-        finish_live_build(id);
-        let map = live_logs().lock().unwrap_or_else(|e| e.into_inner());
+        assert!(store.try_start(id));
+        store.push_chunk(id, "line 1\nline 2");
+        store.finish(id);
+        let map = store.0.lock().unwrap_or_else(|e| e.into_inner());
         let b = map.get(id).unwrap();
         assert!(!b.running);
         assert_eq!(b.lines, vec!["line 1", "line 2"]);
@@ -750,15 +745,16 @@ mod tests {
 
     #[test]
     fn try_start_live_build_rejects_concurrent_deploy() {
+        let store = LiveBuildStore::default();
         let id = "test-live-log-concurrent1";
-        finish_live_build(id);
-        assert!(try_start_live_build(id));
+        store.finish(id);
+        assert!(store.try_start(id));
         // Second claim while running is refused (409 at the API layer).
-        assert!(!try_start_live_build(id));
-        finish_live_build(id);
+        assert!(!store.try_start(id));
+        store.finish(id);
         // After finishing, a new build may claim the slot again.
-        assert!(try_start_live_build(id));
-        finish_live_build(id);
+        assert!(store.try_start(id));
+        store.finish(id);
     }
 
     #[test]

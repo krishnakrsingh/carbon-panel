@@ -9,7 +9,7 @@
 |---|---|
 | Active phase | **Phases A–G + Session 11 debt burn-down DONE** |
 | Active task | none |
-| Next follow-up | Optional: move final `deploys/pipelines.rs::LIVE` into `AppState`; split remaining >700 LOC UI/Rust files for readability; evaluate 7 held-back major Dependabot PRs |
+| Next follow-up | Optional: split remaining 7 Rust files > 700 LOC or evaluate 7 held-back major Dependabot PRs |
 | Blockers | none |
 | Tree state | green — **184 Rust tests**, **7 UI tests**, clippy `-D warnings` ✓, tsc/vite build ✓, contract ✓, boundary ratchet ✓ |
 

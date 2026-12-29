@@ -12,11 +12,11 @@ use serde::Deserialize;
 use std::{fs, path::Path};
 
 use super::pipelines::{
-    allocate_preview_port, build_conflict, deploy_base_dir, finish_live_build, is_preview_close,
-    load_pipelines, parse_used_ports, persist_pipeline_result, pipeline_env_path, preview_domain,
-    preview_event_from_webhook, publish_upstream_for, push_history, set_live_abort, ssh_prefix_for,
-    target_of, try_start_live_build, verify_github_signature, DeployPipeline, DeployRun,
-    DetectDeployRequest, PreviewRecord,
+    allocate_preview_port, build_conflict, deploy_base_dir, is_preview_close, load_pipelines,
+    parse_used_ports, persist_pipeline_result, pipeline_env_path, preview_domain,
+    preview_event_from_webhook, publish_upstream_for, push_history, ssh_prefix_for, target_of,
+    verify_github_signature, DeployPipeline, DeployRun, DetectDeployRequest, LiveBuildStore,
+    PreviewRecord,
 };
 use super::pipelines_engine::{probe_http_health, read_git_head, run_logged, run_pipeline};
 use super::pipelines_handlers::{redacted_pipeline, valid_relative_deploy_path};
@@ -377,6 +377,7 @@ pub async fn upsert_preview(
 }
 
 pub async fn webhook_deploy(
+    axum::Extension(live): axum::Extension<LiveBuildStore>,
     AxumPath(id): AxumPath<String>,
     headers: HeaderMap,
     body: Bytes,
@@ -432,18 +433,19 @@ pub async fn webhook_deploy(
         }
     }
     let id_clone = id.clone();
-    if !try_start_live_build(&id_clone) {
+    if !live.try_start(&id_clone) {
         return build_conflict(&id);
     }
+    let live_task = live.clone();
     let handle = tokio::spawn(async move {
         let mut all = load_pipelines();
         if let Some(pos) = all.iter().position(|p| p.id == id_clone) {
-            run_pipeline(&mut all[pos]).await;
+            run_pipeline(&live_task, &mut all[pos]).await;
             persist_pipeline_result(&all[pos].clone());
         }
-        finish_live_build(&id_clone);
+        live_task.finish(&id_clone);
     });
-    set_live_abort(&id, handle.abort_handle());
+    live.set_abort(&id, handle.abort_handle());
     (
         StatusCode::ACCEPTED,
         Json(serde_json::json!({ "status": "deploying", "id": id })),

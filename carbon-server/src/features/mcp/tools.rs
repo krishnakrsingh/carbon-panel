@@ -1085,6 +1085,7 @@ impl CarbonMcp {
         approval_gate!(self.state, auth, "trigger_deploy", &input.id);
         audit(&self.state, &auth, "trigger_deploy", &input.id);
         Ok(respond(crate::features::deploys::pipelines::trigger_deploy(
+            axum::Extension(self.state.live_builds.clone()),
             AxumPath(input.id),
         ))
         .await)
