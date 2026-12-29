@@ -7,6 +7,7 @@ pub mod dns_check;
 pub mod profile;
 pub mod publish;
 pub mod tunnel;
+mod tunnel_ops;
 
 /// router routes owned by this feature (assembled in `app::router`).
 pub fn router() -> axum::Router<crate::features::identity::auth::AuthState> {
