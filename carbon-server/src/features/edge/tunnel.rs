@@ -69,12 +69,9 @@ pub(super) struct QuickTunnelProcess {
     pub(super) child: std::process::Child,
 }
 
-static QUICK_TUNNELS: std::sync::OnceLock<std::sync::Mutex<Vec<QuickTunnelProcess>>> =
-    std::sync::OnceLock::new();
-
-pub(super) fn quick_store() -> &'static std::sync::Mutex<Vec<QuickTunnelProcess>> {
-    QUICK_TUNNELS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
-}
+/// Shared handle to active ephemeral `trycloudflare.com` child processes, owned by `AppState`.
+#[derive(Clone, Default)]
+pub struct QuickTunnelStore(pub(super) std::sync::Arc<std::sync::Mutex<Vec<QuickTunnelProcess>>>);
 
 /// Extract an assigned `https://*.trycloudflare.com` URL from cloudflared output.
 pub fn parse_trycloudflare_url(line: &str) -> Option<String> {

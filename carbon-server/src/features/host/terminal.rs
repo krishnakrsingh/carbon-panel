@@ -7,29 +7,36 @@ use futures_util::{SinkExt, StreamExt};
 
 /// Cap on concurrent PTY sessions: each session forks a root shell, so an
 /// unbounded number is a trivial fork/DoS surface even for one operator.
-#[cfg(unix)]
-const MAX_TERMINAL_SESSIONS: usize = 4;
+pub const MAX_TERMINAL_SESSIONS: usize = 4;
 
-#[cfg(unix)]
-fn terminal_slots() -> std::sync::Arc<tokio::sync::Semaphore> {
-    static SLOTS: std::sync::OnceLock<std::sync::Arc<tokio::sync::Semaphore>> =
-        std::sync::OnceLock::new();
-    SLOTS
-        .get_or_init(|| std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_TERMINAL_SESSIONS)))
-        .clone()
+/// Shared semaphore limiting concurrent PTY sessions, owned by `AppState`.
+#[derive(Clone)]
+pub struct TerminalSlots(
+    #[cfg_attr(not(unix), allow(dead_code))] pub std::sync::Arc<tokio::sync::Semaphore>,
+);
+
+impl Default for TerminalSlots {
+    fn default() -> Self {
+        Self(std::sync::Arc::new(tokio::sync::Semaphore::new(
+            MAX_TERMINAL_SESSIONS,
+        )))
+    }
 }
 
-pub async fn terminal_ws(ws: WebSocketUpgrade) -> impl IntoResponse {
-    ws.on_upgrade(handle_terminal)
+pub async fn terminal_ws(
+    axum::Extension(slots): axum::Extension<TerminalSlots>,
+    ws: WebSocketUpgrade,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_terminal(socket, slots))
 }
 
 #[cfg(unix)]
-async fn handle_terminal(mut socket: WebSocket) {
+async fn handle_terminal(mut socket: WebSocket, slots: TerminalSlots) {
     use std::io::{Read, Write};
     use std::os::unix::io::FromRawFd;
     use tokio::sync::mpsc;
 
-    let _permit = match terminal_slots().try_acquire_owned() {
+    let _permit = match slots.0.try_acquire_owned() {
         Ok(p) => p,
         Err(_) => {
             let _ = socket
@@ -189,7 +196,7 @@ async fn handle_terminal(mut socket: WebSocket) {
 }
 
 #[cfg(not(unix))]
-async fn handle_terminal(mut socket: WebSocket) {
+async fn handle_terminal(mut socket: WebSocket, _slots: TerminalSlots) {
     let _ = socket
         .send(Message::Text("PTY terminal requires Linux.".into()))
         .await;

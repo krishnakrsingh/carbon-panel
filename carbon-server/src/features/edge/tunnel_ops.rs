@@ -7,8 +7,8 @@ use std::{fs, process::Command};
 
 use super::tunnel::{
     cf_permission_hint, cf_request, cf_token_request, cloudflared_active, load_cf_config,
-    parse_trycloudflare_url, quick_store, save_cf_config, BootstrapRequest, CloudflareConfig,
-    QuickTunnelEntry, QuickTunnelProcess, QuickTunnelRequest,
+    parse_trycloudflare_url, save_cf_config, BootstrapRequest, CloudflareConfig, QuickTunnelEntry,
+    QuickTunnelProcess, QuickTunnelRequest, QuickTunnelStore,
 };
 
 /// Extract the expected lowercase SHA-256 hex digest for a release asset
@@ -320,15 +320,20 @@ pub async fn bootstrap(
 }
 
 /// `GET /api/tunnels/quick` — list active ephemeral `trycloudflare.com` tunnels.
-pub async fn list_quick_tunnels() -> impl IntoResponse {
-    let mut store = quick_store().lock().unwrap_or_else(|e| e.into_inner());
+pub async fn list_quick_tunnels(
+    axum::Extension(quick): axum::Extension<QuickTunnelStore>,
+) -> impl IntoResponse {
+    let mut store = quick.0.lock().unwrap_or_else(|e| e.into_inner());
     store.retain_mut(|p| matches!(p.child.try_wait(), Ok(None)));
     let list: Vec<QuickTunnelEntry> = store.iter().map(|p| p.entry.clone()).collect();
     Json(list)
 }
 
 /// `POST /api/tunnels/quick` — spawn a temporary zero-account preview URL.
-pub async fn start_quick_tunnel(Json(req): Json<QuickTunnelRequest>) -> impl IntoResponse {
+pub async fn start_quick_tunnel(
+    axum::Extension(quick): axum::Extension<QuickTunnelStore>,
+    Json(req): Json<QuickTunnelRequest>,
+) -> impl IntoResponse {
     let service = req.service.trim().to_string();
     if !crate::features::sites::vhosts::is_valid_proxy_target(&service) {
         return crate::core::error::CarbonError::bad_request(
@@ -337,7 +342,7 @@ pub async fn start_quick_tunnel(Json(req): Json<QuickTunnelRequest>) -> impl Int
         .into_response();
     }
     {
-        let mut store = quick_store().lock().unwrap_or_else(|e| e.into_inner());
+        let mut store = quick.0.lock().unwrap_or_else(|e| e.into_inner());
         store.retain_mut(|p| matches!(p.child.try_wait(), Ok(None)));
         if store.len() >= 3 {
             return (
@@ -386,7 +391,8 @@ pub async fn start_quick_tunnel(Json(req): Json<QuickTunnelRequest>) -> impl Int
                 .unwrap_or_default()
                 .as_secs(),
         };
-        quick_store()
+        quick
+            .0
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(QuickTunnelProcess {
@@ -407,9 +413,10 @@ pub async fn start_quick_tunnel(Json(req): Json<QuickTunnelRequest>) -> impl Int
 
 /// `DELETE /api/tunnels/quick/{id}` — terminate a temporary quick tunnel.
 pub async fn stop_quick_tunnel(
+    axum::Extension(quick): axum::Extension<QuickTunnelStore>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> impl IntoResponse {
-    let mut store = quick_store().lock().unwrap_or_else(|e| e.into_inner());
+    let mut store = quick.0.lock().unwrap_or_else(|e| e.into_inner());
     let Some(idx) = store.iter().position(|p| p.entry.id == id) else {
         return crate::core::error::CarbonError::not_found("quick tunnel not found")
             .into_response();

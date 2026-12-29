@@ -13,18 +13,20 @@ use crate::features::mcp;
 pub fn build(state: AppState) -> Router<()> {
     let auth_state = state.auth;
     let mcp_state = state.mcp;
+    let terminal_slots = state.terminal_slots;
+    let quick_tunnels = state.quick_tunnels;
     let protected = Router::new()
         .merge(crate::features::identity::router())
         .merge(crate::features::containers::router())
         .merge(crate::features::catalog::router())
         .merge(crate::features::deploys::router())
         .merge(crate::features::sites::router())
-        .merge(crate::features::edge::router())
+        .merge(crate::features::edge::router().layer(axum::Extension(quick_tunnels)))
         .merge(crate::features::databases::router())
         .merge(crate::features::security::router())
         .merge(crate::features::backups::router())
         .merge(crate::features::observability::router())
-        .merge(crate::features::host::router())
+        .merge(crate::features::host::router().layer(axum::Extension(terminal_slots)))
         // MCP token management (operator-only; inherits the session guard below)
         .merge(mcp::rest_router(mcp_state.clone()))
         .route_layer(middleware::from_fn_with_state(
