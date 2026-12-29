@@ -1,7 +1,9 @@
 //! Feature `sites` (Phase-1 move; layering split in Phase 3 — see docs/planning/FILE_MAP.md).
 
+mod nginx_render;
 pub mod site_analytics;
 pub mod vhosts;
+mod vhosts_options;
 pub mod wordpress;
 
 /// router routes owned by this feature (assembled in `app::router`).
