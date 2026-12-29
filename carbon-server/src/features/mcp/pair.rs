@@ -12,10 +12,7 @@ use axum::{
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::HashMap,
-    sync::{Mutex, OnceLock},
-};
+use std::{collections::HashMap, sync::Mutex};
 
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const PAIR_TTL_SECS: u64 = 300;
@@ -31,10 +28,34 @@ struct PendingPair {
     used: bool,
 }
 
-static PAIRS: OnceLock<Mutex<Vec<PendingPair>>> = OnceLock::new();
+/// Per-`McpState` store of pending single-use magic pairing codes.
+#[derive(Default)]
+pub struct PairStore {
+    pairs: Mutex<Vec<PendingPair>>,
+}
 
-fn pairs() -> &'static Mutex<Vec<PendingPair>> {
-    PAIRS.get_or_init(|| Mutex::new(Vec::new()))
+impl PairStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn consume(&self, code: &str) -> Option<(String, Vec<String>, Option<u64>, bool)> {
+        let target = hash_code(code);
+        let now = now_secs();
+        let mut list = self.pairs.lock().unwrap_or_else(|e| e.into_inner());
+        for p in list.iter_mut() {
+            if !p.used && p.expires_epoch >= now && p.code_hash == target {
+                p.used = true;
+                return Some((
+                    p.name.clone(),
+                    p.scopes.clone(),
+                    p.expires_days,
+                    p.require_approval,
+                ));
+            }
+        }
+        None
+    }
 }
 
 use crate::core::time::now_secs;
@@ -96,6 +117,7 @@ pub struct PairResponse {
 }
 
 pub async fn create_pair(
+    axum::Extension(state): axum::Extension<std::sync::Arc<super::McpState>>,
     headers: HeaderMap,
     Json(body): Json<CreatePairBody>,
 ) -> impl IntoResponse {
@@ -105,7 +127,7 @@ pub async fn create_pair(
     let require_approval =
         super::tokens::resolve_require_approval(&body.scopes, body.require_approval);
     {
-        let mut list = pairs().lock().unwrap_or_else(|e| e.into_inner());
+        let mut list = state.pair.pairs.lock().unwrap_or_else(|e| e.into_inner());
         list.retain(|p| !p.used && p.expires_epoch > now);
         if list.len() > 20 {
             let drop_n = list.len() - 20;
@@ -145,24 +167,6 @@ pub async fn create_pair(
     })
 }
 
-pub fn consume_pair_code(code: &str) -> Option<(String, Vec<String>, Option<u64>, bool)> {
-    let target = hash_code(code);
-    let now = now_secs();
-    let mut list = pairs().lock().unwrap_or_else(|e| e.into_inner());
-    for p in list.iter_mut() {
-        if !p.used && p.expires_epoch >= now && p.code_hash == target {
-            p.used = true;
-            return Some((
-                p.name.clone(),
-                p.scopes.clone(),
-                p.expires_days,
-                p.require_approval,
-            ));
-        }
-    }
-    None
-}
-
 #[derive(Deserialize)]
 pub struct ExchangeBody {
     pub code: String,
@@ -173,7 +177,7 @@ pub async fn exchange_pair(
     headers: HeaderMap,
     Json(body): Json<ExchangeBody>,
 ) -> impl IntoResponse {
-    let Some((name, scopes, days, require_approval)) = consume_pair_code(&body.code) else {
+    let Some((name, scopes, days, require_approval)) = state.pair.consume(&body.code) else {
         return crate::core::error::CarbonError::unauthorized(
             "invalid, expired, or already-used pairing code",
         )
@@ -291,7 +295,7 @@ pub async fn test_endpoint(
         "transport": "streamable-http",
         "paused_all": super::policy::is_globally_paused(),
         "active_tokens": st.tokens.list().iter().filter(|t| t.is_active()).count(),
-        "live_sessions": super::policy::list_sessions().len(),
+        "live_sessions": st.sessions.list_sessions().len(),
     }))
 }
 
@@ -301,10 +305,11 @@ mod tests {
 
     #[test]
     fn pairing_code_is_single_use_and_case_insensitive() {
+        let store = PairStore::new();
         let code = generate_pair_code();
         assert_eq!(code.len(), 7);
         {
-            let mut list = pairs().lock().unwrap_or_else(|e| e.into_inner());
+            let mut list = store.pairs.lock().unwrap_or_else(|e| e.into_inner());
             list.push(PendingPair {
                 code_hash: hash_code(&code),
                 name: "test".into(),
@@ -315,7 +320,7 @@ mod tests {
                 used: false,
             });
         }
-        assert!(consume_pair_code(&code.to_lowercase()).is_some());
-        assert!(consume_pair_code(&code).is_none());
+        assert!(store.consume(&code.to_lowercase()).is_some());
+        assert!(store.consume(&code).is_none());
     }
 }

@@ -55,13 +55,13 @@ macro_rules! guard {
     };
 }
 
-/// `approval_gate!(auth, "run_command", &input.command);` — when the calling
-/// token requires approval, records a pending request and returns an
-/// `approval_required` tool error; retrying the identical call after the
+/// `approval_gate!(self.state, auth, "run_command", &input.command);` — when
+/// the calling token requires approval, records a pending request and returns
+/// an `approval_required` tool error; retrying the identical call after the
 /// operator approves consumes the one-time pass.
 macro_rules! approval_gate {
-    ($auth:expr, $tool:expr, $detail:expr) => {
-        if let Some(approval_id) = crate::features::mcp::approvals::needs_approval(&$auth, $tool, $detail) {
+    ($state:expr, $auth:expr, $tool:expr, $detail:expr) => {
+        if let Some(approval_id) = $state.approvals.needs_approval(&$auth, $tool, $detail) {
             return Ok(crate::features::mcp::tools_support::tool_error(format!(
                 "approval_required: this call needs operator approval before it runs. Approval ID: {approval_id}. Ask the operator to approve it in Carbon Panel (Admin -> AI Agents), then retry the identical call within 10 minutes."
             )));
@@ -74,8 +74,8 @@ pub(super) fn tool_error(message: impl Into<String>) -> CallToolResult {
 }
 
 /// Append an entry to the panel activity log for this tool invocation.
-pub(super) fn audit(auth: &McpAuth, tool: &str, detail: &str) {
-    super::policy::record_tool(&auth.token_id, tool);
+pub(super) fn audit(state: &super::McpState, auth: &McpAuth, tool: &str, detail: &str) {
+    state.sessions.record_tool(&auth.token_id, tool);
     let detail = if detail.is_empty() {
         tool.to_string()
     } else {

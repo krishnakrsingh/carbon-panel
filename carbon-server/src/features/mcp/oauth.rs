@@ -11,10 +11,7 @@ use axum::{
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::HashMap,
-    sync::{Mutex, OnceLock},
-};
+use std::{collections::HashMap, sync::Mutex};
 
 #[derive(Clone, Serialize, Deserialize)]
 struct OAuthClient {
@@ -35,15 +32,17 @@ struct AuthCode {
     used: bool,
 }
 
-static CLIENTS: OnceLock<Mutex<HashMap<String, OAuthClient>>> = OnceLock::new();
-static CODES: OnceLock<Mutex<Vec<AuthCode>>> = OnceLock::new();
-
-fn clients() -> &'static Mutex<HashMap<String, OAuthClient>> {
-    CLIENTS.get_or_init(|| Mutex::new(HashMap::new()))
+/// Per-`McpState` in-memory OAuth 2.1 client and auth-code store.
+#[derive(Default)]
+pub struct OAuthStore {
+    clients: Mutex<HashMap<String, OAuthClient>>,
+    codes: Mutex<Vec<AuthCode>>,
 }
 
-fn codes() -> &'static Mutex<Vec<AuthCode>> {
-    CODES.get_or_init(|| Mutex::new(Vec::new()))
+impl OAuthStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
 }
 
 use crate::core::time::now_secs;
@@ -153,7 +152,10 @@ pub struct RegisterBody {
 }
 
 /// `POST /mcp/oauth/register` — RFC 7591 dynamic client registration.
-pub async fn register_client(Json(body): Json<RegisterBody>) -> impl IntoResponse {
+pub async fn register_client(
+    axum::Extension(state): axum::Extension<std::sync::Arc<super::McpState>>,
+    Json(body): Json<RegisterBody>,
+) -> impl IntoResponse {
     if body.redirect_uris.is_empty() || !body.redirect_uris.iter().all(|u| valid_redirect_uri(u)) {
         return crate::core::error::CarbonError::bad_request("invalid_redirect_uri")
             .into_response();
@@ -164,7 +166,9 @@ pub async fn register_client(Json(body): Json<RegisterBody>) -> impl IntoRespons
         client_name: body.client_name.unwrap_or_else(|| "MCP Client".to_string()),
         redirect_uris: body.redirect_uris.clone(),
     };
-    clients()
+    state
+        .oauth
+        .clients
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(client_id.clone(), client.clone());
@@ -188,7 +192,10 @@ fn escape_html(s: &str) -> String {
 }
 
 /// `GET /mcp/oauth/authorize` — minimal operator consent form.
-pub async fn authorize_get(Query(q): Query<HashMap<String, String>>) -> impl IntoResponse {
+pub async fn authorize_get(
+    axum::Extension(state_ext): axum::Extension<std::sync::Arc<super::McpState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
     let client_id = q.get("client_id").cloned().unwrap_or_default();
     let redirect_uri = q.get("redirect_uri").cloned().unwrap_or_default();
     let state = q.get("state").cloned().unwrap_or_default();
@@ -200,7 +207,9 @@ pub async fn authorize_get(Query(q): Query<HashMap<String, String>>) -> impl Int
         )
             .into_response();
     }
-    let cname = clients()
+    let cname = state_ext
+        .oauth
+        .clients
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(&client_id)
@@ -274,7 +283,10 @@ fn parse_form(body: &str) -> HashMap<String, String> {
 }
 
 /// `POST /mcp/oauth/authorize/approve` — protected by panel cookie session!
-pub async fn authorize_approve(body: String) -> impl IntoResponse {
+pub async fn authorize_approve(
+    axum::Extension(state_ext): axum::Extension<std::sync::Arc<super::McpState>>,
+    body: String,
+) -> impl IntoResponse {
     let f = parse_form(&body);
     let redirect_uri = f.get("redirect_uri").cloned().unwrap_or_default();
     if !valid_redirect_uri(&redirect_uri) {
@@ -298,7 +310,11 @@ pub async fn authorize_approve(body: String) -> impl IntoResponse {
     }
     let code = rand_hex(16);
     {
-        let mut list = codes().lock().unwrap_or_else(|e| e.into_inner());
+        let mut list = state_ext
+            .oauth
+            .codes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let now = now_secs();
         list.retain(|c| !c.used && c.expires_epoch > now);
         list.push(AuthCode {
@@ -338,7 +354,11 @@ pub async fn token_exchange(
     let code_verifier = f.get("code_verifier").map(|s| s.as_str()).unwrap_or("");
     let now = now_secs();
     let matched = {
-        let mut list = codes().lock().unwrap_or_else(|e| e.into_inner());
+        let mut list = state
+            .oauth
+            .codes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let mut found = None;
         for c in list.iter_mut() {
             if !c.used && c.expires_epoch >= now && c.code == code_param {

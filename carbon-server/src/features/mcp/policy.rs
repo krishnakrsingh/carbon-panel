@@ -6,7 +6,7 @@ use std::{
     collections::HashMap,
     net::IpAddr,
     path::PathBuf,
-    sync::{Mutex, OnceLock},
+    sync::Mutex,
 };
 
 #[allow(dead_code)]
@@ -158,49 +158,55 @@ pub struct LiveSession {
     pub last_seen_epoch: u64,
 }
 
-static SESSIONS: OnceLock<Mutex<HashMap<String, LiveSession>>> = OnceLock::new();
-
-fn sessions_map() -> &'static Mutex<HashMap<String, LiveSession>> {
-    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+/// Per-`McpState` live session tracker for active MCP bearer tokens.
+#[derive(Default)]
+pub struct SessionTracker {
+    sessions: Mutex<HashMap<String, LiveSession>>,
 }
 
 use crate::core::time::now_secs;
 
-pub fn record_request(token_id: &str, token_name: &str, ua: &str) {
-    let now = now_secs();
-    let mut map = sessions_map().lock().unwrap_or_else(|e| e.into_inner());
-    let entry = map
-        .entry(token_id.to_string())
-        .or_insert_with(|| LiveSession {
-            token_id: token_id.to_string(),
-            token_name: token_name.to_string(),
-            client_ua: ua.chars().take(80).collect(),
-            last_tool: String::new(),
-            calls: 0,
-            first_seen_epoch: now,
-            last_seen_epoch: now,
-        });
-    entry.last_seen_epoch = now;
-    entry.calls = entry.calls.saturating_add(1);
-    if !ua.is_empty() {
-        entry.client_ua = ua.chars().take(80).collect();
+impl SessionTracker {
+    pub fn new() -> Self {
+        Self::default()
     }
-}
 
-pub fn record_tool(token_id: &str, tool: &str) {
-    let now = now_secs();
-    let mut map = sessions_map().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(entry) = map.get_mut(token_id) {
-        entry.last_tool = tool.to_string();
+    pub fn record_request(&self, token_id: &str, token_name: &str, ua: &str) {
+        let now = now_secs();
+        let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = map
+            .entry(token_id.to_string())
+            .or_insert_with(|| LiveSession {
+                token_id: token_id.to_string(),
+                token_name: token_name.to_string(),
+                client_ua: ua.chars().take(80).collect(),
+                last_tool: String::new(),
+                calls: 0,
+                first_seen_epoch: now,
+                last_seen_epoch: now,
+            });
         entry.last_seen_epoch = now;
+        entry.calls = entry.calls.saturating_add(1);
+        if !ua.is_empty() {
+            entry.client_ua = ua.chars().take(80).collect();
+        }
     }
-}
 
-pub fn list_sessions() -> Vec<LiveSession> {
-    let map = sessions_map().lock().unwrap_or_else(|e| e.into_inner());
-    let mut list: Vec<LiveSession> = map.values().cloned().collect();
-    list.sort_by_key(|s| std::cmp::Reverse(s.last_seen_epoch));
-    list
+    pub fn record_tool(&self, token_id: &str, tool: &str) {
+        let now = now_secs();
+        let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = map.get_mut(token_id) {
+            entry.last_tool = tool.to_string();
+            entry.last_seen_epoch = now;
+        }
+    }
+
+    pub fn list_sessions(&self) -> Vec<LiveSession> {
+        let map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut list: Vec<LiveSession> = map.values().cloned().collect();
+        list.sort_by_key(|s| std::cmp::Reverse(s.last_seen_epoch));
+        list
+    }
 }
 
 #[cfg(test)]

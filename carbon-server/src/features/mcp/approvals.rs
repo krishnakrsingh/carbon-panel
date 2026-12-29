@@ -17,47 +17,174 @@ use sha2::{Digest, Sha256};
 use std::{fs, sync::Mutex};
 
 use super::McpAuth;
+use crate::core::time::now_secs;
 
 pub const APPROVAL_TTL_SECS: u64 = 1800; // pending requests expire after 30 min
 pub const PASS_TTL_SECS: u64 = 600; // approved pass is usable for 10 min
 pub const TOOL_GRANT_15M_SECS: u64 = 900; // scoped 15-min grant for a single tool
 
-static LOCK: Mutex<()> = Mutex::new(());
-static NOTIFY: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
-static EVENT_TX: std::sync::OnceLock<tokio::sync::broadcast::Sender<String>> =
-    std::sync::OnceLock::new();
-static TOOL_GRANTS: std::sync::OnceLock<Mutex<Vec<(String, String, u64)>>> =
-    std::sync::OnceLock::new();
-
-fn notify() -> &'static tokio::sync::Notify {
-    NOTIFY.get_or_init(tokio::sync::Notify::new)
+/// Per-`McpState` runtime state for operator approval gates.
+pub struct ApprovalStore {
+    lock: Mutex<()>,
+    notify: tokio::sync::Notify,
+    event_tx: tokio::sync::broadcast::Sender<String>,
+    tool_grants: Mutex<Vec<(String, String, u64)>>,
 }
 
-fn event_tx() -> &'static tokio::sync::broadcast::Sender<String> {
-    EVENT_TX.get_or_init(|| tokio::sync::broadcast::channel(64).0)
+impl Default for ApprovalStore {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
-pub fn subscribe_events() -> tokio::sync::broadcast::Receiver<String> {
-    event_tx().subscribe()
-}
+impl ApprovalStore {
+    pub fn new() -> Self {
+        Self {
+            lock: Mutex::new(()),
+            notify: tokio::sync::Notify::new(),
+            event_tx: tokio::sync::broadcast::channel(64).0,
+            tool_grants: Mutex::new(Vec::new()),
+        }
+    }
 
-fn has_tool_grant(token_id: &str, tool: &str, now: u64) -> bool {
-    let mut g = TOOL_GRANTS
-        .get_or_init(|| Mutex::new(Vec::new()))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    g.retain(|(_, _, exp)| *exp > now);
-    g.iter().any(|(tid, t, _)| tid == token_id && t == tool)
-}
+    pub fn subscribe_events(&self) -> tokio::sync::broadcast::Receiver<String> {
+        self.event_tx.subscribe()
+    }
 
-pub fn grant_tool_15m(token_id: &str, tool: &str) {
-    let mut g = TOOL_GRANTS
-        .get_or_init(|| Mutex::new(Vec::new()))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let exp = now_secs() + TOOL_GRANT_15M_SECS;
-    g.retain(|(tid, t, e)| *e > now_secs() && !(tid == token_id && t == tool));
-    g.push((token_id.to_string(), tool.to_string(), exp));
+    fn has_tool_grant(&self, token_id: &str, tool: &str, now: u64) -> bool {
+        let mut g = self.tool_grants.lock().unwrap_or_else(|e| e.into_inner());
+        g.retain(|(_, _, exp)| *exp > now);
+        g.iter().any(|(tid, t, _)| tid == token_id && t == tool)
+    }
+
+    pub fn grant_tool_15m(&self, token_id: &str, tool: &str) {
+        let mut g = self.tool_grants.lock().unwrap_or_else(|e| e.into_inner());
+        let now = now_secs();
+        let exp = now + TOOL_GRANT_15M_SECS;
+        g.retain(|(tid, t, e)| *e > now && !(tid == token_id && t == tool));
+        g.push((token_id.to_string(), tool.to_string(), exp));
+    }
+
+    /// Gate a real MCP call. Returns `Some(approval_id)` when the call must wait
+    /// for the operator. Also feeds the activity log so the request is visible
+    /// in the panel timeline.
+    pub fn needs_approval(&self, auth: &McpAuth, tool: &str, detail: &str) -> Option<String> {
+        let now = now_secs();
+        if self.has_tool_grant(&auth.token_id, tool, now) {
+            return None;
+        }
+        match gate_with_lock(
+            &self.lock,
+            &approvals_path(),
+            &auth.token_id,
+            &auth.token_name,
+            auth.require_approval,
+            tool,
+            detail,
+            now,
+        ) {
+            GateOutcome::Allowed => None,
+            GateOutcome::NeedsApproval(id) => {
+                crate::features::observability::activity::record(
+                    "mcp.approval.requested",
+                    &format!("[{}] {tool} awaiting approval ({id})", auth.token_name),
+                    "ok",
+                );
+                let _ = self.event_tx.send(format!("requested:{id}:{tool}"));
+                Some(id)
+            }
+        }
+    }
+
+    /// Optional blocking wait-for-approval helper: polls/awaits `notify` up to
+    /// `wait_secs` (configured in `mcp-settings.json`, default 60s) so an operator
+    /// can approve from the browser/phone and the agent proceeds in the same turn.
+    #[allow(dead_code)]
+    pub async fn wait_or_return(&self, auth: &McpAuth, tool: &str, detail: &str) -> Option<String> {
+        let first = self.needs_approval(auth, tool, detail)?;
+        let wait_secs = super::policy::load_settings()
+            .wait_for_approval_secs
+            .min(120);
+        if wait_secs == 0 {
+            return Some(first);
+        }
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(wait_secs);
+        loop {
+            if tokio::time::Instant::now() >= deadline {
+                return Some(first);
+            }
+            let notified = self.notify.notified();
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), notified).await;
+            if let Some(status) = self
+                .list_approvals()
+                .into_iter()
+                .find(|a| a.id == first)
+                .map(|a| a.status)
+            {
+                if status == "approved" {
+                    return self.needs_approval(auth, tool, detail);
+                }
+                if status == "denied" || status == "expired" {
+                    return Some(first);
+                }
+            }
+        }
+    }
+
+    pub fn list_approvals(&self) -> Vec<Approval> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut list = match load_from(&approvals_path()) {
+            Ok(v) => v,
+            Err(e) => {
+                crate::core::log::error("mcp.approvals", &e);
+                return Vec::new();
+            }
+        };
+        prune(&mut list, now_secs());
+        list.sort_by_key(|a| std::cmp::Reverse(a.created_epoch));
+        list
+    }
+
+    pub fn decide_with_mode(&self, id: &str, approve: bool, allow_15m: bool) -> bool {
+        let mut granted: Option<(String, String)> = None;
+        let ok = {
+            let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+            let path = approvals_path();
+            crate::platform::paths::with_file_lock(&path, || {
+                let mut list = load_from(&path)?;
+                let now = now_secs();
+                prune(&mut list, now);
+                let Some(a) = list
+                    .iter_mut()
+                    .find(|a| a.id == id && a.status == "pending")
+                else {
+                    return Ok(false);
+                };
+                a.status = if approve { "approved" } else { "denied" }.to_string();
+                a.decided_epoch = now;
+                if approve {
+                    a.expires_epoch = now + PASS_TTL_SECS;
+                    if allow_15m {
+                        granted = Some((a.token_id.clone(), a.tool.clone()));
+                    }
+                }
+                save_to(&path, &list)?;
+                Ok(true)
+            })
+            .unwrap_or(false)
+        };
+        if ok {
+            if let Some((tid, tool)) = granted {
+                self.grant_tool_15m(&tid, &tool);
+            }
+            self.notify.notify_waiters();
+            let _ = self.event_tx.send(format!(
+                "{}:{id}",
+                if approve { "approved" } else { "denied" }
+            ));
+        }
+        ok
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -81,8 +208,6 @@ pub struct Approval {
 fn approvals_path() -> std::path::PathBuf {
     crate::platform::paths::config_file("mcp-approvals.json")
 }
-
-use crate::core::time::now_secs;
 
 pub fn digest_for(tool: &str, detail: &str) -> String {
     let mut h = Sha256::new();
@@ -132,7 +257,32 @@ pub enum GateOutcome {
 }
 
 /// The gate itself, path-parameterised for hermetic tests.
+#[cfg(test)]
 pub fn gate_with(
+    path: &std::path::Path,
+    token_id: &str,
+    token_name: &str,
+    require_approval: bool,
+    tool: &str,
+    detail: &str,
+    now: u64,
+) -> GateOutcome {
+    let lock = Mutex::new(());
+    gate_with_lock(
+        &lock,
+        path,
+        token_id,
+        token_name,
+        require_approval,
+        tool,
+        detail,
+        now,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn gate_with_lock(
+    lock: &Mutex<()>,
     path: &std::path::Path,
     token_id: &str,
     token_name: &str,
@@ -144,7 +294,7 @@ pub fn gate_with(
     if !require_approval {
         return GateOutcome::Allowed;
     }
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     let locked = crate::platform::paths::with_file_lock(path, || {
         let mut list = load_from(path)?;
         prune(&mut list, now);
@@ -194,132 +344,6 @@ pub fn gate_with(
             GateOutcome::NeedsApproval("store-error".to_string())
         }
     }
-}
-
-/// Gate a real MCP call. Returns `Some(approval_id)` when the call must wait
-/// for the operator. Also feeds the activity log so the request is visible
-/// in the panel timeline.
-pub fn needs_approval(auth: &McpAuth, tool: &str, detail: &str) -> Option<String> {
-    let now = now_secs();
-    if has_tool_grant(&auth.token_id, tool, now) {
-        return None;
-    }
-    match gate_with(
-        &approvals_path(),
-        &auth.token_id,
-        &auth.token_name,
-        auth.require_approval,
-        tool,
-        detail,
-        now,
-    ) {
-        GateOutcome::Allowed => None,
-        GateOutcome::NeedsApproval(id) => {
-            crate::features::observability::activity::record(
-                "mcp.approval.requested",
-                &format!("[{}] {tool} awaiting approval ({id})", auth.token_name),
-                "ok",
-            );
-            let _ = event_tx().send(format!("requested:{id}:{tool}"));
-            Some(id)
-        }
-    }
-}
-
-/// Optional blocking wait-for-approval helper: polls/awaits `NOTIFY` up to
-/// `wait_secs` (configured in `mcp-settings.json`, default 60s) so an operator
-/// can approve from the browser/phone and the agent proceeds in the same turn.
-#[allow(dead_code)]
-pub async fn wait_or_return(auth: &McpAuth, tool: &str, detail: &str) -> Option<String> {
-    let first = needs_approval(auth, tool, detail)?;
-    let wait_secs = super::policy::load_settings()
-        .wait_for_approval_secs
-        .min(120);
-    if wait_secs == 0 {
-        return Some(first);
-    }
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(wait_secs);
-    loop {
-        if tokio::time::Instant::now() >= deadline {
-            return Some(first);
-        }
-        let notified = notify().notified();
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), notified).await;
-        if let Some(status) = list_approvals()
-            .into_iter()
-            .find(|a| a.id == first)
-            .map(|a| a.status)
-        {
-            if status == "approved" {
-                return needs_approval(auth, tool, detail);
-            }
-            if status == "denied" || status == "expired" {
-                return Some(first);
-            }
-        }
-    }
-}
-
-pub fn list_approvals() -> Vec<Approval> {
-    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut list = match load_from(&approvals_path()) {
-        Ok(v) => v,
-        Err(e) => {
-            crate::core::log::error("mcp.approvals", &e);
-            return Vec::new();
-        }
-    };
-    prune(&mut list, now_secs());
-    list.sort_by_key(|a| std::cmp::Reverse(a.created_epoch));
-    list
-}
-
-/// Approve (`true`) or deny a pending request. Returns false if unknown or
-/// no longer pending.
-#[allow(dead_code)]
-pub fn decide(id: &str, approve: bool) -> bool {
-    decide_with_mode(id, approve, false)
-}
-
-pub fn decide_with_mode(id: &str, approve: bool, allow_15m: bool) -> bool {
-    let mut granted: Option<(String, String)> = None;
-    let ok = {
-        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let path = approvals_path();
-        crate::platform::paths::with_file_lock(&path, || {
-            let mut list = load_from(&path)?;
-            let now = now_secs();
-            prune(&mut list, now);
-            let Some(a) = list
-                .iter_mut()
-                .find(|a| a.id == id && a.status == "pending")
-            else {
-                return Ok(false);
-            };
-            a.status = if approve { "approved" } else { "denied" }.to_string();
-            a.decided_epoch = now;
-            if approve {
-                a.expires_epoch = now + PASS_TTL_SECS;
-                if allow_15m {
-                    granted = Some((a.token_id.clone(), a.tool.clone()));
-                }
-            }
-            save_to(&path, &list)?;
-            Ok(true)
-        })
-        .unwrap_or(false)
-    };
-    if ok {
-        if let Some((tid, tool)) = granted {
-            grant_tool_15m(&tid, &tool);
-        }
-        notify().notify_waiters();
-        let _ = event_tx().send(format!(
-            "{}:{id}",
-            if approve { "approved" } else { "denied" }
-        ));
-    }
-    ok
 }
 
 #[cfg(test)]

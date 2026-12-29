@@ -72,6 +72,16 @@ pub struct McpState {
     /// publish, tunnel bootstrap) receive it from here — explicitly
     /// constructed in `main()`, never via a process-global (Phase 2, E2.5a).
     pub auth: crate::features::identity::auth::AuthState,
+    /// Operator approval gates, broadcast channel, and 15m grants.
+    pub approvals: approvals::ApprovalStore,
+    /// Async background shell jobs (`start_job` / `list_jobs` / `kill_job`).
+    pub jobs: jobs::JobStore,
+    /// OAuth 2.1 dynamic clients and short-lived PKCE authorization codes.
+    pub oauth: oauth::OAuthStore,
+    /// Single-use magic pairing codes.
+    pub pair: pair::PairStore,
+    /// Live MCP bearer-token session tracker.
+    pub sessions: policy::SessionTracker,
 }
 
 impl McpState {
@@ -98,6 +108,11 @@ impl McpState {
                 .unwrap_or_else(default_workspace),
             rate_limit: RateLimiter::new(rate_per_minute),
             auth,
+            approvals: approvals::ApprovalStore::new(),
+            jobs: jobs::JobStore::new(),
+            oauth: oauth::OAuthStore::new(),
+            pair: pair::PairStore::new(),
+            sessions: policy::SessionTracker::new(),
         }
     }
 }
@@ -241,7 +256,7 @@ pub async fn require_mcp_auth(
                     .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
                 return resp;
             }
-            policy::record_request(&token.id, &token.name, &ua);
+            state.sessions.record_request(&token.id, &token.name, &ua);
             req.extensions_mut().insert(McpAuth {
                 token_id: token.id,
                 token_name: token.name,

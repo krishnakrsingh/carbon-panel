@@ -119,12 +119,15 @@ pub async fn revoke_token(
 }
 
 /// `GET /api/mcp/approvals` — pending + recent approval requests.
-pub async fn list_approvals() -> impl IntoResponse {
-    Json(super::approvals::list_approvals())
+pub async fn list_approvals(
+    axum::Extension(state): axum::Extension<std::sync::Arc<super::McpState>>,
+) -> impl IntoResponse {
+    Json(state.approvals.list_approvals())
 }
 
 /// `POST /api/mcp/approvals/{id}/{decision}` — decision is `approve`, `approve15m`, or `deny`.
 pub async fn decide_approval(
+    axum::Extension(state): axum::Extension<std::sync::Arc<super::McpState>>,
     AxumPath((id, decision)): AxumPath<(String, String)>,
 ) -> impl IntoResponse {
     let (approve, allow_15m) = match decision.as_str() {
@@ -139,7 +142,7 @@ pub async fn decide_approval(
                 .into_response()
         }
     };
-    if super::approvals::decide_with_mode(&id, approve, allow_15m) {
+    if state.approvals.decide_with_mode(&id, approve, allow_15m) {
         activity::record(
             "mcp.approval.decision",
             &format!(
@@ -160,10 +163,12 @@ pub async fn decide_approval(
     }
 }
 
-pub async fn approvals_stream() -> axum::response::sse::Sse<
+pub async fn approvals_stream(
+    axum::Extension(state): axum::Extension<std::sync::Arc<super::McpState>>,
+) -> axum::response::sse::Sse<
     impl futures_util::Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>,
 > {
-    let rx = super::approvals::subscribe_events();
+    let rx = state.approvals.subscribe_events();
     let stream = futures_util::stream::unfold(rx, |mut rx| async move {
         match rx.recv().await {
             Ok(msg) => Some((Ok(axum::response::sse::Event::default().data(msg)), rx)),
@@ -214,8 +219,10 @@ pub async fn set_paused(Json(body): Json<PauseBody>) -> impl IntoResponse {
     }
 }
 
-pub async fn list_sessions() -> impl IntoResponse {
-    Json(super::policy::list_sessions())
+pub async fn list_sessions(
+    axum::Extension(state): axum::Extension<std::sync::Arc<super::McpState>>,
+) -> impl IntoResponse {
+    Json(state.sessions.list_sessions())
 }
 
 pub async fn list_undo() -> impl IntoResponse {
