@@ -9,7 +9,7 @@
 |---|---|
 | Active phase | **Phases A–G core remediation DONE** |
 | Active task | none |
-| Next follow-up | Ratchet down remaining debt (`rust_files_over_700_loc: 14`, `feature_static_globals: 19`, `command_new_outside_exec_platform: 112`, `raw_error_json_literals: 549`, `ui_explicit_any: 396`, `ui_direct_page_api_calls: 251`) one feature at a time |
+| Next follow-up | Ratchet down remaining 7 Rust files > 700 LOC (`mcp/tools.rs`, `deploys/pipelines.rs`, `sites/vhosts.rs`, `identity/auth.rs`, `edge/acme.rs`, `host/files.rs`, `databases/db_ops.rs`), feature `static` globals (19), `Command::new` (105), `"error":` (500), UI `any` (396), direct page `api()` calls (251) |
 | Blockers | none |
 | Tree state | green — **183 Rust tests**, **6 UI tests**, clippy `-D warnings` ✓, tsc/vite build ✓, contract ✓, boundary ratchet ✓ |
 

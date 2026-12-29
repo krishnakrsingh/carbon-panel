@@ -204,3 +204,27 @@ by appending.
   `cargo test --locked` **183 passed** ✓ · `npm test` **6 passed** ✓ ·
   `npm run build` ✓ · `route_inventory.py --check-contract` ✓ ·
   `check_boundaries.py` ✓.
+
+---
+
+## 2026-12-29 — Session 9 (Follow-up splits, wp-cli verification, UI split, docs cleanup)
+
+- **Backend splits (`c795f1a`, `92b4d09`):** Split `catalog/templates.rs` →
+  `data.rs`, `edge/certs.rs` → `certs_pem.rs`, `backups/local.rs` →
+  `policies.rs`, `databases/engines.rs` → `engines_dump.rs`,
+  `host/network.rs` → `firewall_rules.rs`, `edge/tunnel.rs` → `tunnel_ops.rs`,
+  `databases/db_ops.rs` → `db_ops_users.rs`, `host/files.rs` →
+  `files_guard.rs` + `files_trash.rs`. Files > 700 LOC cut from **14 → 7**
+  (`boundaries.json` `rust_files_over_700_loc: 8` incl. trailing newline),
+  `command_new_outside_exec_platform: 112 → 105`,
+  `raw_error_json_literals: 549 → 500`.
+- **Security:** Hardened `sites/wordpress.rs::wp_cli` to verify upstream
+  `wp-cli.phar.sha512` (or operator-pinned `CARBON_WP_CLI_SHA256`) before
+  executing.
+- **Frontend:** Split `SystemPages.tsx` into 5 individual lazy chunks
+  (`ProcessesPage`, `SystemLogsPage`, `FirewallPage`, `ServicesPage`,
+  `PackagesPage`); replaced `!important` dark-mode overrides in `index.css`
+  with semantic CSS custom properties.
+- **Docs cleanup:** Removed superseded `docs/planning/baseline/INVENTORY.md`,
+  tightened `docs/README.md` & `docs/planning/README.md`, and updated
+  `docs/ARCHITECTURE.md` and `docs/planning/TRACKER.md`.

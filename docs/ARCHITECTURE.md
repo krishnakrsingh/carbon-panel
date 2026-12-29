@@ -31,13 +31,14 @@ React 19 + TypeScript SPA built with Vite and Tailwind CSS v4. `carbon-ui/dist/`
 - `shared/api/errors.ts` — typed `ApiError`.
 - `lib/api.ts` — JSON/text fetch wrapper with CSRF header and 401 session-expiry hook.
 - `components/` — shared UI primitives, auth screens, CodeMirror editor, app logos.
-- `pages/` — lazy-loaded route chunks (including `TerminalPage` with `ResizeObserver`, closeable tabs, and vendored xterm.js).
+- `pages/` — lazy-loaded per-page chunks (including split `ProcessesPage`, `SystemLogsPage`, `FirewallPage`, `ServicesPage`, `PackagesPage`, and `TerminalPage` with `ResizeObserver`, closeable tabs, and vendored xterm.js).
+- `index.css` — semantic CSS custom properties for light/dark theming (no `!important` overrides).
 
 ## State & security boundaries
 
 - **Primary store:** `<CARBON_CONFIG_DIR>/state.redb` (pre-created `0600` on Unix) with best-effort `0600` JSON mirrors for rollback and migration tooling.
 - **Secrets:** Argon2id password hashes, HMAC session secret, TOTP secret, hashed single-use recovery codes, write-only Compose `.env` (`0600`).
-- **Sandboxing:** path traversal and protected-root checks (including root `/` and `CARBON_CONFIG_DIR`), UTF-8-safe bounded subprocess output, PID/daemon signal guards, MCP concurrency/timeout/rate limits, firewall dry-run + SSH lockout guard.
+- **Sandboxing:** path traversal and protected-root checks (including root `/` and `CARBON_CONFIG_DIR`), UTF-8-safe bounded subprocess output, `wp-cli.phar` SHA-512/SHA-256 verification before execution, positional shell args in `db_ops`, PID/daemon signal guards, MCP concurrency/timeout/rate limits, firewall dry-run + SSH lockout guard.
 - **Contract & boundary gates:** `scripts/route_inventory.py --check-contract` enforces the frozen API/MCP contract (`docs/planning/baseline/CONTRACT.md`), and `scripts/check_boundaries.py` ratchets structural debt (`docs/planning/baseline/boundaries.json`).
 
 ## External integrations
