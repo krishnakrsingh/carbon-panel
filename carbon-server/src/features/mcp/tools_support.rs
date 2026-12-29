@@ -1,0 +1,296 @@
+//! MCP authorization, scope matrix, error formatting, and response helpers.
+//! Extracted from `mcp/tools.rs`.
+
+use axum::{body::to_bytes, response::IntoResponse};
+use rmcp::{
+    model::{CallToolResult, ContentBlock},
+    service::RequestContext,
+    RoleServer,
+};
+
+use super::tools::json_body;
+use super::McpAuth;
+
+// ---------------------------------------------------------------------------
+// Authorisation + response helpers
+// ---------------------------------------------------------------------------
+
+/// Pull the authenticated principal off the request and assert it carries
+/// `scope`. An empty `scope` means "any authenticated token".
+///
+/// Authorization failures are returned as *tool* errors (not protocol errors)
+/// so the agent's client renders the message to the user instead of swallowing
+/// it as an opaque `-32603`.
+pub(super) fn authorize(
+    ctx: &RequestContext<RoleServer>,
+    scope: &str,
+) -> Result<McpAuth, CallToolResult> {
+    let Some(auth) = McpAuth::from_context(ctx) else {
+        return Err(tool_error(
+            "unauthenticated MCP request (no bearer principal)",
+        ));
+    };
+    if !scope.is_empty() && !auth.has_scope(scope) {
+        return Err(tool_error(format!(
+            "permission denied: token '{}' requires the '{scope}' scope (granted: {})",
+            auth.token_name,
+            if auth.scopes.is_empty() {
+                "none".to_string()
+            } else {
+                auth.scopes.join(", ")
+            }
+        )));
+    }
+    Ok(auth)
+}
+
+/// `let auth = guard!(ctx, "deploy");` — early-returns a tool error when the
+/// caller is not authorised for the scope.
+macro_rules! guard {
+    ($ctx:expr, $scope:expr) => {
+        match crate::features::mcp::tools_support::authorize(&$ctx, $scope) {
+            Ok(auth) => auth,
+            Err(result) => return Ok(result),
+        }
+    };
+}
+
+/// `approval_gate!(auth, "run_command", &input.command);` — when the calling
+/// token requires approval, records a pending request and returns an
+/// `approval_required` tool error; retrying the identical call after the
+/// operator approves consumes the one-time pass.
+macro_rules! approval_gate {
+    ($auth:expr, $tool:expr, $detail:expr) => {
+        if let Some(approval_id) = crate::features::mcp::approvals::needs_approval(&$auth, $tool, $detail) {
+            return Ok(crate::features::mcp::tools_support::tool_error(format!(
+                "approval_required: this call needs operator approval before it runs. Approval ID: {approval_id}. Ask the operator to approve it in Carbon Panel (Admin -> AI Agents), then retry the identical call within 10 minutes."
+            )));
+        }
+    };
+}
+
+pub(super) fn tool_error(message: impl Into<String>) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(message.into())])
+}
+
+/// Append an entry to the panel activity log for this tool invocation.
+pub(super) fn audit(auth: &McpAuth, tool: &str, detail: &str) {
+    super::policy::record_tool(&auth.token_id, tool);
+    let detail = if detail.is_empty() {
+        tool.to_string()
+    } else {
+        format!("{tool}: {detail}")
+    };
+    crate::features::observability::activity::record(
+        "mcp",
+        &format!("[{}] {detail}", auth.token_name),
+        "ok",
+    );
+}
+
+/// Probe an installed binary and return its version string, or `null` when the
+/// binary is absent or fails. Used by `host_capabilities` so an agent never has
+/// to shell out just to learn what the host can run.
+fn probe_version(cmd: &str, args: &[&str]) -> Option<String> {
+    let out = std::process::Command::new(cmd).args(args).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !stdout.is_empty() {
+        return Some(stdout);
+    }
+    // Some tools (e.g. `java -version`) print the version to stderr.
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if !stderr.is_empty() {
+        Some(stderr)
+    } else {
+        None
+    }
+}
+
+/// Build the aggregated host-overview value shared by the `host_overview` tool
+/// and the `carbon://system/overview` resource.
+pub(super) async fn overview_json() -> serde_json::Value {
+    let (telemetry, containers, stacks, deploys, crons, backups, routes, ports, services) = tokio::join!(
+        json_body(crate::features::observability::telemetry::get_telemetry()),
+        json_body(crate::features::containers::list_containers()),
+        json_body(crate::features::containers::list_stacks()),
+        json_body(crate::features::deploys::pipelines::list_deploys()),
+        json_body(crate::features::host::cron::list_crons()),
+        json_body(crate::features::backups::local::list_backups()),
+        json_body(crate::features::edge::tunnel::list_routes()),
+        json_body(crate::features::host::network::list_ports()),
+        json_body(crate::features::host::services::list_services()),
+    );
+
+    pub(super) fn arr_len(v: &Result<serde_json::Value, String>) -> usize {
+        v.as_ref()
+            .ok()
+            .and_then(|j| j.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0)
+    }
+
+    let running_containers = containers
+        .as_ref()
+        .ok()
+        .and_then(|j| j.as_array())
+        .map(|a| {
+            a.iter()
+                .filter(|c| c.get("state").and_then(|s| s.as_str()) == Some("running"))
+                .count()
+        })
+        .unwrap_or(0);
+
+    let services_active = services
+        .as_ref()
+        .ok()
+        .and_then(|j| j.as_array())
+        .map(|a| {
+            a.iter()
+                .filter(|s| s.get("active").and_then(|v| v.as_bool()).unwrap_or(false))
+                .count()
+        })
+        .unwrap_or(0);
+
+    let tunnel_routes = routes
+        .as_ref()
+        .ok()
+        .and_then(|j| j.get("routes"))
+        .and_then(|r| r.as_array())
+        .map(|a| a.len())
+        .unwrap_or_else(|| arr_len(&routes));
+
+    serde_json::json!({
+        "host": telemetry.unwrap_or(serde_json::Value::Null),
+        "counts": {
+            "containers": arr_len(&containers),
+            "running_containers": running_containers,
+            "stacks": arr_len(&stacks),
+            "deploy_pipelines": arr_len(&deploys),
+            "cron_jobs": arr_len(&crons),
+            "backups": arr_len(&backups),
+            "tunnel_routes": tunnel_routes,
+            "listening_ports": arr_len(&ports),
+            "services_total": arr_len(&services),
+            "services_active": services_active,
+        },
+    })
+}
+
+/// Build the host-capabilities value shared by the `host_capabilities` tool and
+/// the `carbon://system/capabilities` resource.
+pub(super) async fn capabilities_json() -> serde_json::Value {
+    let probes: [(&str, Vec<&str>); 11] = [
+        ("docker", vec!["--version"]),
+        ("docker_compose", vec!["compose", "version"]),
+        ("python3", vec!["--version"]),
+        ("node", vec!["--version"]),
+        ("go", vec!["version"]),
+        ("rustc", vec!["--version"]),
+        ("java", vec!["-version"]),
+        ("arduino_cli", vec!["version"]),
+        ("systemctl", vec!["--version"]),
+        ("cloudflared", vec!["--version"]),
+        ("apt_get", vec!["--version"]),
+    ];
+    let mut runtimes = serde_json::Map::new();
+    for (name, args) in probes {
+        let binary = name.replace('_', "-");
+        runtimes.insert(name.to_string(), probe_version(&binary, &args).into());
+    }
+
+    let telemetry = json_body(crate::features::observability::telemetry::get_telemetry())
+        .await
+        .unwrap_or(serde_json::Value::Null);
+    serde_json::json!({
+        "os_name": telemetry.get("os_name"),
+        "kernel": telemetry.get("kernel"),
+        "arch": telemetry.get("arch"),
+        "runtimes": runtimes,
+        "memory_total_kb": telemetry.get("memory").and_then(|m| m.get("total_kb")),
+        "memory_available_kb": telemetry.get("memory").and_then(|m| m.get("available_kb")),
+        "swap_total_kb": telemetry.get("memory").and_then(|m| m.get("swap_total_kb")),
+        "disks": telemetry.get("disks"),
+    })
+}
+
+/// Await a domain handler and flatten its JSON (or any) response into a tool
+/// result. Non-2xx statuses become tool-level errors so the caller still sees
+/// the handler's message.
+pub(super) async fn respond<R, F>(handler: F) -> CallToolResult
+where
+    F: std::future::Future<Output = R>,
+    R: IntoResponse,
+{
+    let response = handler.await.into_response();
+    let status = response.status();
+    let bytes = match to_bytes(response.into_body(), 24 * 1024 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(e) => return tool_error(format!("failed to read handler response: {e}")),
+    };
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        serde_json::Value::String(String::from_utf8_lossy(&bytes).into_owned())
+    });
+    if status.is_success() {
+        CallToolResult::structured(value)
+    } else {
+        CallToolResult::structured_error(value)
+    }
+}
+
+/// The scope required to *see* and *call* each tool. `None` means any
+/// authenticated token. Read-only tools fall through to `read`.
+pub(super) fn required_scope(tool: &str) -> Option<&'static str> {
+    Some(match tool {
+        // File-system surface.
+        "list_directory" | "read_file" | "search_files" | "write_file" | "patch_file"
+        | "make_directory" | "move_path" | "delete_path" | "bulk_delete" | "chmod_path"
+        | "compress_paths" | "extract_archive" => "files",
+        // Mutating infrastructure: containers, services, deploys, cron, backups, tunnels.
+        "compose_up"
+        | "pull_image"
+        | "create_container"
+        | "container_action"
+        | "service_action"
+        | "create_deploy_pipeline"
+        | "trigger_deploy"
+        | "delete_deploy_pipeline"
+        | "create_cron_job"
+        | "run_cron_job"
+        | "delete_cron_job"
+        | "create_backup"
+        | "delete_backup"
+        | "refresh_package_index"
+        | "publish_tunnel_route"
+        | "delete_tunnel_route"
+        | "delete_stack"
+        | "prune_images"
+        | "delete_image"
+        | "delete_volume"
+        | "delete_network"
+        | "save_tunnel_config"
+        | "test_tunnel"
+        | "create_database"
+        | "drop_database"
+        | "create_db_user"
+        | "drop_db_user"
+        | "kill_db_query"
+        | "export_migration_bundle"
+        | "append_runbook_note"
+        | "undo_change"
+        | "set_stack_env"
+        | "publish_stack_site" => "deploy",
+        // Guarded shell & async jobs.
+        "run_command" | "start_job" | "kill_job" | "batch_exec" => "exec",
+        // Host-level hazards.
+        "system_power" | "signal_process" | "apply_firewall_rule" | "ban_ip" | "unban_ip" => {
+            "admin"
+        }
+        // Identity probe: any authenticated token.
+        "whoami" => return None,
+        // Everything else is a read.
+        _ => "read",
+    })
+}

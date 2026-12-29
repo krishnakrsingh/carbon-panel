@@ -20,7 +20,10 @@ pub mod policy;
 pub mod rest;
 pub mod runbook;
 pub mod tokens;
+#[macro_use]
+mod tools_support;
 pub mod tools;
+mod tools_inputs;
 pub mod undo;
 
 pub use tokens::{ApiToken, TokenStore, SCOPES};
