@@ -1100,7 +1100,7 @@ pub async fn run_query(
             let cmd = if db_arg.is_empty() {
                 MYSQL_PW_SNIPPET.to_string()
             } else {
-                format!("{MYSQL_PW_SNIPPET} -D \"{db_arg}\"")
+                format!("{MYSQL_PW_SNIPPET} -D \"$1\"")
             };
             // Read-only mode: run inside a read-only transaction and roll
             // back. Multi-statement input was already rejected above.
@@ -1109,10 +1109,12 @@ pub async fn run_query(
             } else {
                 format!("START TRANSACTION READ ONLY;\n{sql};\nROLLBACK;\n")
             };
-            (
-                vec!["sh".into(), "-c".into(), cmd],
-                payload.into_bytes(),
-            )
+            let args = if db_arg.is_empty() {
+                vec!["sh".into(), "-c".into(), cmd]
+            } else {
+                vec!["sh".into(), "-c".into(), cmd, "sh".into(), db_arg.to_string()]
+            };
+            (args, payload.into_bytes())
         }
         _ => {
             return (

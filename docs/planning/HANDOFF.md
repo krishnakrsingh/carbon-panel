@@ -166,3 +166,41 @@ by appending.
   Appended ADR-010 to `DECISIONS.md`.
 - **Next:** Phase C — `core/{time,error,validate}.rs`, `store::update` /
   `Repository`, and `app::AppState`.
+
+---
+
+## 2026-12-29 — Session 8 (Phases C–G remediation completed)
+
+- **Phase C (`1c94a34`):** Added `core/{time,error,validate}.rs`,
+  `core::exec::run_bounded_opts`, `store::state_db::{update, Repository}`,
+  and `app::state::AppState` wired through `main.rs` and `app/router.rs`.
+- **Phase D (`a1f9561`, `ab42151`, `a580ee9`):**
+  - Replaced all 19 duplicate `fn now_secs()` (`18 → 0`).
+  - Removed all 42 `main.rs` legacy shims (`42 → 0`), rewriting 696 imports
+    to canonical `crate::core/platform/store/features` paths.
+  - Replaced all 8 wildcard `pub use *` globs in `containers/mod.rs` with
+    explicit re-exports (`8 → 0`).
+- **Phase E (`89232d0`):** Untracked 104 files in `carbon-ui/dist/`, expanded
+  `vite.config.ts` dev proxy (`/api` WS, `/mcp`, health, `/status`), moved
+  `@types/qrcode` to `devDependencies`, added History API routing
+  (`app/router.ts`), `app/nav.ts`, `app/useTelemetryStream.ts`,
+  `app/ErrorBoundary.tsx`, typed `ApiError`, stopped refetching
+  notifications/hosts on every page switch, upgraded `TerminalPage.tsx`
+  (`ResizeObserver`, closeable tabs, error fallback), and added vitest tests
+  (`router.test.ts`, `api.test.ts` — 6/6 passed).
+- **Phase F & G (this commit):** Added `npm test`,
+  `route_inventory.py --check-contract`, and `check_boundaries.py` to CI
+  (`.github/workflows/build.yml`); hardened `db_ops.rs` SQL query runner to
+  pass `db_arg` via positional `"$1"`; added router contract tests (`livez`,
+  JSON 404 on `/api`/`/mcp`/`/ws`, SPA `no-store` fallback); updated
+  `docs/ARCHITECTURE.md`, `docs/DEVELOPMENT.md`, `docs/COMPETITIVE.md`,
+  `docs/GAP_TRACKER.md` (count 19, fixed paths), `carbon-server/README.md`,
+  and `carbon-ui/README.md`.
+- **Remaining ratcheted debt (tracked in `baseline/boundaries.json`):**
+  `rust_files_over_700_loc: 14`, `feature_static_globals: 19`,
+  `command_new_outside_exec_platform: 112`, `raw_error_json_literals: 549`,
+  `ui_explicit_any: 396`, `ui_direct_page_api_calls: 251`.
+- **Verification:** `cargo fmt --check` ✓ · `cargo clippy --locked --all-targets -- -D warnings` ✓ ·
+  `cargo test --locked` **183 passed** ✓ · `npm test` **6 passed** ✓ ·
+  `npm run build` ✓ · `route_inventory.py --check-contract` ✓ ·
+  `check_boundaries.py` ✓.

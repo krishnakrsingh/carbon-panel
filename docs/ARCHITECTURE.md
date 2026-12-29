@@ -2,31 +2,44 @@
 
 ## Process model
 
-`carbon` is one Tokio/Axum process. On startup it loads the config from `CARBON_CONFIG_DIR` (default `/etc/carbon-panel`), parses `CARBON_BIND` (or the configured bind; loopback in first-run setup mode), spawns background loops, installs the MCP state, and serves the router with `ConnectInfo` for IP allowlisting and rate limiting.
+`carbon` is one Tokio/Axum process. `src/main.rs` is bootstrap-only: it runs CLI subcommands (`app::cli`), loads `AuthState`, resolves the bind address (loopback `127.0.0.1:18080` in first-run setup mode), spawns background tasks (`app::tasks::spawn_all`), constructs `McpState` and `app::state::AppState`, and serves `app::router::build(state)` with `ConnectInfo`.
 
 Background tasks: cron scheduler, metrics sampler, notification rule checker, backup policy scheduler, ACME renewer, and uptime monitor loop.
 
+## Backend layout (`carbon-server/src/`)
+
+- `app/` — composition & lifecycle: `cli`, `health`, `middleware`, `router`, `state` (`AppState`), `static_ui`, `tasks`.
+- `core/` — feature-agnostic kernel: `error` (`CarbonError`), `exec` (bounded runner + UTF-8-safe truncation), `log` (structured JSON stderr), `time` (single `now_secs`/`now_millis`), `validate`.
+- `platform/` — OS adapters: `paths` (env-overridable dirs, atomic `0600` writes, `flock`), `distro` (apt/dnf/yum/apk + firewall detection), `docker_client` (raw Unix socket HTTP + stream framing).
+- `store/` — persistence: `state_db` (ACID embedded `redb` store with JSON mirrors, `update()` write lock + `Repository<T>`).
+- `features/` — vertical slices, each owning its own `router()`: `backups`, `catalog`, `containers`, `databases`, `deploys`, `edge`, `host`, `identity`, `mcp`, `observability`, `security`, `sites`.
+
+All legacy `main.rs` re-export shims have been removed; cross-module imports use canonical `crate::core::`, `crate::platform::`, `crate::store::`, and `crate::features::` paths.
+
 ## Request flow
 
-1. `security_headers` middleware applies CSP, HSTS and frame options to every response.
-2. Public routes (`/livez`, `/healthz`, `/status`, `/api/auth/setup`, `/api/auth/login`, webhook, MCP/OAuth discovery) are registered on the outer router.
-3. `protected` router holds all authenticated REST endpoints and the operator MCP token API, wrapped in `auth::require_auth` via `route_layer`:
-   - CSRF origin check,
-   - optional IP/CIDR allowlist,
-   - `HttpOnly` HMAC-signed `carbon_session` cookie verification.
-4. Unmatched paths go to `ui::static_handler`. Unknown `/api/*`, `/mcp/*`, and `/ws/*` paths return JSON `404` instead of the SPA shell; everything else serves embedded files from `carbon-ui/dist` with an `index.html` fallback for client-side routes.
+1. `app::middleware::security_headers` applies CSP, HSTS (when secure), and frame/sniffing protections.
+2. Public routes (`/livez`, `/healthz`, `/readyz`, `/status`, `/api/auth/setup`, `/api/auth/login`, deploy webhook, MCP/OAuth discovery) mount on the outer router.
+3. Protected routes from every feature `router()` + `mcp::rest_router` mount behind `identity::auth::require_auth` (CSRF origin check, optional IP/CIDR allowlist, `HttpOnly` HMAC-signed `carbon_session` cookie).
+4. Unmatched paths fall through to `app::static_ui::static_handler`: unknown `/api`, `/mcp`, and `/ws/*` paths return JSON `404`; content-hashed `assets/*` return `public, max-age=31536000, immutable`; unhashed static files revalidate; `index.html` returns `no-store` for SPA History API routing.
 
-## Frontend
+## Frontend (`carbon-ui/src/`)
 
-React 19 + TypeScript SPA built with Vite and Tailwind CSS v4; `dist/` is embedded into the binary with `rust-embed` so the deployed surface is a single static binary. Live telemetry uses SSE, container logs/journal/terminal use WebSockets, and all other operations use JSON REST calls through `src/lib/api.ts`. A service worker (`public/sw.js`) caches content-hashed assets but always fetches the HTML shell and API responses from the network.
+React 19 + TypeScript SPA built with Vite and Tailwind CSS v4. `carbon-ui/dist/` is **untracked** and built fresh in CI and source installs before `cargo build` embeds it via `rust-embed`.
+
+- `app/` — `nav.ts`, `router.ts` (History API URL routing), `useTelemetryStream.ts` (SSE), `ErrorBoundary.tsx`.
+- `shared/api/errors.ts` — typed `ApiError`.
+- `lib/api.ts` — JSON/text fetch wrapper with CSRF header and 401 session-expiry hook.
+- `components/` — shared UI primitives, auth screens, CodeMirror editor, app logos.
+- `pages/` — lazy-loaded route chunks (including `TerminalPage` with `ResizeObserver`, closeable tabs, and vendored xterm.js).
 
 ## State & security boundaries
 
-- **Config/state:** `0600` JSON files under `CARBON_CONFIG_DIR` (auth config, MCP tokens, deploy/cron/backup registries, activity log). Bulk data (compose stacks, backups, site docroots) lives under `CARBON_DATA_DIR` or `$HOME/server-data`.
-- **Secrets:** Argon2id password hashes, HMAC session secret, TOTP secret, and hashed single-use recovery codes. Compose `.env` files are write-only (`0600`) and never echoed through the API.
-- **Sandboxing:** file operations reject traversal and protected roots; process signals refuse PID ≤ 2 and core daemons; MCP command execution is bounded by timeout, output cap, and a concurrency semaphore; firewall edits support dry-run and an SSH lockout guard.
-- **First-run:** without `CARBON_ADMIN_PASSWORD` the panel binds to `127.0.0.1:18080` with a one-time setup token in the journal; setup locks permanently once initialized.
+- **Primary store:** `<CARBON_CONFIG_DIR>/state.redb` (pre-created `0600` on Unix) with best-effort `0600` JSON mirrors for rollback and migration tooling.
+- **Secrets:** Argon2id password hashes, HMAC session secret, TOTP secret, hashed single-use recovery codes, write-only Compose `.env` (`0600`).
+- **Sandboxing:** path traversal and protected-root checks (including root `/` and `CARBON_CONFIG_DIR`), UTF-8-safe bounded subprocess output, PID/daemon signal guards, MCP concurrency/timeout/rate limits, firewall dry-run + SSH lockout guard.
+- **Contract & boundary gates:** `scripts/route_inventory.py --check-contract` enforces the frozen API/MCP contract (`docs/planning/baseline/CONTRACT.md`), and `scripts/check_boundaries.py` ratchets structural debt (`docs/planning/baseline/boundaries.json`).
 
 ## External integrations
 
-Docker Engine via `/var/run/docker.sock`, systemd/journald, Nginx, `apt`/`dpkg`, `iptables`, `fail2ban-client`, `rclone`, `cloudflared`/Cloudflare API, Let's Encrypt ACME v2 (HTTP-01 / DNS-01), and GitHub Releases (version check and verified self-update).
+Docker Engine (`/var/run/docker.sock`), systemd/journald, Nginx, `apt`/`dnf`/`yum`/`apk`, `iptables`/`nft`/`ufw`/`firewalld`, `fail2ban-client`, `rclone`, `cloudflared`/Cloudflare API, Let's Encrypt ACME v2 (HTTP-01 / DNS-01), and GitHub Releases.

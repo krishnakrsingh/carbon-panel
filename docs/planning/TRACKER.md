@@ -1,17 +1,17 @@
 # Tracker — Live Status Board
 
 **Last updated:** 2026-12-29 · **Branch:** `refactor/module-based-reorg`
-**Currently:** Phase A (stabilize + bug fixes) & Phase B (contract/structure split + boundary ratchet) · **Updated by:** every session, in the same commit as the work (see README.md protocol).
+**Currently:** Phases A–G remediation baseline complete (green, ratcheted) · **Updated by:** every session, in the same commit as the work (see README.md protocol).
 
 ## Current position
 
 | | |
 |---|---|
-| Active phase | **Phase A/B → Phase C (`core/` kernel + real `AppState`) per ADR-010** |
-| Active task | Phase A/B verification |
-| Next task | Phase C — `core/{time,error,validate}.rs`, `store::update`/`Repository`, `app/state.rs` |
+| Active phase | **Phases A–G core remediation DONE** |
+| Active task | none |
+| Next follow-up | Ratchet down remaining debt (`rust_files_over_700_loc: 14`, `feature_static_globals: 19`, `command_new_outside_exec_platform: 112`, `raw_error_json_literals: 549`, `ui_explicit_any: 396`, `ui_direct_page_api_calls: 251`) one feature at a time |
 | Blockers | none |
-| Tree state | fixing `files.rs::normalize_for_protected("/")` (real bug found on Windows test run); 175/176 passed prior |
+| Tree state | green — **183 Rust tests**, **6 UI tests**, clippy `-D warnings` ✓, tsc/vite build ✓, contract ✓, boundary ratchet ✓ |
 
 > **Next exact step:** E3.2 🔴 deploys split. Slice `features/deploys/pipelines.rs`
 > by section (inventory its fns first): pure helpers (ports/preview/webhook-parse)

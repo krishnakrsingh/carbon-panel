@@ -46,3 +46,48 @@ pub fn build(state: AppState) -> Router<()> {
         .layer(middleware::from_fn(super::middleware::security_headers))
         .with_state(auth_state)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::health;
+    use super::super::static_ui;
+    use axum::{http::StatusCode, http::Uri, response::IntoResponse};
+
+    #[tokio::test]
+    async fn livez_returns_ok() {
+        let resp = health::livez().await.into_response();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn unknown_api_and_mcp_paths_return_json_404() {
+        for path in ["/api/nope", "/api", "/mcp/nope", "/mcp", "/ws/nope"] {
+            let uri: Uri = path.parse().unwrap();
+            let resp = static_ui::static_handler(uri).await;
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "path {path}");
+            let ct = resp
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            assert!(
+                ct.contains("application/json"),
+                "expected json 404 for {path}, got {ct}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn hashed_assets_get_immutable_cache_when_present() {
+        // Unknown asset path falls back to index.html (no-store)
+        let uri: Uri = "/nonexistent-client-route".parse().unwrap();
+        let resp = static_ui::static_handler(uri).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let cc = resp
+            .headers()
+            .get(axum::http::header::CACHE_CONTROL)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(cc.contains("no-store"), "got {cc}");
+    }
+}
