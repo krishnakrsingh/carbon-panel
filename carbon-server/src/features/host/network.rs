@@ -58,7 +58,7 @@ pub async fn list_ports() -> Json<Vec<ListeningPort>> {
 }
 
 pub async fn get_firewall() -> Json<serde_json::Value> {
-    let engine = crate::distro::detect_firewall();
+    let engine = crate::platform::distro::detect_firewall();
     let out = tokio::task::spawn_blocking(move || {
         let status = Command::new("systemctl")
             .args(["is-active", "carbon-firewall"])
@@ -68,7 +68,7 @@ pub async fn get_firewall() -> Json<serde_json::Value> {
             .unwrap_or_else(|| "unknown".to_string());
 
         let (rules, note) = match engine {
-            crate::distro::FirewallEngine::Iptables => {
+            crate::platform::distro::FirewallEngine::Iptables => {
                 match Command::new("iptables")
                     .args(["-L", "-n", "-v", "--line-numbers"])
                     .output()
@@ -88,7 +88,7 @@ pub async fn get_firewall() -> Json<serde_json::Value> {
                     Err(_) => (String::new(), "iptables not found.".to_string()),
                 }
             }
-            crate::distro::FirewallEngine::Nftables => {
+            crate::platform::distro::FirewallEngine::Nftables => {
                 match Command::new("nft").args(["list", "table", "inet", "carbon_panel"]).output() {
                     Ok(o) if o.status.success() => {
                         (String::from_utf8_lossy(&o.stdout).to_string(), String::new())
@@ -105,13 +105,13 @@ pub async fn get_firewall() -> Json<serde_json::Value> {
                     Err(_) => (String::new(), "nft not found.".to_string()),
                 }
             }
-            crate::distro::FirewallEngine::Ufw => {
+            crate::platform::distro::FirewallEngine::Ufw => {
                 match Command::new("ufw").args(["status", "verbose"]).output() {
                     Ok(o) => (String::from_utf8_lossy(&o.stdout).to_string(), String::new()),
                     Err(_) => (String::new(), "ufw not found.".to_string()),
                 }
             }
-            crate::distro::FirewallEngine::Firewalld => {
+            crate::platform::distro::FirewallEngine::Firewalld => {
                 match Command::new("firewall-cmd").args(["--list-all"]).output() {
                     Ok(o) if o.status.success() => {
                         (String::from_utf8_lossy(&o.stdout).to_string(), String::new())
@@ -123,7 +123,7 @@ pub async fn get_firewall() -> Json<serde_json::Value> {
                     Err(_) => (String::new(), "firewall-cmd not found.".to_string()),
                 }
             }
-            crate::distro::FirewallEngine::None => (
+            crate::platform::distro::FirewallEngine::None => (
                 String::new(),
                 "No supported firewall engine detected (iptables/nftables/ufw/firewalld).".to_string(),
             ),
@@ -142,7 +142,7 @@ pub async fn get_firewall() -> Json<serde_json::Value> {
             "note": note,
             "script": script,
             "engine": engine,
-            "editable": engine != crate::distro::FirewallEngine::None,
+            "editable": engine != crate::platform::distro::FirewallEngine::None,
         })),
         Err(e) => Json(serde_json::json!({ "error": e.to_string() })),
     }
@@ -576,8 +576,8 @@ fn flatten_commands(cmds: &[Vec<String>]) -> Vec<String> {
 }
 
 pub async fn apply_firewall_rule(Json(body): Json<FirewallRuleBody>) -> impl IntoResponse {
-    let engine = crate::distro::detect_firewall();
-    use crate::distro::FirewallEngine;
+    let engine = crate::platform::distro::detect_firewall();
+    use crate::platform::distro::FirewallEngine;
     if engine == FirewallEngine::None {
         return (
             StatusCode::NOT_IMPLEMENTED,
@@ -666,7 +666,7 @@ async fn finish_engine_run(
 ) -> axum::response::Response<axum::body::Body> {
     for cmd in &commands {
         let (prog, rest) = cmd.split_first().expect("non-empty command");
-        match crate::docker::run_bounded(prog, rest, 30).await {
+        match crate::features::containers::run_bounded(prog, rest, 30).await {
             Ok((true, _, _)) => {}
             Ok((false, _, stderr)) => {
                 return (
@@ -684,7 +684,7 @@ async fn finish_engine_run(
             }
         }
     }
-    crate::activity::record(
+    crate::features::observability::activity::record(
         "firewall",
         &format!(
             "{engine_label} {} {}/{} dport {}{}",
@@ -722,7 +722,7 @@ async fn apply_nft(
         let adds = build_nft_add_commands(spec);
         for (i, cmd) in adds.iter().enumerate() {
             let (prog, rest) = cmd.split_first().expect("non-empty command");
-            match crate::docker::run_bounded(prog, rest, 15).await {
+            match crate::features::containers::run_bounded(prog, rest, 15).await {
                 Ok((true, _, _)) => {}
                 Ok((false, _, stderr))
                     if i < 2
@@ -747,7 +747,7 @@ async fn apply_nft(
                 }
             }
         }
-        crate::activity::record(
+        crate::features::observability::activity::record(
             "firewall",
             &format!(
                 "nftables add {}/{} dport {}{}",
@@ -777,17 +777,18 @@ async fn apply_nft(
             .iter()
             .map(|s| s.to_string())
             .collect();
-        let (lst, stdout, _stderr) = match crate::docker::run_bounded("nft", &list_args, 15).await {
-            Ok((true, o, _)) => (true, o, String::new()),
-            Ok((false, _, e)) => (false, String::new(), e),
-            Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": e, "engine": "nftables" })),
-                )
-                    .into_response();
-            }
-        };
+        let (lst, stdout, _stderr) =
+            match crate::features::containers::run_bounded("nft", &list_args, 15).await {
+                Ok((true, o, _)) => (true, o, String::new()),
+                Ok((false, _, e)) => (false, String::new(), e),
+                Err(e) => {
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(serde_json::json!({ "error": e, "engine": "nftables" })),
+                    )
+                        .into_response();
+                }
+            };
         if !lst {
             return (
                 StatusCode::NOT_FOUND,
@@ -828,9 +829,9 @@ async fn apply_iptables(
     body: &FirewallRuleBody,
     args: &[String],
 ) -> axum::response::Response<axum::body::Body> {
-    match crate::docker::run_bounded("iptables", args, 15).await {
+    match crate::features::containers::run_bounded("iptables", args, 15).await {
         Ok((true, _, _)) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "firewall",
                 &format!(
                     "iptables {} {} dport {}{}",

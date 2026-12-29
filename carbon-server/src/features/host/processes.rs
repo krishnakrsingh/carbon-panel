@@ -183,7 +183,7 @@ pub async fn signal_process(
     let flag = format!("-{sig}");
     match Command::new("kill").args([&flag, &pid.to_string()]).output() {
         Ok(o) if o.status.success() => {
-            crate::activity::record("process", &format!("SIG{sig} PID {pid} ({comm})"), "ok");
+            crate::features::observability::activity::record("process", &format!("SIG{sig} PID {pid} ({comm})"), "ok");
             (StatusCode::OK, Json(serde_json::json!({ "status": "sent", "pid": pid, "signal": sig }))).into_response()
         }
         Ok(o) => (

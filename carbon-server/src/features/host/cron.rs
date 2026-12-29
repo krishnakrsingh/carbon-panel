@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 /// Path to the persisted cron jobs (`<config-dir>/crons.json`).
 fn cron_path() -> std::path::PathBuf {
-    crate::paths::config_file("crons.json")
+    crate::platform::paths::config_file("crons.json")
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -60,11 +60,11 @@ pub struct UpdateCronRequest {
 use crate::core::time::now_secs;
 
 pub fn load_jobs() -> Vec<CronJob> {
-    crate::state_db::load("crons", &cron_path()).unwrap_or_default()
+    crate::store::state_db::load("crons", &cron_path()).unwrap_or_default()
 }
 
 fn save_jobs(jobs: &[CronJob]) -> Result<(), String> {
-    crate::state_db::save("crons", &cron_path(), &jobs.to_vec())
+    crate::store::state_db::save("crons", &cron_path(), &jobs.to_vec())
 }
 
 /// Maximum wall-clock time for one cron execution; the child is killed
@@ -190,7 +190,7 @@ pub async fn create_cron(Json(body): Json<CreateCronRequest>) -> impl IntoRespon
             .into_response();
     }
     let job = CronJob {
-        id: crate::auth::random_hex(6),
+        id: crate::features::identity::auth::random_hex(6),
         name: body.name.trim().to_string(),
         command: body.command,
         interval_mins: body.interval_mins.clamp(1, CRON_MAX_INTERVAL_MINS),

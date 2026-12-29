@@ -43,15 +43,15 @@ pub struct CustomTemplate {
 }
 
 fn custom_templates_path() -> std::path::PathBuf {
-    crate::paths::config_file("custom_templates.json")
+    crate::platform::paths::config_file("custom_templates.json")
 }
 
 fn load_custom_templates() -> Vec<CustomTemplate> {
-    crate::state_db::load("custom-templates", &custom_templates_path()).unwrap_or_default()
+    crate::store::state_db::load("custom-templates", &custom_templates_path()).unwrap_or_default()
 }
 
 fn save_custom_templates(list: &[CustomTemplate]) -> Result<(), String> {
-    crate::state_db::save("custom-templates", &custom_templates_path(), &list.to_vec())
+    crate::store::state_db::save("custom-templates", &custom_templates_path(), &list.to_vec())
 }
 
 fn slugify(s: &str) -> String {

@@ -43,7 +43,10 @@ pub fn start_job(command: String, cwd: String) -> Result<JobSnapshot, String> {
         return Err("command is required".into());
     }
     let cwd_path = Path::new(&cwd);
-    if !cwd_path.is_absolute() || !crate::files::is_safe_path(cwd_path) || !cwd_path.is_dir() {
+    if !cwd_path.is_absolute()
+        || !crate::features::host::files::is_safe_path(cwd_path)
+        || !cwd_path.is_dir()
+    {
         return Err(format!("invalid working directory: {cwd}"));
     }
     let id = format!(

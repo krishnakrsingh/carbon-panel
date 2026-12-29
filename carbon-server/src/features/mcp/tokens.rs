@@ -13,11 +13,11 @@ use std::{
     time::{Instant, UNIX_EPOCH},
 };
 
-use crate::auth::{constant_time_eq, random_hex};
+use crate::features::identity::auth::{constant_time_eq, random_hex};
 
 /// Path to the persisted MCP bearer tokens (`<config-dir>/mcp-tokens.json`).
 fn tokens_path() -> std::path::PathBuf {
-    crate::paths::config_file("mcp-tokens.json")
+    crate::platform::paths::config_file("mcp-tokens.json")
 }
 
 /// Prefix on every minted token so they are identifiable in logs and secrets
@@ -144,7 +144,7 @@ impl TokenStore {
         let list = match read_tokens() {
             Ok(v) => v,
             Err(e) => {
-                crate::log::error("mcp.tokens", &format!("{e} — failing closed with empty active list; refusing to overwrite until fixed"));
+                crate::core::log::error("mcp.tokens", &format!("{e} — failing closed with empty active list; refusing to overwrite until fixed"));
                 Vec::new()
             }
         };
@@ -169,7 +169,7 @@ impl TokenStore {
                 *self.stamp.lock().unwrap_or_else(|e| e.into_inner()) = current;
             }
             Err(e) => {
-                crate::log::error(
+                crate::core::log::error(
                     "mcp.tokens",
                     &format!("{e} — keeping last known in-memory state"),
                 );
@@ -183,7 +183,7 @@ impl TokenStore {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-        crate::paths::atomic_write(&path, json).map_err(|e| e.to_string())?;
+        crate::platform::paths::atomic_write(&path, json).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -229,7 +229,7 @@ impl TokenStore {
             require_approval,
         };
 
-        crate::paths::with_file_lock(&tokens_path(), || {
+        crate::platform::paths::with_file_lock(&tokens_path(), || {
             let mut list = read_tokens()?;
             if list.iter().filter(|t| !t.revoked).count() >= 100 {
                 return Err(
@@ -247,7 +247,7 @@ impl TokenStore {
 
     /// Mark a token revoked. Returns `false` when the id is unknown.
     pub fn revoke(&self, id: &str) -> Result<bool, String> {
-        crate::paths::with_file_lock(&tokens_path(), || {
+        crate::platform::paths::with_file_lock(&tokens_path(), || {
             let mut list = read_tokens()?;
             let mut found = false;
             if let Some(token) = list.iter_mut().find(|t| t.id == id) {
@@ -289,7 +289,7 @@ impl TokenStore {
             *flush = Instant::now();
             let id = record.id.clone();
             let last_used = record.last_used_epoch;
-            let _ = crate::paths::with_file_lock(&tokens_path(), || {
+            let _ = crate::platform::paths::with_file_lock(&tokens_path(), || {
                 let mut disk = read_tokens()?;
                 if let Some(t) = disk.iter_mut().find(|t| t.id == id) {
                     if last_used > t.last_used_epoch {

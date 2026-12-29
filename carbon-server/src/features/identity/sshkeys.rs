@@ -32,7 +32,7 @@ pub struct SshKey {
 }
 
 pub fn ssh_dir() -> PathBuf {
-    let home = crate::paths::default_home_string();
+    let home = crate::platform::paths::default_home_string();
     PathBuf::from(home).join(".ssh")
 }
 
@@ -206,7 +206,7 @@ fn write_keys(content: &str) -> Result<(), String> {
         let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
     }
     let path = authorized_keys_path();
-    crate::paths::atomic_write(&path, content).map_err(|e| e.to_string())?;
+    crate::platform::paths::atomic_write(&path, content).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -227,7 +227,7 @@ pub struct AddKeyBody {
 pub async fn post_key(Json(body): Json<AddKeyBody>) -> impl IntoResponse {
     match add_key(&read_keys(), &body.key_line).and_then(|c| write_keys(&c).map(|_| c)) {
         Ok(_) => {
-            crate::activity::record("ssh", "added authorized key", "ok");
+            crate::features::observability::activity::record("ssh", "added authorized key", "ok");
             (
                 StatusCode::OK,
                 Json(serde_json::json!({ "status": "ok", "keys": list_keys(&read_keys()) })),
@@ -250,7 +250,7 @@ pub struct RemoveKeyBody {
 pub async fn remove_key_handler(Json(body): Json<RemoveKeyBody>) -> impl IntoResponse {
     match remove_key(&read_keys(), &body.key_blob).and_then(|c| write_keys(&c).map(|_| c)) {
         Ok(_) => {
-            crate::activity::record("ssh", "removed authorized key", "ok");
+            crate::features::observability::activity::record("ssh", "removed authorized key", "ok");
             (
                 StatusCode::OK,
                 Json(serde_json::json!({ "status": "ok", "keys": list_keys(&read_keys()) })),

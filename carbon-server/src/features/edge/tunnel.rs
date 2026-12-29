@@ -4,7 +4,7 @@ use std::{fs, process::Command};
 
 /// Path to the persisted Cloudflare Tunnel config (`<config-dir>/cloudflare.json`).
 fn cf_config_path() -> std::path::PathBuf {
-    crate::paths::config_file("cloudflare.json")
+    crate::platform::paths::config_file("cloudflare.json")
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -113,11 +113,11 @@ fn cf_token_request(
 }
 
 pub(crate) fn load_cf_config() -> Option<CloudflareConfig> {
-    crate::state_db::load("cloudflare", &cf_config_path())
+    crate::store::state_db::load("cloudflare", &cf_config_path())
 }
 
 fn save_cf_config(cfg: &CloudflareConfig) -> Result<(), String> {
-    crate::state_db::save("cloudflare", &cf_config_path(), cfg)
+    crate::store::state_db::save("cloudflare", &cf_config_path(), cfg)
 }
 
 pub(crate) fn cf_request(
@@ -652,7 +652,10 @@ fn ensure_cloudflared_installed() -> Result<(), String> {
     })?;
     use sha2::{Digest, Sha256};
     let actual_sha = hex::encode(Sha256::digest(&bytes));
-    if !crate::auth::constant_time_eq(actual_sha.as_bytes(), expected_sha.as_bytes()) {
+    if !crate::features::identity::auth::constant_time_eq(
+        actual_sha.as_bytes(),
+        expected_sha.as_bytes(),
+    ) {
         let _ = fs::remove_file(tmp);
         return Err(format!(
             "cloudflared SHA-256 mismatch (expected {expected_sha}, got {actual_sha}); aborting install"
@@ -729,8 +732,8 @@ pub fn bootstrap_blocking(req: BootstrapRequest) -> Result<serde_json::Value, St
         .ok_or_else(|| "Cloudflare did not return a tunnel run token".to_string())?;
 
     // Write tunnel run token to a 0600 env file (never in systemd ExecStart argv).
-    let env_path = crate::paths::config_file("cloudflared.env");
-    crate::paths::atomic_write(&env_path, format!("TUNNEL_TOKEN={run_token}\n"))?;
+    let env_path = crate::platform::paths::config_file("cloudflared.env");
+    crate::platform::paths::atomic_write(&env_path, format!("TUNNEL_TOKEN={run_token}\n"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -741,7 +744,7 @@ pub fn bootstrap_blocking(req: BootstrapRequest) -> Result<serde_json::Value, St
         "[Unit]\nDescription=Cloudflare Tunnel (Carbon Panel)\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nEnvironmentFile={}\nExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate run\nRestart=on-failure\nRestartSec=3\n\n[Install]\nWantedBy=multi-user.target\n",
         env_path.display()
     );
-    crate::paths::atomic_write(
+    crate::platform::paths::atomic_write(
         std::path::Path::new("/etc/systemd/system/cloudflared.service"),
         unit,
     )?;
@@ -841,7 +844,7 @@ pub fn bootstrap_blocking(req: BootstrapRequest) -> Result<serde_json::Value, St
         panel_url = Some(format!("https://{host}"));
     }
 
-    crate::activity::record(
+    crate::features::observability::activity::record(
         "tunnel.bootstrap",
         &format!("bootstrapped cloudflared tunnel {tunnel_id} on {zone_name}"),
         "ok",
@@ -858,7 +861,7 @@ pub fn bootstrap_blocking(req: BootstrapRequest) -> Result<serde_json::Value, St
 /// `POST /api/tunnels/bootstrap` — 1-click install `cloudflared`, create/reuse
 /// tunnel, configure `0600` systemd unit, and optionally expose the panel.
 pub async fn bootstrap(
-    axum::extract::State(auth): axum::extract::State<crate::auth::AuthState>,
+    axum::extract::State(auth): axum::extract::State<crate::features::identity::auth::AuthState>,
     Json(req): Json<BootstrapRequest>,
 ) -> impl IntoResponse {
     let res = tokio::task::spawn_blocking(move || bootstrap_blocking(req))
@@ -875,7 +878,7 @@ pub async fn bootstrap(
             if let Some(pu) = data.get("panel_url").and_then(|v| v.as_str()) {
                 cfg.public_url = Some(pu.to_string());
             }
-            if crate::auth::save_config(&cfg).is_ok() {
+            if crate::features::identity::auth::save_config(&cfg).is_ok() {
                 *auth.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
             }
             (StatusCode::OK, Json(data)).into_response()
@@ -899,7 +902,7 @@ pub async fn list_quick_tunnels() -> impl IntoResponse {
 /// `POST /api/tunnels/quick` — spawn a temporary zero-account preview URL.
 pub async fn start_quick_tunnel(Json(req): Json<QuickTunnelRequest>) -> impl IntoResponse {
     let service = req.service.trim().to_string();
-    if !crate::sites::is_valid_proxy_target(&service) {
+    if !crate::features::sites::vhosts::is_valid_proxy_target(&service) {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "service must be a valid http:// or https:// URL" })),
@@ -947,7 +950,7 @@ pub async fn start_quick_tunnel(Json(req): Json<QuickTunnelRequest>) -> impl Int
         };
         let pid = child.id();
         let entry = QuickTunnelEntry {
-            id: crate::auth::random_hex(6),
+            id: crate::features::identity::auth::random_hex(6),
             service,
             url,
             pid,
@@ -963,7 +966,7 @@ pub async fn start_quick_tunnel(Json(req): Json<QuickTunnelRequest>) -> impl Int
                 entry: entry.clone(),
                 child,
             });
-        crate::activity::record("tunnel.quick.start", &entry.url, "ok");
+        crate::features::observability::activity::record("tunnel.quick.start", &entry.url, "ok");
         Ok::<_, String>(entry)
     })
     .await
@@ -994,7 +997,7 @@ pub async fn stop_quick_tunnel(
     let mut proc = store.remove(idx);
     let _ = proc.child.kill();
     let _ = proc.child.wait();
-    crate::activity::record("tunnel.quick.stop", &proc.entry.url, "ok");
+    crate::features::observability::activity::record("tunnel.quick.stop", &proc.entry.url, "ok");
     (
         StatusCode::OK,
         Json(serde_json::json!({ "status": "stopped", "id": id })),

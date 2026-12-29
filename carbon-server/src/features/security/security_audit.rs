@@ -27,7 +27,9 @@ pub fn compute_score(findings: &[AuditFinding]) -> u32 {
     100u32.saturating_sub(deducted)
 }
 
-pub async fn run_audit(State(auth): State<crate::auth::AuthState>) -> impl IntoResponse {
+pub async fn run_audit(
+    State(auth): State<crate::features::identity::auth::AuthState>,
+) -> impl IntoResponse {
     let cfg = auth
         .config
         .lock()
@@ -83,7 +85,7 @@ pub async fn run_audit(State(auth): State<crate::auth::AuthState>) -> impl IntoR
     }
 
     // 3. WAF Enabled
-    let waf = crate::waf::load_config();
+    let waf = crate::features::security::waf::load_config();
     if waf.enabled {
         findings.push(AuditFinding {
             id: "waf",
@@ -111,7 +113,7 @@ pub async fn run_audit(State(auth): State<crate::auth::AuthState>) -> impl IntoR
     }
 
     // 4. SSH Password Auth
-    let ssh_cfg = crate::ssh_hardening::read_effective_summary();
+    let ssh_cfg = crate::features::security::ssh_hardening::read_effective_summary();
     if ssh_cfg.password_auth_disabled {
         findings.push(AuditFinding {
             id: "ssh_pw",
@@ -138,7 +140,7 @@ pub async fn run_audit(State(auth): State<crate::auth::AuthState>) -> impl IntoR
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let ok = fs::metadata(crate::auth::config_path())
+        let ok = fs::metadata(crate::features::identity::auth::config_path())
             .map(|m| (m.permissions().mode() & 0o777) == 0o600)
             .unwrap_or(false);
         findings.push(if ok {
@@ -188,7 +190,7 @@ pub async fn run_audit(State(auth): State<crate::auth::AuthState>) -> impl IntoR
     }
 
     let score = compute_score(&findings);
-    let _ = fs::metadata(crate::paths::config_dir());
+    let _ = fs::metadata(crate::platform::paths::config_dir());
     Json(serde_json::json!({
         "score": score,
         "grade": if score >= 90 { "A" } else if score >= 75 { "B" } else if score >= 55 { "C" } else { "D" },
@@ -198,15 +200,19 @@ pub async fn run_audit(State(auth): State<crate::auth::AuthState>) -> impl IntoR
 
 pub async fn apply_fix(
     AxumPath(id): AxumPath<String>,
-    State(auth): State<crate::auth::AuthState>,
+    State(auth): State<crate::features::identity::auth::AuthState>,
 ) -> impl IntoResponse {
     match id.as_str() {
         "waf" => {
-            let mut cfg = crate::waf::load_config();
+            let mut cfg = crate::features::security::waf::load_config();
             cfg.enabled = true;
-            match crate::waf::save_config(&cfg) {
+            match crate::features::security::waf::save_config(&cfg) {
                 Ok(_) => {
-                    crate::activity::record("security", "auto-enabled Nginx WAF", "ok");
+                    crate::features::observability::activity::record(
+                        "security",
+                        "auto-enabled Nginx WAF",
+                        "ok",
+                    );
                     (
                         StatusCode::OK,
                         Json(serde_json::json!({ "ok": true, "message": "WAF enabled. Apply rules in WAF tab to reload Nginx." })),
@@ -228,10 +234,10 @@ pub async fn apply_fix(
                 .clone();
             let port = cfg.bind.rsplit(':').next().unwrap_or("18080");
             cfg.bind = format!("127.0.0.1:{port}");
-            match crate::auth::save_config(&cfg) {
+            match crate::features::identity::auth::save_config(&cfg) {
                 Ok(_) => {
                     *auth.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
-                    crate::activity::record(
+                    crate::features::observability::activity::record(
                         "security",
                         &format!("restricted bind to {}", cfg.bind),
                         "ok",
@@ -253,7 +259,7 @@ pub async fn apply_fix(
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let p = crate::auth::config_path();
+                let p = crate::features::identity::auth::config_path();
                 match fs::set_permissions(&p, fs::Permissions::from_mode(0o600)) {
                     Ok(_) => (
                         StatusCode::OK,

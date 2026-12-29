@@ -6,9 +6,9 @@
 use axum::{middleware, routing::get, Router};
 
 use crate::app::state::AppState;
-use crate::auth;
-use crate::mcp;
-use crate::ui;
+use crate::app::static_ui as ui;
+use crate::features::identity::auth;
+use crate::features::mcp;
 
 pub fn build(state: AppState) -> Router<()> {
     let auth_state = state.auth;

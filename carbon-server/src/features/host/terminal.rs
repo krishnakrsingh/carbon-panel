@@ -86,7 +86,9 @@ async fn handle_terminal(mut socket: WebSocket) {
                 libc::close(slave_fd);
             }
             std::env::set_var("TERM", "xterm-256color");
-            let home = crate::paths::home_dir().to_string_lossy().into_owned();
+            let home = crate::platform::paths::home_dir()
+                .to_string_lossy()
+                .into_owned();
             std::env::set_var("HOME", &home);
             let _ = std::env::set_current_dir(&home);
             let shell = std::ffi::CString::new("/bin/bash").unwrap();

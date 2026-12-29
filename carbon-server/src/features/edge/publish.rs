@@ -5,7 +5,7 @@
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 
-use crate::auth::{AuthState, ExposureMode};
+use crate::features::identity::auth::{AuthState, ExposureMode};
 
 #[derive(Deserialize)]
 pub struct UnifiedPublishRequest {
@@ -52,7 +52,7 @@ pub async fn get_publish_info(State(auth): State<AuthState>) -> impl IntoRespons
     Json(PublishCapabilities {
         default_mode,
         cloudflare_enabled,
-        cf_configured: crate::tunnel::load_cf_config().is_some(),
+        cf_configured: crate::features::edge::tunnel::load_cf_config().is_some(),
         available_modes: available_modes(cloudflare_enabled),
     })
 }
@@ -81,7 +81,7 @@ pub async fn publish_with_mode(
 ) -> axum::response::Response {
     let mode = req.mode.unwrap_or(default_mode);
     let upstream = req.upstream_url.trim().to_string();
-    if !crate::sites::is_valid_proxy_target(&upstream) {
+    if !crate::features::sites::vhosts::is_valid_proxy_target(&upstream) {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "upstream_url must be a valid http:// or https:// URL" })),
@@ -97,7 +97,7 @@ pub async fn publish_with_mode(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| req.name.trim());
-            if !crate::sites::is_valid_domain(domain) {
+            if !crate::features::sites::vhosts::is_valid_domain(domain) {
                 return (
                     StatusCode::BAD_REQUEST,
                     Json(serde_json::json!({ "error": "a valid domain is required for direct mode" })),
@@ -108,15 +108,19 @@ pub async fn publish_with_mode(
             // every blue/green upstream flip and every redeploy with
             // auto-publish — must update the existing site's upstream
             // instead of failing with "site already exists".
-            let site_name = crate::sites::slugify(&req.name);
+            let site_name = crate::features::sites::vhosts::slugify(&req.name);
             let domain_owned = domain.to_string();
             let result = tokio::task::spawn_blocking(move || {
-                crate::sites::upsert_proxy_site(&site_name, vec![domain_owned], &upstream)
+                crate::features::sites::vhosts::upsert_proxy_site(
+                    &site_name,
+                    vec![domain_owned],
+                    &upstream,
+                )
             })
             .await;
             match result {
                 Ok(Ok(site)) => {
-                    crate::activity::record(
+                    crate::features::observability::activity::record(
                         "publish.direct",
                         &format!("published {domain} via nginx"),
                         "ok",
@@ -160,17 +164,17 @@ pub async fn publish_with_mode(
                 .unwrap_or(&req.name)
                 .trim()
                 .to_ascii_lowercase();
-            let cf_req = crate::tunnel::PublishRequest {
+            let cf_req = crate::features::edge::tunnel::PublishRequest {
                 subdomain: subdomain.clone(),
                 service: upstream,
                 protect_access: req.protect_access,
                 allow_email: req.allow_email,
             };
-            let resp = crate::tunnel::publish_route(Json(cf_req))
+            let resp = crate::features::edge::tunnel::publish_route(Json(cf_req))
                 .await
                 .into_response();
             if resp.status().is_success() {
-                crate::activity::record(
+                crate::features::observability::activity::record(
                     "publish.tunnel",
                     &format!("published {subdomain} via cloudflare tunnel"),
                     "ok",
@@ -193,10 +197,11 @@ mod tests {
 
     #[tokio::test]
     async fn publish_rejects_tunnel_when_cloudflare_disabled() {
-        let mut cfg = crate::auth::default_config("tester", "strong-password-123");
+        let mut cfg =
+            crate::features::identity::auth::default_config("tester", "strong-password-123");
         cfg.exposure_mode = ExposureMode::Direct;
         cfg.cloudflare_enabled = false;
-        let auth = crate::auth::AuthState::from_config_for_test(cfg);
+        let auth = crate::features::identity::auth::AuthState::from_config_for_test(cfg);
         let resp = publish_app(
             axum::extract::State(auth),
             Json(UnifiedPublishRequest {
@@ -215,8 +220,8 @@ mod tests {
 
     #[tokio::test]
     async fn publish_rejects_invalid_upstream_url() {
-        let cfg = crate::auth::default_config("tester", "strong-password-123");
-        let auth = crate::auth::AuthState::from_config_for_test(cfg);
+        let cfg = crate::features::identity::auth::default_config("tester", "strong-password-123");
+        let auth = crate::features::identity::auth::AuthState::from_config_for_test(cfg);
         let resp = publish_app(
             axum::extract::State(auth),
             Json(UnifiedPublishRequest {

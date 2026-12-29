@@ -2,18 +2,18 @@
 //! `spawn_all()` here (single ownership point, Phase 2), plus the
 //! graceful-shutdown signal future.
 
-use crate::log;
+use crate::core::log;
 
 /// Spawn all background loops: cron scheduler, metrics sampler,
 /// notification checker, backup policy scheduler, ACME renewer,
 /// uptime monitor loop.
 pub fn spawn_all() {
-    crate::cron::spawn_scheduler();
-    crate::metrics::spawn_sampler();
-    crate::notifications::spawn_checker();
-    crate::backups::spawn_scheduler();
-    crate::acme::spawn_renewer();
-    crate::monitors::spawn_monitor_loop();
+    crate::features::host::cron::spawn_scheduler();
+    crate::features::observability::metrics::spawn_sampler();
+    crate::features::observability::notifications::spawn_checker();
+    crate::features::backups::local::spawn_scheduler();
+    crate::features::edge::acme::spawn_renewer();
+    crate::features::observability::monitors::spawn_monitor_loop();
 }
 
 pub async fn shutdown_signal() {

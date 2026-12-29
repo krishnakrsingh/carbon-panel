@@ -31,7 +31,7 @@ pub struct MetricPoint {
 }
 
 fn metrics_path() -> std::path::PathBuf {
-    crate::paths::config_file("metrics.jsonl")
+    crate::platform::paths::config_file("metrics.jsonl")
 }
 
 fn parse_points(raw: &str) -> Vec<MetricPoint> {
@@ -112,7 +112,7 @@ pub fn append_point(point: MetricPoint) {
                 buf.push('\n');
             }
         }
-        let _ = crate::paths::atomic_write(&path, buf);
+        let _ = crate::platform::paths::atomic_write(&path, buf);
         return;
     }
     if let Ok(line) = serde_json::to_string(&point) {
@@ -132,7 +132,7 @@ pub fn spawn_sampler() {
     tokio::spawn(async move {
         let mut prev = (0u64, 0u64);
         loop {
-            let (snap, next) = crate::telemetry::collect_snapshot(prev);
+            let (snap, next) = crate::features::observability::telemetry::collect_snapshot(prev);
             prev = next;
             append_point(MetricPoint {
                 ts: SystemTime::now()

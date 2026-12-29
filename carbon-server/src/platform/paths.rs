@@ -151,7 +151,7 @@ pub fn atomic_write(path: &std::path::Path, data: impl AsRef<[u8]>) -> Result<()
                 0o644
             };
             if let Err(e) = f.set_permissions(std::fs::Permissions::from_mode(mode)) {
-                crate::log::error(
+                crate::core::log::error(
                     "paths",
                     &format!("failed to set mode {mode:o} on {}: {e}", tmp.display()),
                 );

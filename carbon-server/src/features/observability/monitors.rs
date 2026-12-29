@@ -48,11 +48,11 @@ struct MonitorSample {
 }
 
 fn monitors_path() -> PathBuf {
-    crate::paths::config_file("monitors.json")
+    crate::platform::paths::config_file("monitors.json")
 }
 
 fn history_path() -> PathBuf {
-    crate::paths::config_file("monitors.jsonl")
+    crate::platform::paths::config_file("monitors.jsonl")
 }
 
 use crate::core::time::now_secs;
@@ -81,13 +81,13 @@ pub fn uptime_pct(up: u64, total: u64) -> f64 {
 }
 
 pub fn load_monitors() -> Vec<Monitor> {
-    crate::state_db::load("monitors", &monitors_path()).unwrap_or_default()
+    crate::store::state_db::load("monitors", &monitors_path()).unwrap_or_default()
 }
 
 fn save_monitors(list: &[Monitor]) -> Result<(), String> {
     let path = monitors_path();
-    crate::paths::with_file_lock(&path, || {
-        crate::state_db::save("monitors", &path, &list.to_vec())
+    crate::platform::paths::with_file_lock(&path, || {
+        crate::store::state_db::save("monitors", &path, &list.to_vec())
     })
 }
 
@@ -104,7 +104,7 @@ fn append_sample(s: &MonitorSample) {
             if let Ok(text) = fs::read_to_string(&path) {
                 let tail: Vec<&str> = text.lines().rev().take(5000).collect();
                 let rebuilt = tail.into_iter().rev().collect::<Vec<_>>().join("\n") + "\n";
-                let _ = crate::paths::atomic_write(&path, rebuilt);
+                let _ = crate::platform::paths::atomic_write(&path, rebuilt);
             }
         }
     }
@@ -189,7 +189,7 @@ pub fn spawn_monitor_loop() {
                     code,
                 });
                 if prev != m.last_status && !prev.is_empty() && prev != "unknown" {
-                    crate::activity::record(
+                    crate::features::observability::activity::record(
                         "monitor",
                         &format!(
                             "{} transitioned {} -> {} (code {code}, {lat}ms)",
@@ -264,11 +264,11 @@ impl Default for StatusPageConfig {
 }
 
 fn status_config_path() -> PathBuf {
-    crate::paths::config_file("status_page.json")
+    crate::platform::paths::config_file("status_page.json")
 }
 
 pub fn load_status_config() -> StatusPageConfig {
-    crate::state_db::load("status-page", &status_config_path()).unwrap_or_default()
+    crate::store::state_db::load("status-page", &status_config_path()).unwrap_or_default()
 }
 
 pub async fn get_status_config() -> impl IntoResponse {
@@ -290,7 +290,7 @@ pub async fn update_status_config(Json(cfg): Json<StatusPageConfig>) -> impl Int
         banner: cfg.banner.trim().chars().take(280).collect(),
     };
     let path = status_config_path();
-    match crate::state_db::save("status-page", &path, &clean) {
+    match crate::store::state_db::save("status-page", &path, &clean) {
         Ok(_) => (StatusCode::OK, Json(serde_json::json!(clean))).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,

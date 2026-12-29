@@ -6,7 +6,7 @@ use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 use std::process::Command;
 
-use crate::auth::{save_config, AuthState, ExposureMode};
+use crate::features::identity::auth::{save_config, AuthState, ExposureMode};
 
 #[derive(Serialize)]
 pub struct ProfileResponse {
@@ -103,17 +103,18 @@ pub fn build_profile(auth: &AuthState) -> ProfileResponse {
         docker_ready,
         cloudflared_installed: command_exists("cloudflared"),
         cloudflared_active: cloudflared_active(),
-        cf_configured: crate::tunnel::load_cf_config().is_some(),
+        cf_configured: crate::features::edge::tunnel::load_cf_config().is_some(),
     }
 }
 
 /// `GET /api/system/profile` — current exposure profile and host capabilities.
 pub async fn get_profile(State(auth): State<AuthState>) -> impl IntoResponse {
     let mut profile = build_profile(&auth);
-    profile.public_ip_v4 = tokio::task::spawn_blocking(crate::dns_check::detect_public_ipv4)
-        .await
-        .ok()
-        .flatten();
+    profile.public_ip_v4 =
+        tokio::task::spawn_blocking(crate::features::edge::dns_check::detect_public_ipv4)
+            .await
+            .ok()
+            .flatten();
     Json(profile)
 }
 
@@ -124,14 +125,16 @@ pub async fn set_panel_domain(
     Json(body): Json<PanelDomainRequest>,
 ) -> impl IntoResponse {
     let domain = body.domain.trim().to_ascii_lowercase();
-    if !crate::sites::is_valid_domain(&domain) {
+    if !crate::features::sites::vhosts::is_valid_domain(&domain) {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "invalid domain name" })),
         )
             .into_response();
     }
-    let dns = crate::dns_check::check_host(&domain).await.ok();
+    let dns = crate::features::edge::dns_check::check_host(&domain)
+        .await
+        .ok();
     let bind = auth
         .config
         .lock()
@@ -153,7 +156,7 @@ pub async fn set_panel_domain(
     };
     let upstream = format!("http://{upstream_host}:{port}");
 
-    let site_body = crate::sites::CreateSiteBody {
+    let site_body = crate::features::sites::vhosts::CreateSiteBody {
         name: Some("carbon-panel".to_string()),
         domains: vec![domain.clone()],
         docroot: None,
@@ -161,7 +164,7 @@ pub async fn set_panel_domain(
         ssl_cert: None,
         ssl_key: None,
     };
-    let site_resp = crate::sites::create_site(Json(site_body))
+    let site_resp = crate::features::sites::vhosts::create_site(Json(site_body))
         .await
         .into_response();
     if !site_resp.status().is_success() {
@@ -200,12 +203,14 @@ pub async fn set_panel_domain(
                 // site_id: None — `create_site` generates a suffixed ID
                 // (`carbon-panel-<n>`), so a hardcoded "carbon-panel" never
                 // matches. Omitting it lets ACME resolve the site by domain.
-                crate::acme::issue_certificate(crate::acme::IssueBody {
-                    domains: vec![domain_for_acme],
-                    challenge: "http-01".to_string(),
-                    site_id: None,
-                    staging: false,
-                })
+                crate::features::edge::acme::issue_certificate(
+                    crate::features::edge::acme::IssueBody {
+                        domains: vec![domain_for_acme],
+                        challenge: "http-01".to_string(),
+                        site_id: None,
+                        staging: false,
+                    },
+                )
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
@@ -233,7 +238,7 @@ pub async fn set_panel_domain(
             "Nginx site created for {domain}. Issue a Let's Encrypt cert from Websites to activate HTTPS."
         )
     };
-    crate::activity::record("profile.panel_domain", &domain, "ok");
+    crate::features::observability::activity::record("profile.panel_domain", &domain, "ok");
     (
         StatusCode::OK,
         Json(serde_json::json!({
@@ -294,7 +299,7 @@ pub async fn update_profile(
         cfg.exposure_mode, cfg.cloudflare_enabled, cfg.onboarding_done
     );
     *auth.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
-    crate::activity::record("profile.update", &detail, "ok");
+    crate::features::observability::activity::record("profile.update", &detail, "ok");
     (StatusCode::OK, Json(build_profile(&auth))).into_response()
 }
 
@@ -321,7 +326,8 @@ mod tests {
             "session_secret": "abc",
             "bind": "127.0.0.1:18080"
         }"#;
-        let cfg: crate::auth::PanelConfig = serde_json::from_str(legacy).unwrap();
+        let cfg: crate::features::identity::auth::PanelConfig =
+            serde_json::from_str(legacy).unwrap();
         assert_eq!(cfg.exposure_mode, ExposureMode::Direct);
         assert!(!cfg.cloudflare_enabled);
         assert_eq!(cfg.public_url, None);

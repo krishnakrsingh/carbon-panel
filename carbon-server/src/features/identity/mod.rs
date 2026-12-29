@@ -5,7 +5,7 @@ pub mod sshkeys;
 pub mod totp;
 
 /// router routes owned by this feature (assembled in `app::router`).
-pub fn router() -> axum::Router<crate::auth::AuthState> {
+pub fn router() -> axum::Router<crate::features::identity::auth::AuthState> {
     use axum::routing::{delete, get, post};
     axum::Router::new()
         .route("/api/auth/password", post(auth::change_password))
@@ -28,7 +28,7 @@ pub fn router() -> axum::Router<crate::auth::AuthState> {
 }
 
 /// public_router routes owned by this feature (assembled in `app::router`).
-pub fn public_router() -> axum::Router<crate::auth::AuthState> {
+pub fn public_router() -> axum::Router<crate::features::identity::auth::AuthState> {
     use axum::routing::{get, post};
     axum::Router::new()
         .route("/api/auth/setup/status", get(auth::setup_status))

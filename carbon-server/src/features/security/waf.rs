@@ -45,7 +45,7 @@ impl Default for WafConfig {
 }
 
 fn waf_path() -> PathBuf {
-    crate::paths::config_file("waf.json")
+    crate::platform::paths::config_file("waf.json")
 }
 
 fn nginx_dir() -> PathBuf {
@@ -76,12 +76,14 @@ pub fn valid_ip_or_cidr(s: &str) -> bool {
 }
 
 pub fn load_config() -> WafConfig {
-    crate::state_db::load("waf", &waf_path()).unwrap_or_default()
+    crate::store::state_db::load("waf", &waf_path()).unwrap_or_default()
 }
 
 pub fn save_config(cfg: &WafConfig) -> Result<(), String> {
     let path = waf_path();
-    crate::paths::with_file_lock(&path, || crate::state_db::save("waf", &path, cfg))
+    crate::platform::paths::with_file_lock(&path, || {
+        crate::store::state_db::save("waf", &path, cfg)
+    })
 }
 
 /// Pure renderer for `carbon-waf-global.conf` (`http {}` context).
@@ -187,10 +189,10 @@ pub fn ensure_waf_files() {
     }
     let cfg = load_config();
     if !global_path.exists() {
-        let _ = crate::paths::atomic_write(&global_path, render_waf_global(&cfg));
+        let _ = crate::platform::paths::atomic_write(&global_path, render_waf_global(&cfg));
     }
     if !inc_path.exists() {
-        let _ = crate::paths::atomic_write(&inc_path, render_waf_rules_inc(&cfg));
+        let _ = crate::platform::paths::atomic_write(&inc_path, render_waf_rules_inc(&cfg));
     }
 }
 
@@ -204,12 +206,14 @@ pub fn apply_waf_files(cfg: &WafConfig) -> Result<String, String> {
     }
     let prev_global = fs::read_to_string(&global_path).ok();
     let prev_inc = fs::read_to_string(&inc_path).ok();
-    crate::paths::atomic_write(&global_path, render_waf_global(cfg)).map_err(|e| e.to_string())?;
-    crate::paths::atomic_write(&inc_path, render_waf_rules_inc(cfg)).map_err(|e| e.to_string())?;
+    crate::platform::paths::atomic_write(&global_path, render_waf_global(cfg))
+        .map_err(|e| e.to_string())?;
+    crate::platform::paths::atomic_write(&inc_path, render_waf_rules_inc(cfg))
+        .map_err(|e| e.to_string())?;
     // Existing vhosts must pick up the include (new sites get it from
     // render_server_block); refresh them so toggling the WAF takes effect
     // without recreating every site.
-    let _ = crate::sites::refresh_all_site_configs();
+    let _ = crate::features::sites::vhosts::refresh_all_site_configs();
     let nginx_ok = Command::new("nginx")
         .arg("-v")
         .output()
@@ -226,7 +230,7 @@ pub fn apply_waf_files(cfg: &WafConfig) -> Result<String, String> {
         // Automatic rollback
         match prev_global {
             Some(p) => {
-                let _ = crate::paths::atomic_write(&global_path, p);
+                let _ = crate::platform::paths::atomic_write(&global_path, p);
             }
             None => {
                 let _ = fs::remove_file(&global_path);
@@ -234,19 +238,19 @@ pub fn apply_waf_files(cfg: &WafConfig) -> Result<String, String> {
         }
         match prev_inc {
             Some(p) => {
-                let _ = crate::paths::atomic_write(&inc_path, p);
+                let _ = crate::platform::paths::atomic_write(&inc_path, p);
             }
             None => {
                 let _ = fs::remove_file(&inc_path);
             }
         }
-        let _ = crate::sites::refresh_all_site_configs();
+        let _ = crate::features::sites::vhosts::refresh_all_site_configs();
         return Err(format!(
             "nginx -t failed (rolled back): {}",
             String::from_utf8_lossy(&test.stderr).trim()
         ));
     }
-    let _ = crate::sites::reload_nginx();
+    let _ = crate::features::sites::vhosts::reload_nginx();
     Ok("waf rules applied and nginx reloaded".to_string())
 }
 
@@ -331,7 +335,7 @@ pub async fn save_waf(Json(mut cfg): Json<WafConfig>) -> impl IntoResponse {
                 )
                     .into_response();
             }
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "security.waf",
                 &format!("updated WAF config (enabled={})", cfg.enabled),
                 "ok",
@@ -373,7 +377,11 @@ pub async fn block_ip(Json(body): Json<IpBody>) -> impl IntoResponse {
             .into_response();
     }
     let msg = apply_waf_files(&cfg).unwrap_or_else(|e| e);
-    crate::activity::record("security.waf", &format!("blocked IP {ip}"), "ok");
+    crate::features::observability::activity::record(
+        "security.waf",
+        &format!("blocked IP {ip}"),
+        "ok",
+    );
     Json(serde_json::json!({ "status": "blocked", "ip": ip, "message": msg })).into_response()
 }
 

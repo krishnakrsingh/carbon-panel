@@ -31,7 +31,7 @@ pub use crate::core::exec::run_bounded;
 pub use crate::platform::docker_client::{docker_http_raw, strip_docker_stream_headers};
 
 /// router routes owned by this feature (assembled in `app::router`).
-pub fn router() -> axum::Router<crate::auth::AuthState> {
+pub fn router() -> axum::Router<crate::features::identity::auth::AuthState> {
     use axum::routing::{delete, get, post};
     axum::Router::new()
         .route("/api/docker/containers", get(list_containers))

@@ -30,7 +30,7 @@ const TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("registries");
 static DB: OnceLock<Option<Database>> = OnceLock::new();
 
 pub fn state_db_path() -> PathBuf {
-    crate::paths::config_file("state.redb")
+    crate::platform::paths::config_file("state.redb")
 }
 
 fn database() -> Option<&'static Database> {
@@ -58,20 +58,20 @@ fn database() -> Option<&'static Database> {
                     if let Err(e) =
                         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
                     {
-                        crate::log::error(
+                        crate::core::log::error(
                             "state-db",
                             &format!("failed to set mode 0600 on {}: {e}", path.display()),
                         );
                     }
                 }
-                crate::log::info(
+                crate::core::log::info(
                     "state-db",
                     &format!("opened state store at {}", path.display()),
                 );
                 Some(db)
             }
             Err(e) => {
-                crate::log::event(
+                crate::core::log::event(
                     "warn",
                     "state-db",
                     &format!("state.redb unavailable ({e}); falling back to JSON files"),
@@ -108,7 +108,7 @@ pub fn load<T: DeserializeOwned>(name: &str, json_path: &Path) -> Option<T> {
         if let Ok(v) = serde_json::from_slice::<T>(&bytes) {
             return Some(v);
         }
-        crate::log::event(
+        crate::core::log::event(
             "warn",
             "state-db",
             &format!("state.redb entry '{name}' is corrupt; falling back to JSON file"),
@@ -118,13 +118,13 @@ pub fn load<T: DeserializeOwned>(name: &str, json_path: &Path) -> Option<T> {
     let value: T = serde_json::from_slice(&bytes).ok()?;
     // Backfill so subsequent loads are DB-served (best-effort).
     if let Err(e) = db_put(name, &bytes) {
-        crate::log::event(
+        crate::core::log::event(
             "warn",
             "state-db",
             &format!("state.redb backfill for '{name}' failed: {e}"),
         );
     } else {
-        crate::log::info(
+        crate::core::log::info(
             "state-db",
             &format!("migrated legacy registry '{name}' into state.redb"),
         );
@@ -140,8 +140,8 @@ pub fn save<T: Serialize>(name: &str, json_path: &Path, value: &T) -> Result<(),
     if let Some(parent) = json_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Err(e) = crate::paths::atomic_write(json_path, &bytes) {
-        crate::log::event(
+    if let Err(e) = crate::platform::paths::atomic_write(json_path, &bytes) {
+        crate::core::log::event(
             "warn",
             "state-db",
             &format!("JSON mirror for '{name}' failed: {e}"),
@@ -153,7 +153,7 @@ pub fn save<T: Serialize>(name: &str, json_path: &Path, value: &T) -> Result<(),
             if let Err(e) =
                 std::fs::set_permissions(json_path, std::fs::Permissions::from_mode(0o600))
             {
-                crate::log::error(
+                crate::core::log::error(
                     "state-db",
                     &format!("failed to set mode 0600 on {}: {e}", json_path.display()),
                 );
@@ -176,7 +176,7 @@ pub fn import_bytes(name: &str, json_path: &Path, bytes: &[u8]) -> Result<(), St
     if let Some(parent) = json_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    crate::paths::atomic_write(json_path, bytes)?;
+    crate::platform::paths::atomic_write(json_path, bytes)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -218,7 +218,7 @@ where
     T: DeserializeOwned + Serialize + Default,
 {
     let _guard = update_lock().lock().unwrap_or_else(|e| e.into_inner());
-    crate::paths::with_file_lock(json_path, || {
+    crate::platform::paths::with_file_lock(json_path, || {
         let mut value: T = load(name, json_path).unwrap_or_default();
         let out = mutate(&mut value)?;
         save(name, json_path, &value)?;
@@ -248,7 +248,7 @@ where
     }
 
     pub fn path(&self) -> PathBuf {
-        crate::paths::config_file(self.filename)
+        crate::platform::paths::config_file(self.filename)
     }
 
     pub fn load(&self) -> T {

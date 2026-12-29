@@ -14,7 +14,7 @@ pub struct BannedIp {
 }
 
 fn bans_path() -> PathBuf {
-    crate::paths::config_file("banned-ips.json")
+    crate::platform::paths::config_file("banned-ips.json")
 }
 
 use crate::core::time::now_secs;
@@ -22,15 +22,15 @@ use crate::core::time::now_secs;
 pub fn load_bans() -> Vec<BannedIp> {
     let now = now_secs();
     let mut list: Vec<BannedIp> =
-        crate::state_db::load("banned-ips", &bans_path()).unwrap_or_default();
+        crate::store::state_db::load("banned-ips", &bans_path()).unwrap_or_default();
     list.retain(|b| b.expires_epoch.map(|e| e > now).unwrap_or(true));
     list
 }
 
 fn save_bans(list: &[BannedIp]) -> Result<(), String> {
     let path = bans_path();
-    crate::paths::with_file_lock(&path, || {
-        crate::state_db::save("banned-ips", &path, &list.to_vec())
+    crate::platform::paths::with_file_lock(&path, || {
+        crate::store::state_db::save("banned-ips", &path, &list.to_vec())
     })
 }
 
@@ -172,7 +172,7 @@ pub async fn ban_ip(Json(body): Json<BanBody>) -> impl IntoResponse {
             }
         }
     }
-    crate::activity::record(
+    crate::features::observability::activity::record(
         "security.ban",
         &format!("banned IP {ip} ({f2b_note})"),
         "ok",
@@ -202,7 +202,11 @@ pub async fn unban_ip(AxumPath(ip): AxumPath<String>) -> impl IntoResponse {
                 .output();
         }
     }
-    crate::activity::record("security.ban", &format!("unbanned IP {ip}"), "ok");
+    crate::features::observability::activity::record(
+        "security.ban",
+        &format!("unbanned IP {ip}"),
+        "ok",
+    );
     Json(serde_json::json!({ "status": "unbanned", "ip": ip })).into_response()
 }
 

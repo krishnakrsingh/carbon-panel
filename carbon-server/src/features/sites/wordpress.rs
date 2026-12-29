@@ -21,15 +21,15 @@ pub struct WpRecord {
 }
 
 fn wp_path() -> PathBuf {
-    crate::paths::config_file("wordpress.json")
+    crate::platform::paths::config_file("wordpress.json")
 }
 
 fn load_records() -> Vec<WpRecord> {
-    crate::state_db::load("wordpress", &wp_path()).unwrap_or_default()
+    crate::store::state_db::load("wordpress", &wp_path()).unwrap_or_default()
 }
 
 fn save_records(list: &[WpRecord]) -> Result<(), String> {
-    crate::state_db::save("wordpress", &wp_path(), &list.to_vec())
+    crate::store::state_db::save("wordpress", &wp_path(), &list.to_vec())
 }
 
 use crate::core::time::now_secs;
@@ -57,7 +57,9 @@ fn valid_wp_title(title: &str) -> bool {
 }
 
 async fn compose_down(stack: &str, purge_volumes: bool) -> Result<(), String> {
-    let file = crate::paths::compose_dir().join(stack).join("compose.yml");
+    let file = crate::platform::paths::compose_dir()
+        .join(stack)
+        .join("compose.yml");
     let mut args = vec![
         "compose".to_string(),
         "-f".to_string(),
@@ -67,7 +69,7 @@ async fn compose_down(stack: &str, purge_volumes: bool) -> Result<(), String> {
     if purge_volumes {
         args.push("-v".to_string());
     }
-    match crate::docker::run_bounded("docker", &args, 300).await {
+    match crate::features::containers::run_bounded("docker", &args, 300).await {
         Ok((true, _, _)) => Ok(()),
         Ok((false, _, stderr)) => Err(stderr.trim().to_string()),
         Err(e) => Err(e),
@@ -83,7 +85,7 @@ async fn find_wp_container(stack: &str) -> Option<String> {
         "--filter".to_string(),
         "label=com.docker.compose.service=wordpress".to_string(),
     ];
-    match crate::docker::run_bounded("docker", &args, 30).await {
+    match crate::features::containers::run_bounded("docker", &args, 30).await {
         Ok((true, out, _)) => {
             let id = out.trim().to_string();
             if id.is_empty() {
@@ -107,7 +109,9 @@ async fn wait_http_ok(port: u16, timeout_secs: u64) -> bool {
             "%{http_code}".to_string(),
             format!("http://127.0.0.1:{port}/"),
         ];
-        if let Ok((true, out, _)) = crate::docker::run_bounded("curl", &args, 10).await {
+        if let Ok((true, out, _)) =
+            crate::features::containers::run_bounded("curl", &args, 10).await
+        {
             let code = out.trim();
             if code == "200" || code == "301" || code == "302" {
                 return true;
@@ -130,7 +134,7 @@ async fn wp_cli(container: &str, script: &str, envs: &[String]) -> Result<String
         "test -f /tmp/wp-cli.phar || curl -fsSL -o /tmp/wp-cli.phar https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar".to_string(),
     ];
     let _ = &mut download;
-    match crate::docker::run_bounded("docker", &download, 180).await {
+    match crate::features::containers::run_bounded("docker", &download, 180).await {
         Ok((true, _, _)) => {}
         Ok((false, _, e)) => return Err(format!("wp-cli download failed: {}", e.trim())),
         Err(e) => return Err(e),
@@ -146,7 +150,7 @@ async fn wp_cli(container: &str, script: &str, envs: &[String]) -> Result<String
     args.push(format!(
         "php /tmp/wp-cli.phar --path=/var/www/html {script}"
     ));
-    match crate::docker::run_bounded("docker", &args, 300).await {
+    match crate::features::containers::run_bounded("docker", &args, 300).await {
         Ok((true, out, _)) => Ok(out),
         Ok((false, out, err)) => Err(format!("{out} {err}").trim().to_string()),
         Err(e) => Err(e),
@@ -171,7 +175,7 @@ pub async fn provision_wordpress(Json(body): Json<ProvisionBody>) -> impl IntoRe
         )
             .into_response()
     };
-    if !crate::sites::is_valid_domain(&domain) {
+    if !crate::features::sites::vhosts::is_valid_domain(&domain) {
         return bad("a valid domain is required");
     }
     if admin_user.is_empty()
@@ -185,7 +189,7 @@ pub async fn provision_wordpress(Json(body): Json<ProvisionBody>) -> impl IntoRe
     if !admin_email.contains('@') || admin_email.chars().any(|c| c.is_whitespace()) {
         return bad("a valid admin_email is required");
     }
-    if let Err(e) = crate::auth::validate_password(&body.admin_password) {
+    if let Err(e) = crate::features::identity::auth::validate_password(&body.admin_password) {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": e })),
@@ -207,9 +211,9 @@ pub async fn provision_wordpress(Json(body): Json<ProvisionBody>) -> impl IntoRe
             .into_response();
     }
 
-    let stack = format!("wp-{}", crate::sites::slugify(&domain));
+    let stack = format!("wp-{}", crate::features::sites::vhosts::slugify(&domain));
     // Allocate a loopback host port for the WordPress container.
-    let used = match crate::docker::run_bounded(
+    let used = match crate::features::containers::run_bounded(
         "docker",
         &[
             "ps".to_string(),
@@ -220,19 +224,19 @@ pub async fn provision_wordpress(Json(body): Json<ProvisionBody>) -> impl IntoRe
     )
     .await
     {
-        Ok((_, out, _)) => crate::deploys::parse_used_ports(&out),
+        Ok((_, out, _)) => crate::features::deploys::pipelines::parse_used_ports(&out),
         Err(_) => std::collections::HashSet::new(),
     };
-    let Some(port) = crate::deploys::allocate_preview_port(&used) else {
+    let Some(port) = crate::features::deploys::pipelines::allocate_preview_port(&used) else {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": "no free host port in preview range" })),
         )
             .into_response();
     };
-    let db_pass = crate::auth::random_hex(20);
-    let root_pass = crate::auth::random_hex(20);
-    let stack_dir = crate::paths::compose_dir().join(&stack);
+    let db_pass = crate::features::identity::auth::random_hex(20);
+    let root_pass = crate::features::identity::auth::random_hex(20);
+    let stack_dir = crate::platform::paths::compose_dir().join(&stack);
     if let Err(e) = std::fs::create_dir_all(&stack_dir) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -242,8 +246,10 @@ pub async fn provision_wordpress(Json(body): Json<ProvisionBody>) -> impl IntoRe
     }
     let env_content =
         format!("CARBON_WP_DB_PASSWORD={db_pass}\nCARBON_WP_ROOT_PASSWORD={root_pass}\n");
-    if let Err(e) = crate::paths::atomic_write(&crate::docker::stack_env_path(&stack), env_content)
-    {
+    if let Err(e) = crate::platform::paths::atomic_write(
+        &crate::features::containers::stack_env_path(&stack),
+        env_content,
+    ) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
@@ -254,10 +260,12 @@ pub async fn provision_wordpress(Json(body): Json<ProvisionBody>) -> impl IntoRe
         "services:\n  db:\n    image: mariadb:11\n    restart: unless-stopped\n    environment:\n      MARIADB_DATABASE: wordpress\n      MARIADB_USER: wp\n      MARIADB_PASSWORD: ${{CARBON_WP_DB_PASSWORD}}\n      MARIADB_ROOT_PASSWORD: ${{CARBON_WP_ROOT_PASSWORD}}\n    volumes:\n      - wp_db:/var/lib/mysql\n  wordpress:\n    image: wordpress:6-apache\n    restart: unless-stopped\n    depends_on:\n      - db\n    ports:\n      - \"127.0.0.1:{port}:80\"\n    environment:\n      WORDPRESS_DB_HOST: db\n      WORDPRESS_DB_USER: wp\n      WORDPRESS_DB_PASSWORD: ${{CARBON_WP_DB_PASSWORD}}\n      WORDPRESS_DB_NAME: wordpress\n    volumes:\n      - wp_data:/var/www/html\nvolumes:\n  wp_db:\n  wp_data:\n"
     );
     let dep_resp = axum::response::IntoResponse::into_response(
-        crate::docker::compose_deploy(Json(crate::docker::ComposeDeployRequest {
-            name: stack.clone(),
-            yaml,
-        }))
+        crate::features::containers::compose_deploy(Json(
+            crate::features::containers::ComposeDeployRequest {
+                name: stack.clone(),
+                yaml,
+            },
+        ))
         .await,
     );
     if !dep_resp.status().is_success() {
@@ -314,12 +322,14 @@ pub async fn provision_wordpress(Json(body): Json<ProvisionBody>) -> impl IntoRe
             .into_response();
     }
     // Publish the domain in front of the stack.
-    let site_name = crate::sites::slugify(&domain);
+    let site_name = crate::features::sites::vhosts::slugify(&domain);
     let site = match tokio::task::spawn_blocking({
         let site_name = site_name.clone();
         let domain = domain.clone();
         let upstream = format!("http://127.0.0.1:{port}");
-        move || crate::sites::upsert_proxy_site(&site_name, vec![domain], &upstream)
+        move || {
+            crate::features::sites::vhosts::upsert_proxy_site(&site_name, vec![domain], &upstream)
+        }
     })
     .await
     {
@@ -342,13 +352,16 @@ pub async fn provision_wordpress(Json(body): Json<ProvisionBody>) -> impl IntoRe
     let mut ssl_applied: Option<bool> = None;
     let mut warning: Option<String> = None;
     if body.with_ssl {
-        let issue_body = crate::acme::IssueBody {
+        let issue_body = crate::features::edge::acme::IssueBody {
             domains: vec![domain.clone()],
             challenge: "http-01".to_string(),
             site_id: Some(site.id.clone()),
             staging: body.staging,
         };
-        match tokio::task::spawn_blocking(move || crate::acme::issue_certificate(issue_body)).await
+        match tokio::task::spawn_blocking(move || {
+            crate::features::edge::acme::issue_certificate(issue_body)
+        })
+        .await
         {
             Ok(Ok(v)) => {
                 let applied_ok = v
@@ -399,7 +412,7 @@ pub async fn provision_wordpress(Json(body): Json<ProvisionBody>) -> impl IntoRe
         )
             .into_response();
     }
-    crate::activity::record(
+    crate::features::observability::activity::record(
         "wordpress",
         &format!("provisioned WordPress for {domain} (stack {stack}, port {port})"),
         "ok",
@@ -428,7 +441,7 @@ fn admin_password_is_username(password: &str, username: &str) -> bool {
 /// `GET /api/wordpress` — managed WordPress sites with live site presence.
 pub async fn list_wordpress() -> impl IntoResponse {
     let records = load_records();
-    let sites = crate::sites::load_sites();
+    let sites = crate::features::sites::vhosts::load_sites();
     let enriched: Vec<serde_json::Value> = records
         .iter()
         .map(|r| {
@@ -482,9 +495,9 @@ pub async fn set_maintenance(
         "-c".to_string(),
         script.to_string(),
     ];
-    match crate::docker::run_bounded("docker", &args, 60).await {
+    match crate::features::containers::run_bounded("docker", &args, 60).await {
         Ok((true, _, _)) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "wordpress",
                 &format!(
                     "{} maintenance mode for {domain}",
@@ -523,7 +536,7 @@ pub async fn update_core(AxumPath(domain): AxumPath<String>) -> impl IntoRespons
     };
     match wp_cli(&record.container, "core update --allow-root", &[]).await {
         Ok(out) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "wordpress",
                 &format!("updated WordPress core for {domain}"),
                 "ok",
@@ -557,7 +570,7 @@ pub async fn teardown_wordpress(
             .into_response();
     };
     let record = records.remove(pos);
-    crate::sites::delete_site_by_domain(&record.domain);
+    crate::features::sites::vhosts::delete_site_by_domain(&record.domain);
     let purge = matches!(q.get("purge").map(|s| s.as_str()), Some("true" | "1"));
     let down = compose_down(&record.stack, purge).await;
     if let Err(e) = save_records(&records) {
@@ -567,7 +580,7 @@ pub async fn teardown_wordpress(
         )
             .into_response();
     }
-    crate::activity::record(
+    crate::features::observability::activity::record(
         "wordpress",
         &format!("tore down WordPress for {domain} (purge={purge})"),
         "ok",

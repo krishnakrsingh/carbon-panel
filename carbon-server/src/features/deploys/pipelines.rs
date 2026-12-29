@@ -70,7 +70,7 @@ pub fn parse_published_port(output: &str, container_port: u16) -> Option<u16> {
 /// Pure — unit-tested.
 pub fn preview_domain(base: &str, pr: u32) -> Option<String> {
     let base = base.trim().trim_start_matches('.').to_ascii_lowercase();
-    if pr == 0 || base.is_empty() || !crate::sites::is_valid_domain(&base) {
+    if pr == 0 || base.is_empty() || !crate::features::sites::vhosts::is_valid_domain(&base) {
         return None;
     }
     Some(format!("pr-{pr}.{base}"))
@@ -157,14 +157,14 @@ async fn publish_pipeline_upstream(p: &DeployPipeline, port: u16) -> bool {
 }
 
 async fn publish_upstream_for(name: &str, domain: &str, port: u16) -> bool {
-    let Some(cfg) = crate::auth::read_config_snapshot() else {
+    let Some(cfg) = crate::features::identity::auth::read_config_snapshot() else {
         return false;
     };
     let upstream = format!("http://127.0.0.1:{port}");
-    let resp = crate::publish::publish_with_mode(
+    let resp = crate::features::edge::publish::publish_with_mode(
         cfg.exposure_mode.clone(),
         cfg.cloudflare_enabled,
-        crate::publish::UnifiedPublishRequest {
+        crate::features::edge::publish::UnifiedPublishRequest {
             name: name.to_string(),
             host: Some(domain.to_string()),
             upstream_url: upstream,
@@ -178,7 +178,7 @@ async fn publish_upstream_for(name: &str, domain: &str, port: u16) -> bool {
 }
 
 async fn container_is_running(cname: &str) -> bool {
-    match crate::docker::run_bounded(
+    match crate::features::containers::run_bounded(
         "docker",
         &[
             "inspect".to_string(),
@@ -199,7 +199,13 @@ async fn container_published_port(cname: &str, container_port: u16) -> Option<u1
     // NOTE: `docker port <c> <port>/tcp` prints a bare `127.0.0.1:NNN` line
     // with no `port/tcp ->` prefix, which parse_published_port would miss;
     // the no-argument form prints the prefixed lines it expects.
-    match crate::docker::run_bounded("docker", &["port".to_string(), cname.to_string()], 30).await {
+    match crate::features::containers::run_bounded(
+        "docker",
+        &["port".to_string(), cname.to_string()],
+        30,
+    )
+    .await
+    {
         Ok((true, out, _)) => parse_published_port(&out, container_port),
         _ => None,
     }
@@ -280,12 +286,12 @@ fn finish_live_build(id: &str) {
 type HmacSha256 = Hmac<Sha256>;
 
 fn deploy_base_dir() -> std::path::PathBuf {
-    crate::paths::deploy_base_dir()
+    crate::platform::paths::deploy_base_dir()
 }
 
 /// Path to the persisted deploy pipelines (`<config-dir>/deploys.json`).
 fn deploys_path() -> std::path::PathBuf {
-    crate::paths::config_file("deploys.json")
+    crate::platform::paths::config_file("deploys.json")
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -460,11 +466,14 @@ pub fn verify_github_signature(secret: &str, payload: &[u8], header_sig: &str) -
     };
     mac.update(payload);
     let expected = hex::encode(mac.finalize().into_bytes());
-    crate::auth::constant_time_eq(expected.as_bytes(), sig_hex.trim().as_bytes())
+    crate::features::identity::auth::constant_time_eq(
+        expected.as_bytes(),
+        sig_hex.trim().as_bytes(),
+    )
 }
 
 fn load_pipelines() -> Vec<DeployPipeline> {
-    crate::state_db::load("deploys", &deploys_path()).unwrap_or_default()
+    crate::store::state_db::load("deploys", &deploys_path()).unwrap_or_default()
 }
 
 /// Serializes load-modify-save cycles for pipeline results. Concurrent
@@ -488,7 +497,7 @@ fn persist_pipeline_result(updated: &DeployPipeline) {
 }
 
 fn save_pipelines(list: &[DeployPipeline]) -> Result<(), String> {
-    crate::state_db::save("deploys", &deploys_path(), &list.to_vec())
+    crate::store::state_db::save("deploys", &deploys_path(), &list.to_vec())
 }
 
 /// Run a command, streaming its stdout/stderr line-by-line into `log` (and
@@ -692,7 +701,7 @@ pub fn ssh_prefix_for(id: &str) -> Vec<String> {
 }
 
 fn deploy_key_path(id: &str) -> std::path::PathBuf {
-    crate::paths::config_dir()
+    crate::platform::paths::config_dir()
         .join("deploy-keys")
         .join(format!("id_ed25519_{id}"))
 }
@@ -763,7 +772,7 @@ pub async fn generate_deploy_key(AxumPath(id): AxumPath<String>) -> impl IntoRes
                 .unwrap_or_default()
                 .trim()
                 .to_string();
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "deploy.key",
                 &format!("generated ed25519 deploy key for {id}"),
                 "ok",
@@ -980,13 +989,13 @@ async fn run_pipeline(p: &mut DeployPipeline) {
     // injected via --env-file / docker run. Values never appear in argv/logs.
     let env_file = pipeline_env_path(&p.id);
     if ok && !p.env_vars.trim().is_empty() {
-        match crate::docker::validate_env_content(&p.env_vars) {
+        match crate::features::containers::validate_env_content(&p.env_vars) {
             Ok(_) => {
                 let mut content = p.env_vars.clone();
                 if !content.ends_with('\n') {
                     content.push('\n');
                 }
-                if let Err(e) = crate::paths::atomic_write(&env_file, content) {
+                if let Err(e) = crate::platform::paths::atomic_write(&env_file, content) {
                     note!(format!("\n--- failed to write pipeline .env: {e}\n"));
                     ok = false;
                 }
@@ -1020,7 +1029,7 @@ async fn run_pipeline(p: &mut DeployPipeline) {
                     } else if let Some(ref gen_df) = p.generated_dockerfile {
                         if requested.is_empty() || requested == "Dockerfile" {
                             let target_df = Path::new(&dir).join("Dockerfile.carbon");
-                            let _ = crate::paths::atomic_write(&target_df, gen_df);
+                            let _ = crate::platform::paths::atomic_write(&target_df, gen_df);
                             note!("\n--- wrote generated Dockerfile.carbon\n");
                             "Dockerfile.carbon".to_string()
                         } else {
@@ -1255,7 +1264,7 @@ async fn run_pipeline(p: &mut DeployPipeline) {
             }
             "static" => {
                 let domain = p.domain.trim().to_ascii_lowercase();
-                if domain.is_empty() || !crate::sites::is_valid_domain(&domain) {
+                if domain.is_empty() || !crate::features::sites::vhosts::is_valid_domain(&domain) {
                     note!("\n--- static target requires a valid pipeline domain\n");
                     false
                 } else {
@@ -1265,7 +1274,7 @@ async fn run_pipeline(p: &mut DeployPipeline) {
                     } else {
                         Path::new(&dir).to_path_buf()
                     };
-                    match crate::sites::upsert_static_site(
+                    match crate::features::sites::vhosts::upsert_static_site(
                         &site_slug(&p.name, &p.id),
                         vec![domain],
                         &docroot.to_string_lossy(),
@@ -1395,7 +1404,7 @@ async fn run_pipeline(p: &mut DeployPipeline) {
 /// configure the GitHub webhook.
 pub fn redacted_pipeline(mut p: DeployPipeline) -> DeployPipeline {
     if !p.env_vars.trim().is_empty() {
-        p.env_vars = crate::docker::parse_env_keys(&p.env_vars)
+        p.env_vars = crate::features::containers::parse_env_keys(&p.env_vars)
             .iter()
             .map(|k| format!("{k}="))
             .collect::<Vec<_>>()
@@ -1480,7 +1489,7 @@ pub async fn list_branches(AxumQuery(q): AxumQuery<BranchesQuery>) -> impl IntoR
         )
             .into_response();
     }
-    match crate::docker::run_bounded(
+    match crate::features::containers::run_bounded(
         "git",
         &["ls-remote".to_string(), "--heads".to_string(), url],
         30,
@@ -1545,7 +1554,7 @@ pub async fn create_deploy(Json(req): Json<CreateDeployRequest>) -> impl IntoRes
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    if target_type == "static" && !crate::sites::is_valid_domain(&domain) {
+    if target_type == "static" && !crate::features::sites::vhosts::is_valid_domain(&domain) {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "static target requires a valid domain" })),
@@ -1569,7 +1578,7 @@ pub async fn create_deploy(Json(req): Json<CreateDeployRequest>) -> impl IntoRes
     }
     let env_vars = req.env_vars.clone().unwrap_or_default();
     if !env_vars.trim().is_empty() {
-        if let Err(e) = crate::docker::validate_env_content(&env_vars) {
+        if let Err(e) = crate::features::containers::validate_env_content(&env_vars) {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({ "error": e })),
@@ -1586,7 +1595,7 @@ pub async fn create_deploy(Json(req): Json<CreateDeployRequest>) -> impl IntoRes
             .into_response();
     }
     let p = DeployPipeline {
-        id: crate::auth::random_hex(6),
+        id: crate::features::identity::auth::random_hex(6),
         name,
         repo_url,
         branch: req
@@ -1599,7 +1608,7 @@ pub async fn create_deploy(Json(req): Json<CreateDeployRequest>) -> impl IntoRes
             .unwrap_or_else(|| "compose.yml".to_string())
             .trim()
             .to_string(),
-        webhook_secret: crate::auth::random_hex(20),
+        webhook_secret: crate::features::identity::auth::random_hex(20),
         target_type,
         env_vars,
         app_port: req.app_port.unwrap_or(80),
@@ -1682,7 +1691,7 @@ pub async fn update_deploy(
     // content, a non-domain host, or a malformed health path past the gate.
     if let Some(env) = req.env_vars.as_ref() {
         if !env.trim().is_empty() {
-            if let Err(e) = crate::docker::validate_env_content(env) {
+            if let Err(e) = crate::features::containers::validate_env_content(env) {
                 return (
                     StatusCode::BAD_REQUEST,
                     Json(serde_json::json!({ "error": e })),
@@ -1693,7 +1702,7 @@ pub async fn update_deploy(
     }
     if let Some(domain) = req.domain.as_ref() {
         let d = domain.trim().to_ascii_lowercase();
-        if !d.is_empty() && !crate::sites::is_valid_domain(&d) {
+        if !d.is_empty() && !crate::features::sites::vhosts::is_valid_domain(&d) {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({ "error": "invalid domain" })),
@@ -1758,7 +1767,7 @@ pub async fn update_deploy(
     let updated = p.clone();
     match save_pipelines(&list) {
         Ok(_) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "deploys",
                 &format!("updated project {}", updated.name),
                 "ok",
@@ -2065,7 +2074,7 @@ pub async fn run_preview(
     } else if let Some(ref gen_df) = p.generated_dockerfile {
         if requested.is_empty() || requested == "Dockerfile" {
             let target_df = Path::new(&dir).join("Dockerfile.carbon");
-            let _ = crate::paths::atomic_write(&target_df, gen_df);
+            let _ = crate::platform::paths::atomic_write(&target_df, gen_df);
             "Dockerfile.carbon".to_string()
         } else {
             requested.to_string()
@@ -2103,7 +2112,7 @@ pub async fn run_preview(
         return Err(format!("preview build failed: {}", log.trim()));
     }
     // Allocate a free loopback host port for the preview.
-    let used = match crate::docker::run_bounded(
+    let used = match crate::features::containers::run_bounded(
         "docker",
         &[
             "ps".to_string(),
@@ -2170,7 +2179,7 @@ pub async fn run_preview(
         .await;
         return Err(format!("preview unhealthy: {}", log.trim()));
     }
-    let site_name = crate::sites::slugify(&format!("{}-pr{}", p.name, pr));
+    let site_name = crate::features::sites::vhosts::slugify(&format!("{}-pr{}", p.name, pr));
     if !publish_upstream_for(&site_name, &domain, port).await {
         let _ = run_logged(
             &mut log,
@@ -2196,7 +2205,7 @@ pub async fn run_preview(
     };
     p.previews.retain(|r| r.pr_number != pr);
     p.previews.push(record.clone());
-    crate::activity::record(
+    crate::features::observability::activity::record(
         "deploy.preview",
         &format!(
             "preview PR #{pr} for {} at https://{domain} (port {port})",
@@ -2233,9 +2242,9 @@ pub async fn destroy_preview(p: &mut DeployPipeline, pr: u32) -> Result<(), Stri
         None,
     )
     .await;
-    crate::sites::delete_site_by_domain(&record.domain);
+    crate::features::sites::vhosts::delete_site_by_domain(&record.domain);
     p.previews.retain(|r| r.pr_number != pr);
-    crate::activity::record(
+    crate::features::observability::activity::record(
         "deploy.preview",
         &format!("tore down preview PR #{pr} for {}", p.name),
         "ok",
@@ -2365,7 +2374,7 @@ pub async fn webhook_deploy(
                         run_preview(&mut all[pos], pr, &head_ref).await.map(|_| ())
                     };
                     if let Err(e) = &res {
-                        crate::activity::record(
+                        crate::features::observability::activity::record(
                             "deploy.preview",
                             &format!("preview PR #{pr} failed for {}: {e}", all[pos].name),
                             "error",
@@ -2410,12 +2419,15 @@ pub async fn webhook_deploy(
 pub async fn detect_repo_url(
     repo_url: &str,
     branch: Option<&str>,
-) -> Result<crate::detect::StackDetection, String> {
+) -> Result<crate::features::deploys::detect::StackDetection, String> {
     let url = repo_url.trim().to_string();
     if !url.starts_with("https://") && !url.starts_with("git@") {
         return Err("valid https:// or git@ repo URL required".to_string());
     }
-    let tmp = std::env::temp_dir().join(format!("carbon-detect-{}", crate::auth::random_hex(6)));
+    let tmp = std::env::temp_dir().join(format!(
+        "carbon-detect-{}",
+        crate::features::identity::auth::random_hex(6)
+    ));
     let _ = fs::remove_dir_all(&tmp);
     let mut args = vec!["clone".to_string(), "--depth".to_string(), "1".to_string()];
     if let Some(b) = branch.map(str::trim).filter(|s| !s.is_empty()) {
@@ -2458,7 +2470,7 @@ pub async fn detect_repo_url(
         )
         .await
         {
-            let detection = crate::detect::detect_repo(&tmp);
+            let detection = crate::features::deploys::detect::detect_repo(&tmp);
             let _ = fs::remove_dir_all(&tmp);
             let mut detection = detection;
             detection.warnings.push(format!(
@@ -2473,7 +2485,7 @@ pub async fn detect_repo_url(
         let _ = fs::remove_dir_all(&tmp);
         return Err(format!("failed to clone repository: {}", log.trim()));
     }
-    let detection = crate::detect::detect_repo(&tmp);
+    let detection = crate::features::deploys::detect::detect_repo(&tmp);
     let _ = fs::remove_dir_all(&tmp);
     Ok(detection)
 }
@@ -2580,7 +2592,7 @@ pub async fn rollback_by_id(id: &str) -> Result<DeployPipeline, String> {
     list[pos].last_log = Some(log);
     let updated = list[pos].clone();
     save_pipelines(&list)?;
-    crate::activity::record("deploy.rollback", &updated.name, "ok");
+    crate::features::observability::activity::record("deploy.rollback", &updated.name, "ok");
     Ok(updated)
 }
 

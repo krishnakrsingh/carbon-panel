@@ -222,7 +222,7 @@ pub fn collect_snapshot(prev_cpu: (u64, u64)) -> (TelemetrySnapshot, (u64, u64))
     if let Some(root) = stat_disk("/") {
         disks.push(root);
     }
-    let home_path = crate::paths::default_home_string();
+    let home_path = crate::platform::paths::default_home_string();
     if Path::new(&home_path).exists() {
         if let Some(home) = stat_disk(&home_path) {
             if disks.first().map(|d| d.total_bytes) != Some(home.total_bytes) {

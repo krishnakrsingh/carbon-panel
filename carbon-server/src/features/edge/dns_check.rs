@@ -76,7 +76,7 @@ pub fn is_cloudflare_ip(ip: &IpAddr) -> bool {
         "172.64.0.0/13",
         "131.0.72.0/22",
     ];
-    crate::auth::ip_allowed(
+    crate::features::identity::auth::ip_allowed(
         *ip,
         &cf_cidrs.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
     ) && !v4.is_loopback()
@@ -127,7 +127,7 @@ pub fn classify_dns_result(
 /// Core async check reused by both REST and MCP.
 pub async fn check_host(host: &str) -> Result<DnsCheckResult, String> {
     let clean = host.trim().to_ascii_lowercase();
-    if !crate::sites::is_valid_domain(&clean) {
+    if !crate::features::sites::vhosts::is_valid_domain(&clean) {
         return Err("invalid domain name".to_string());
     }
     let lookup_target = format!("{clean}:80");

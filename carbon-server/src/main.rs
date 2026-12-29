@@ -1,55 +1,8 @@
-// Reorganisation Phase 1: kernel modules live in app/core/platform/store.
-// Re-exported at the crate root so existing `crate::log::` / `crate::paths::`
-// / `crate::state_db::` / `crate::ui::` call sites stay untouched during the
-// moves; Phase 2 rewires them to the owning modules directly.
 mod app;
 mod core;
 mod features;
 mod platform;
 mod store;
-
-pub(crate) use app::static_ui as ui;
-pub(crate) use core::log;
-pub(crate) use features::backups::cloud_backup;
-pub(crate) use features::backups::local as backups;
-pub(crate) use features::backups::migration;
-pub(crate) use features::catalog::templates as catalog;
-pub(crate) use features::containers as docker;
-pub(crate) use features::databases::db_ops;
-pub(crate) use features::databases::engines as databases;
-pub(crate) use features::deploys::detect;
-pub(crate) use features::deploys::pipelines as deploys;
-pub(crate) use features::edge::acme;
-pub(crate) use features::edge::certs;
-pub(crate) use features::edge::dns_check;
-pub(crate) use features::edge::profile;
-pub(crate) use features::edge::publish;
-pub(crate) use features::edge::tunnel;
-pub(crate) use features::host::cron;
-pub(crate) use features::host::files;
-pub(crate) use features::host::network;
-pub(crate) use features::host::packages;
-pub(crate) use features::host::processes;
-pub(crate) use features::host::services;
-pub(crate) use features::identity::auth;
-pub(crate) use features::identity::totp;
-pub(crate) use features::mcp;
-pub(crate) use features::observability::activity;
-pub(crate) use features::observability::journal;
-pub(crate) use features::observability::metrics;
-pub(crate) use features::observability::monitors;
-pub(crate) use features::observability::notifications;
-pub(crate) use features::observability::telemetry;
-pub(crate) use features::security::fail2ban;
-pub(crate) use features::security::security_audit;
-pub(crate) use features::security::ssh_hardening;
-pub(crate) use features::security::tamper;
-pub(crate) use features::security::waf;
-pub(crate) use features::sites::site_analytics;
-pub(crate) use features::sites::vhosts as sites;
-pub(crate) use platform::distro;
-pub(crate) use platform::paths;
-pub(crate) use store::state_db;
 
 use std::net::SocketAddr;
 
@@ -59,7 +12,7 @@ async fn main() {
         std::process::exit(code);
     }
 
-    let auth_state = auth::AuthState::load_or_default();
+    let auth_state = features::identity::auth::AuthState::load_or_default();
     let cfg_bind = auth_state
         .config
         .lock()
@@ -68,8 +21,8 @@ async fn main() {
         .clone();
     let bind = match std::env::var("CARBON_BIND") {
         Ok(b) => b,
-        Err(_) if !auth::is_initialized() => {
-            log::info("setup", "first-run setup mode: listening on 127.0.0.1:18080 (forward via SSH or set CARBON_BIND explicitly) — enter the one-time setup token logged above in the web wizard");
+        Err(_) if !features::identity::auth::is_initialized() => {
+            core::log::info("setup", "first-run setup mode: listening on 127.0.0.1:18080 (forward via SSH or set CARBON_BIND explicitly) — enter the one-time setup token logged above in the web wizard");
             "127.0.0.1:18080".to_string()
         }
         Err(_) => cfg_bind,
@@ -77,7 +30,7 @@ async fn main() {
     let addr: SocketAddr = match bind.parse() {
         Ok(a) => a,
         Err(e) => {
-            log::error("startup", &format!("invalid bind address '{bind}': {e}"));
+            core::log::error("startup", &format!("invalid bind address '{bind}': {e}"));
             std::process::exit(2);
         }
     };
@@ -86,8 +39,8 @@ async fn main() {
 
     // Install the MCP control plane: shared scoped-token store, guarded exec
     // limits and the agent workspace. Must run before any /mcp route is served.
-    let mcp_state = std::sync::Arc::new(mcp::McpState::new(
-        mcp::TokenStore::load(),
+    let mcp_state = std::sync::Arc::new(features::mcp::McpState::new(
+        features::mcp::TokenStore::load(),
         auth_state.clone(),
     ));
 
@@ -97,11 +50,11 @@ async fn main() {
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(l) => l,
         Err(e) => {
-            log::error("startup", &format!("failed to bind {addr}: {e}"));
+            core::log::error("startup", &format!("failed to bind {addr}: {e}"));
             std::process::exit(2);
         }
     };
-    log::info(
+    core::log::info(
         "startup",
         &format!(
             "carbon v{} listening on http://{addr}",
@@ -114,9 +67,9 @@ async fn main() {
     )
     .with_graceful_shutdown(app::tasks::shutdown_signal());
     match server.await {
-        Ok(()) => log::info("shutdown", "server stopped cleanly"),
+        Ok(()) => core::log::info("shutdown", "server stopped cleanly"),
         Err(e) => {
-            log::error("server", &format!("server error: {e}"));
+            core::log::error("server", &format!("server error: {e}"));
             std::process::exit(1);
         }
     }

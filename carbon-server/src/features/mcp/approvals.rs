@@ -79,7 +79,7 @@ pub struct Approval {
 }
 
 fn approvals_path() -> std::path::PathBuf {
-    crate::paths::config_file("mcp-approvals.json")
+    crate::platform::paths::config_file("mcp-approvals.json")
 }
 
 use crate::core::time::now_secs;
@@ -106,7 +106,7 @@ fn load_from(path: &std::path::Path) -> Result<Vec<Approval>, String> {
 
 fn save_to(path: &std::path::Path, list: &[Approval]) -> Result<(), String> {
     let json = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-    crate::paths::atomic_write(path, json)
+    crate::platform::paths::atomic_write(path, json)
 }
 
 fn prune(list: &mut Vec<Approval>, now: u64) {
@@ -145,7 +145,7 @@ pub fn gate_with(
         return GateOutcome::Allowed;
     }
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let locked = crate::paths::with_file_lock(path, || {
+    let locked = crate::platform::paths::with_file_lock(path, || {
         let mut list = load_from(path)?;
         prune(&mut list, now);
         let digest = digest_for(tool, detail);
@@ -171,7 +171,7 @@ pub fn gate_with(
         // 3) Create a new pending request.
         let truncated_detail: String = detail.chars().take(300).collect();
         let approval = Approval {
-            id: crate::auth::random_hex(8),
+            id: crate::features::identity::auth::random_hex(8),
             token_id: token_id.to_string(),
             token_name: token_name.to_string(),
             tool: tool.to_string(),
@@ -190,7 +190,7 @@ pub fn gate_with(
     match locked {
         Ok(outcome) => outcome,
         Err(e) => {
-            crate::log::error("mcp.approvals", &format!("{e} — failing closed"));
+            crate::core::log::error("mcp.approvals", &format!("{e} — failing closed"));
             GateOutcome::NeedsApproval("store-error".to_string())
         }
     }
@@ -215,7 +215,7 @@ pub fn needs_approval(auth: &McpAuth, tool: &str, detail: &str) -> Option<String
     ) {
         GateOutcome::Allowed => None,
         GateOutcome::NeedsApproval(id) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "mcp.approval.requested",
                 &format!("[{}] {tool} awaiting approval ({id})", auth.token_name),
                 "ok",
@@ -265,7 +265,7 @@ pub fn list_approvals() -> Vec<Approval> {
     let mut list = match load_from(&approvals_path()) {
         Ok(v) => v,
         Err(e) => {
-            crate::log::error("mcp.approvals", &e);
+            crate::core::log::error("mcp.approvals", &e);
             return Vec::new();
         }
     };
@@ -286,7 +286,7 @@ pub fn decide_with_mode(id: &str, approve: bool, allow_15m: bool) -> bool {
     let ok = {
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let path = approvals_path();
-        crate::paths::with_file_lock(&path, || {
+        crate::platform::paths::with_file_lock(&path, || {
             let mut list = load_from(&path)?;
             let now = now_secs();
             prune(&mut list, now);

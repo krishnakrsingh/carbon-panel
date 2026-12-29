@@ -24,11 +24,11 @@ pub struct CloudDestination {
 }
 
 fn dests_path() -> PathBuf {
-    crate::paths::config_file("cloud-destinations.json")
+    crate::platform::paths::config_file("cloud-destinations.json")
 }
 
 fn rclone_conf_path() -> PathBuf {
-    crate::paths::config_file("rclone.conf")
+    crate::platform::paths::config_file("rclone.conf")
 }
 
 pub fn valid_remote_name(name: &str) -> bool {
@@ -68,13 +68,13 @@ pub fn render_rclone_section(
 }
 
 fn load_dests() -> Vec<CloudDestination> {
-    crate::state_db::load("cloud-destinations", &dests_path()).unwrap_or_default()
+    crate::store::state_db::load("cloud-destinations", &dests_path()).unwrap_or_default()
 }
 
 fn save_dests(list: &[CloudDestination]) -> Result<(), String> {
     let path = dests_path();
-    crate::paths::with_file_lock(&path, || {
-        crate::state_db::save("cloud-destinations", &path, &list.to_vec())
+    crate::platform::paths::with_file_lock(&path, || {
+        crate::store::state_db::save("cloud-destinations", &path, &list.to_vec())
     })
 }
 
@@ -220,7 +220,7 @@ pub async fn add_destination(Json(body): Json<AddDestinationBody>) -> impl IntoR
     let conf_path = rclone_conf_path();
     let mut existing = fs::read_to_string(&conf_path).unwrap_or_default();
     existing.push_str(&render_rclone_section(&name, &provider, &opts));
-    if let Err(e) = crate::paths::atomic_write(&conf_path, existing) {
+    if let Err(e) = crate::platform::paths::atomic_write(&conf_path, existing) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
@@ -244,7 +244,7 @@ pub async fn add_destination(Json(body): Json<AddDestinationBody>) -> impl IntoR
     list.retain(|d| d.id != name);
     list.push(dest.clone());
     let _ = save_dests(&list);
-    crate::activity::record(
+    crate::features::observability::activity::record(
         "backup.cloud",
         &format!("added cloud destination {name}"),
         "ok",
@@ -263,7 +263,7 @@ pub async fn encrypt_backup(
     AxumPath(name): AxumPath<String>,
     Json(body): Json<EncryptBackupBody>,
 ) -> impl IntoResponse {
-    if !crate::backups::is_valid_backup_name(&name) {
+    if !crate::features::backups::local::is_valid_backup_name(&name) {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "invalid backup name" })),
@@ -278,7 +278,7 @@ pub async fn encrypt_backup(
         )
             .into_response();
     }
-    let src = crate::paths::backup_dir().join(&name);
+    let src = crate::platform::paths::backup_dir().join(&name);
     if !src.exists() {
         return (
             StatusCode::NOT_FOUND,
@@ -287,10 +287,10 @@ pub async fn encrypt_backup(
             .into_response();
     }
     let out_name = format!("{name}.enc");
-    let dst = crate::paths::backup_dir().join(&out_name);
+    let dst = crate::platform::paths::backup_dir().join(&out_name);
     match encrypt_file_openssl(&src, &dst, pass) {
         Ok(()) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "backup.encrypt",
                 &format!("encrypted {name} -> {out_name}"),
                 "ok",
@@ -324,7 +324,9 @@ pub async fn decrypt_backup(
         )
             .into_response();
     };
-    if !crate::backups::is_valid_backup_name(base) || !crate::backups::is_valid_backup_name(&name) {
+    if !crate::features::backups::local::is_valid_backup_name(base)
+        || !crate::features::backups::local::is_valid_backup_name(&name)
+    {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "invalid backup name" })),
@@ -339,7 +341,7 @@ pub async fn decrypt_backup(
         )
             .into_response();
     }
-    let src = crate::paths::backup_dir().join(&name);
+    let src = crate::platform::paths::backup_dir().join(&name);
     if !src.exists() {
         return (
             StatusCode::NOT_FOUND,
@@ -347,12 +349,12 @@ pub async fn decrypt_backup(
         )
             .into_response();
     }
-    let dst = crate::paths::backup_dir().join(base);
+    let dst = crate::platform::paths::backup_dir().join(base);
     // Decrypt to a temp name first, verify, then atomically replace dst.
     // (The plaintext original usually still sits next to the .enc copy —
     // a hard refuse-if-exists made decrypt unusable in the normal flow,
     // and a wrong passphrase must never clobber the existing archive.)
-    let tmp_dst = crate::paths::backup_dir().join(format!("{base}.decrypting"));
+    let tmp_dst = crate::platform::paths::backup_dir().join(format!("{base}.decrypting"));
     let pass_owned = pass.to_string();
     let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
         let out = Command::new("openssl")
@@ -381,7 +383,7 @@ pub async fn decrypt_backup(
                 String::from_utf8_lossy(&out.stderr).trim()
             ));
         }
-        crate::backups::verify_backup_archive(&tmp_dst).map_err(|e| {
+        crate::features::backups::local::verify_backup_archive(&tmp_dst).map_err(|e| {
             let _ = fs::remove_file(&tmp_dst);
             format!("decrypted archive failed verification: {e}")
         })?;
@@ -393,7 +395,7 @@ pub async fn decrypt_backup(
     .await;
     match res {
         Ok(Ok(())) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "backup.decrypt",
                 &format!("decrypted {name} -> {base}"),
                 "ok",
@@ -564,14 +566,14 @@ pub async fn upload_backup_to_destination(
     Json(body): Json<UploadRemoteBody>,
 ) -> impl IntoResponse {
     let file = body.name.trim();
-    if !crate::backups::is_valid_backup_name(file) {
+    if !crate::features::backups::local::is_valid_backup_name(file) {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "invalid backup name" })),
         )
             .into_response();
     }
-    let local_path = crate::paths::backup_dir().join(file);
+    let local_path = crate::platform::paths::backup_dir().join(file);
     if !local_path.is_file() {
         return (
             StatusCode::NOT_FOUND,
@@ -588,7 +590,7 @@ pub async fn upload_backup_to_destination(
     };
     match upload_local_file(&dest, &local_path, file).await {
         Ok(()) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "backup.cloud",
                 &format!("uploaded {file} to {}", dest.name),
                 "ok",
@@ -642,8 +644,8 @@ pub async fn download_remote_file(
         dest.bucket_or_path.trim_end_matches('/'),
         file
     );
-    let local_dst = crate::paths::backup_dir().join(file);
-    let _ = fs::create_dir_all(crate::paths::backup_dir());
+    let local_dst = crate::platform::paths::backup_dir().join(file);
+    let _ = fs::create_dir_all(crate::platform::paths::backup_dir());
     let conf = rclone_conf_path();
     let dst_str = local_dst.to_string_lossy().to_string();
     let res = tokio::task::spawn_blocking(move || {
@@ -660,7 +662,7 @@ pub async fn download_remote_file(
     .await;
     match res {
         Ok(Ok(o)) if o.status.success() => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "backup.cloud",
                 &format!("downloaded {file} from {}", dest.name),
                 "ok",

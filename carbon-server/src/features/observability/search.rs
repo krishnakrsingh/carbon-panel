@@ -22,7 +22,7 @@ pub struct SearchHit {
 }
 
 fn json_array_from_file(name: &str) -> Vec<serde_json::Value> {
-    let path = crate::paths::config_file(name);
+    let path = crate::platform::paths::config_file(name);
     fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str::<Vec<serde_json::Value>>(&s).ok())
@@ -98,7 +98,7 @@ pub fn search_hits(query: &str, max_hits: usize) -> Vec<SearchHit> {
         }
     }
 
-    if let Ok(entries) = fs::read_dir(crate::paths::backup_dir()) {
+    if let Ok(entries) = fs::read_dir(crate::platform::paths::backup_dir()) {
         for e in entries.flatten() {
             let fname = e.file_name().to_string_lossy().into_owned();
             if fname.to_ascii_lowercase().contains(&q) {

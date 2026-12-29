@@ -9,7 +9,7 @@ use axum::{
 };
 use std::net::SocketAddr;
 
-use crate::auth;
+use crate::features::identity::auth;
 
 /// Security headers on every response. CSP allows the self-hosted bundle,
 /// vendored xterm, inline style attributes (React), and the Google Fonts

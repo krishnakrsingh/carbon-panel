@@ -20,7 +20,7 @@ pub struct UndoEntry {
 }
 
 fn undo_path() -> PathBuf {
-    crate::paths::config_file("mcp-undo.json")
+    crate::platform::paths::config_file("mcp-undo.json")
 }
 
 use crate::core::time::now_secs;
@@ -34,11 +34,11 @@ pub fn list_undo() -> Vec<UndoEntry> {
 
 fn save_undo(list: &[UndoEntry]) -> Result<(), String> {
     let path = undo_path();
-    crate::paths::with_file_lock(&path, || {
+    crate::platform::paths::with_file_lock(&path, || {
         if let Some(p) = path.parent() {
             fs::create_dir_all(p).map_err(|e| e.to_string())?;
         }
-        crate::paths::atomic_write(
+        crate::platform::paths::atomic_write(
             &path,
             serde_json::to_string_pretty(list).map_err(|e| e.to_string())?,
         )
@@ -81,11 +81,11 @@ pub fn restore_snapshot(id: &str) -> Result<String, String> {
         return Err("undo snapshot not found".into());
     };
     let p = PathBuf::from(&entry.target_path);
-    if !crate::files::is_safe_path(&p) {
+    if !crate::features::host::files::is_safe_path(&p) {
         return Err("unsafe restore target path".into());
     }
-    crate::paths::atomic_write(&p, &entry.prev_content).map_err(|e| e.to_string())?;
-    crate::activity::record(
+    crate::platform::paths::atomic_write(&p, &entry.prev_content).map_err(|e| e.to_string())?;
+    crate::features::observability::activity::record(
         "mcp.undo",
         &format!("restored {} from snapshot {id}", entry.target_path),
         "ok",

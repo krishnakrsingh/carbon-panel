@@ -46,7 +46,7 @@ pub struct UploadCertBody {
 // ---------- paths / index ----------
 
 fn certs_dir() -> PathBuf {
-    crate::paths::config_dir().join(CERT_DIR)
+    crate::platform::paths::config_dir().join(CERT_DIR)
 }
 
 fn index_path() -> PathBuf {
@@ -71,7 +71,7 @@ fn save_index(entries: &[CertEntry]) -> Result<(), String> {
         let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
     }
     let path = index_path();
-    crate::paths::atomic_write(
+    crate::platform::paths::atomic_write(
         &path,
         serde_json::to_string_pretty(entries).map_err(|e| e.to_string())?,
     )
@@ -489,7 +489,7 @@ pub async fn upload_cert(Json(body): Json<UploadCertBody>) -> impl IntoResponse 
             .into_response();
     }
 
-    crate::activity::record(
+    crate::features::observability::activity::record(
         "certs",
         &format!("uploaded certificate {name} ({id})"),
         "ok",
@@ -536,7 +536,7 @@ pub async fn delete_cert(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     let _ = fs::remove_file(&entry.key_path);
     match save_index(&entries) {
         Ok(()) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "certs",
                 &format!("deleted certificate {} ({id})", entry.name),
                 "ok",

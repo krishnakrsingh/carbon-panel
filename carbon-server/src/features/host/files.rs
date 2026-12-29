@@ -152,14 +152,16 @@ fn is_protected_str(trimmed: &str) -> bool {
     }
     // The panel's own state directory must never be reachable either
     // (it lives under /etc by default, but CARBON_CONFIG_DIR may move it).
-    let cfg_dir = crate::paths::config_dir().to_string_lossy().into_owned();
+    let cfg_dir = crate::platform::paths::config_dir()
+        .to_string_lossy()
+        .into_owned();
     let cfg_trimmed = normalize_for_protected(&cfg_dir);
     if path_is_or_under(trimmed, &cfg_trimmed) {
         return true;
     }
     // The operator's home root itself (legacy: /home/arduino) is protected
     // from deletion the same way /home is.
-    let home = crate::paths::default_home_string();
+    let home = crate::platform::paths::default_home_string();
     trimmed == normalize_for_protected(&home)
 }
 
@@ -174,7 +176,7 @@ pub fn is_protected_canonical(p: &Path) -> bool {
 /// Refuse archives with absolute/`..` entry names or link entries (zip/tar
 /// slip). Pure name check shared by both formats.
 pub fn archive_names_safe(names: &[String]) -> bool {
-    crate::backups::validate_tar_listing(names)
+    crate::features::backups::local::validate_tar_listing(names)
 }
 
 /// True if a `tar -tvzf` verbose listing contains symlink/hardlink entries
@@ -287,7 +289,9 @@ pub(crate) async fn stream_file_body(target: &Path) -> Result<Body, (StatusCode,
 }
 
 pub async fn list_files(Query(q): Query<PathQuery>) -> impl IntoResponse {
-    let raw_path = q.path.unwrap_or_else(crate::paths::default_home_string);
+    let raw_path = q
+        .path
+        .unwrap_or_else(crate::platform::paths::default_home_string);
     let target = PathBuf::from(&raw_path);
     if !is_safe_path(&target) || !target.is_dir() {
         return (
@@ -651,7 +655,9 @@ pub async fn rename_path(Json(body): Json<RenameBody>) -> impl IntoResponse {
 }
 
 pub async fn search_files(Query(q): Query<SearchQuery>) -> impl IntoResponse {
-    let base = q.path.unwrap_or_else(crate::paths::default_home_string);
+    let base = q
+        .path
+        .unwrap_or_else(crate::platform::paths::default_home_string);
     let needle = q.q.to_ascii_lowercase();
     let root = PathBuf::from(&base);
     if !is_safe_path(&root) || !root.is_dir() || needle.is_empty() {
@@ -768,7 +774,11 @@ pub async fn delete_path(Query(q): Query<PathQuery>) -> impl IntoResponse {
     let res = move_to_trash(&target).await;
     match res {
         Ok(item) => {
-            crate::activity::record("files", &format!("trashed {raw_path}"), "ok");
+            crate::features::observability::activity::record(
+                "files",
+                &format!("trashed {raw_path}"),
+                "ok",
+            );
             (
                 StatusCode::OK,
                 Json(serde_json::json!({ "status": "trashed", "path": raw_path, "trash_id": item.id })),
@@ -830,7 +840,11 @@ pub async fn chmod_path(Json(body): Json<ChmodBody>) -> impl IntoResponse {
         use std::os::unix::fs::PermissionsExt;
         match fs::set_permissions(&target, fs::Permissions::from_mode(parsed)) {
             Ok(_) => {
-                crate::activity::record("files", &format!("chmod {mode} {}", body.path), "ok");
+                crate::features::observability::activity::record(
+                    "files",
+                    &format!("chmod {mode} {}", body.path),
+                    "ok",
+                );
                 (
                     StatusCode::OK,
                     Json(serde_json::json!({ "status": "ok", "mode": mode })),
@@ -878,7 +892,7 @@ pub async fn bulk_delete(Json(body): Json<BulkDeleteBody>) -> impl IntoResponse 
             Err(e) => errors.push(format!("{raw_path}: {e}")),
         }
     }
-    crate::activity::record(
+    crate::features::observability::activity::record(
         "files",
         &format!("bulk deleted {deleted} item(s)"),
         if errors.is_empty() { "ok" } else { "error" },
@@ -903,19 +917,19 @@ pub struct TrashItem {
 }
 
 fn trash_dir() -> PathBuf {
-    crate::paths::data_dir().join(".carbon-trash")
+    crate::platform::paths::data_dir().join(".carbon-trash")
 }
 
 fn trash_meta_path() -> PathBuf {
-    crate::paths::config_file("trash.json")
+    crate::platform::paths::config_file("trash.json")
 }
 
 fn load_trash() -> Vec<TrashItem> {
-    crate::state_db::load("trash", &trash_meta_path()).unwrap_or_default()
+    crate::store::state_db::load("trash", &trash_meta_path()).unwrap_or_default()
 }
 
 fn save_trash(items: &[TrashItem]) -> Result<(), String> {
-    crate::state_db::save("trash", &trash_meta_path(), &items.to_vec())
+    crate::store::state_db::save("trash", &trash_meta_path(), &items.to_vec())
 }
 
 fn safe_trash_id(id: &str) -> bool {
@@ -949,7 +963,7 @@ async fn move_to_trash(target: &std::path::Path) -> Result<TrashItem, String> {
     tokio::fs::create_dir_all(&tdir)
         .await
         .map_err(|e| e.to_string())?;
-    let id = crate::auth::random_hex(6);
+    let id = crate::features::identity::auth::random_hex(6);
     let name = target
         .file_name()
         .and_then(|n| n.to_str())
@@ -1047,7 +1061,11 @@ pub async fn restore_trash(
         Ok(()) => {
             items.remove(pos);
             let _ = save_trash(&items);
-            crate::activity::record("files", &format!("restored {}", item.original_path), "ok");
+            crate::features::observability::activity::record(
+                "files",
+                &format!("restored {}", item.original_path),
+                "ok",
+            );
             Json(serde_json::json!({ "status": "restored", "path": item.original_path }))
                 .into_response()
         }
@@ -1087,7 +1105,11 @@ pub async fn purge_trash_item(
         };
     }
     let _ = save_trash(&items);
-    crate::activity::record("files", &format!("purged trash {}", item.name), "ok");
+    crate::features::observability::activity::record(
+        "files",
+        &format!("purged trash {}", item.name),
+        "ok",
+    );
     Json(serde_json::json!({ "status": "purged", "id": id })).into_response()
 }
 
@@ -1097,7 +1119,7 @@ pub async fn empty_trash() -> impl IntoResponse {
         let _ = tokio::fs::remove_dir_all(&tdir).await;
     }
     let _ = save_trash(&[]);
-    crate::activity::record("files", "emptied recycle bin", "ok");
+    crate::features::observability::activity::record("files", "emptied recycle bin", "ok");
     Json(serde_json::json!({ "status": "emptied" }))
 }
 

@@ -13,7 +13,7 @@ use std::{
 use serde::Serialize;
 use tokio::{io::AsyncReadExt, process::Command};
 
-use crate::files::is_safe_path;
+use crate::features::host::files::is_safe_path;
 
 const MAX_COMMAND_LEN: usize = 32 * 1024;
 

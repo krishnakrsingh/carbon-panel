@@ -131,7 +131,7 @@ pub async fn create_pair(
         .unwrap_or("http");
     let base = format!("{proto}://{host}");
     let setup_command = format!("curl -fsSL \"{base}/mcp/setup.sh?code={code}\" | bash");
-    crate::activity::record(
+    crate::features::observability::activity::record(
         "mcp.pair.create",
         &format!("created 5-min pairing code for '{}'", body.name.trim()),
         "ok",
@@ -194,7 +194,7 @@ pub async fn exchange_pair(
                 .get("x-forwarded-proto")
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("http");
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "mcp.pair.exchange",
                 &format!("paired MCP agent '{}' ({})", record.name, record.display),
                 "ok",

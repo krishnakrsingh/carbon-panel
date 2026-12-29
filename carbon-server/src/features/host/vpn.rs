@@ -137,7 +137,7 @@ pub async fn tailscale_up() -> impl IntoResponse {
         Ok(Ok(out)) => {
             let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
             let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "vpn",
                 "tailscale up",
                 if out.status.success() { "ok" } else { "err" },
@@ -168,7 +168,7 @@ pub async fn tailscale_down() -> impl IntoResponse {
     let res = tokio::task::spawn_blocking(|| Command::new("tailscale").arg("down").output()).await;
     match res {
         Ok(Ok(out)) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "vpn",
                 "tailscale down",
                 if out.status.success() { "ok" } else { "err" },

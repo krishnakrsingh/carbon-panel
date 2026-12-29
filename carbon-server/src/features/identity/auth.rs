@@ -25,7 +25,7 @@ type HmacSha256 = Hmac<Sha256>;
 
 /// Path to the persisted panel configuration (`<config-dir>/config.json`).
 pub fn config_path() -> std::path::PathBuf {
-    crate::paths::config_file("config.json")
+    crate::platform::paths::config_file("config.json")
 }
 
 const COOKIE_NAME: &str = "carbon_session";
@@ -150,7 +150,7 @@ impl AuthState {
         let mut generated_setup_token: Option<String> = None;
         // ARC-01: the state DB is authoritative when present; the JSON file
         // is the pre-migration fallback (and a best-effort mirror on save).
-        let from_db = crate::state_db::load::<PanelConfig>("config", &path);
+        let from_db = crate::store::state_db::load::<PanelConfig>("config", &path);
         let cfg = if let Some(c) = from_db {
             c
         } else if path.exists() {
@@ -174,7 +174,7 @@ impl AuthState {
             // wizard (`POST /api/auth/setup`) creates the real config and
             // requires the one-time setup token logged below.
             let tok = random_hex(24);
-            crate::log::info(
+            crate::core::log::info(
                 "setup",
                 &format!("first-run setup token (enter this in the web setup wizard): {tok}"),
             );
@@ -221,7 +221,7 @@ impl AuthState {
     }
 
     fn record_session(&self, token: &str, username: &str, ip: &str, user_agent: &str, exp: u64) {
-        let key = crate::totp::hash_recovery(token);
+        let key = crate::features::identity::totp::hash_recovery(token);
         let now = now_secs();
         let mut map = self
             .active_sessions
@@ -248,7 +248,7 @@ impl AuthState {
             .nth(1)
             .and_then(|s| s.parse::<u64>().ok())
             .unwrap_or_else(|| now_secs() + SESSION_TTL_SECS);
-        let key = crate::totp::hash_recovery(token);
+        let key = crate::features::identity::totp::hash_recovery(token);
         let now = now_secs();
         let mut map = self
             .revoked_sessions
@@ -263,7 +263,7 @@ impl AuthState {
     }
 
     fn is_token_revoked(&self, token: &str) -> bool {
-        let key = crate::totp::hash_recovery(token);
+        let key = crate::features::identity::totp::hash_recovery(token);
         let now = now_secs();
         let mut map = self
             .revoked_sessions
@@ -386,7 +386,7 @@ pub fn default_config(user: &str, password: &str) -> PanelConfig {
 pub fn save_config(cfg: &PanelConfig) -> Result<(), String> {
     // DB-authoritative (ARC-01): state_db::save writes state.redb first
     // (error propagates) and mirrors to config.json best-effort.
-    crate::state_db::save("config", &config_path(), cfg)
+    crate::store::state_db::save("config", &config_path(), cfg)
 }
 
 fn extract_cookie(req: &Request<Body>) -> Option<String> {
@@ -617,7 +617,7 @@ pub struct ChangePasswordRequest {
 /// `/api/auth/me` use this; in setup mode every protected route stays locked
 /// because no token can be minted against the placeholder config.
 pub fn is_initialized() -> bool {
-    if crate::state_db::has("config") {
+    if crate::store::state_db::has("config") {
         return true;
     }
     let path = config_path();
@@ -662,7 +662,7 @@ pub fn validate_username(username: &str) -> Result<String, String> {
 /// the latter mints (and logs) a fresh one-time setup token on every call
 /// while uninitialized, and only the startup state's token is accepted.
 pub fn read_config_snapshot() -> Option<PanelConfig> {
-    crate::state_db::load("config", &config_path())
+    crate::store::state_db::load("config", &config_path())
 }
 
 /// Pure setup-input validation. Returns `(username, bind)`.
@@ -727,7 +727,11 @@ pub async fn setup(
             .unwrap_or("");
         if supplied.trim().is_empty() || !auth.verify_setup_token(supplied) {
             auth.record_failure(&rate_key);
-            crate::activity::record("auth.setup_denied", "invalid setup token", "err");
+            crate::features::observability::activity::record(
+                "auth.setup_denied",
+                "invalid setup token",
+                "err",
+            );
             return (
                 StatusCode::FORBIDDEN,
                 Json(serde_json::json!({ "error": "invalid or missing setup token (check journalctl -u carbon)" })),
@@ -767,7 +771,7 @@ pub async fn setup(
         }
     }
     auth.clear_setup_token();
-    crate::activity::record("auth.setup", &user, "ok");
+    crate::features::observability::activity::record("auth.setup", &user, "ok");
     *auth.config.lock().unwrap_or_else(|e| e.into_inner()) = cfg;
     let exp = now_secs() + SESSION_TTL_SECS;
     let token = auth.sign_token(&user, exp);
@@ -805,7 +809,7 @@ pub async fn login(
     // Per-source-IP budget (12/min): honours forwarded IP headers only when
     // arriving through a trusted proxy (loopback / CARBON_TRUSTED_PROXIES).
     let rate_key = client_rate_key("", addr.ip(), &headers);
-    if crate::fail2ban::is_ip_banned(&rate_key) {
+    if crate::features::security::fail2ban::is_ip_banned(&rate_key) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "error": "your IP is temporarily banned" })),
@@ -827,7 +831,11 @@ pub async fn login(
     let user = cfg_snapshot.username.clone();
     if body.username != user || !verify_password(&cfg_snapshot.password_hash, &body.password) {
         auth.record_failure(&rate_key);
-        crate::activity::record("auth.login_failed", &body.username, "err");
+        crate::features::observability::activity::record(
+            "auth.login_failed",
+            &body.username,
+            "err",
+        );
         return (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "invalid username or password" })),
@@ -877,7 +885,7 @@ pub async fn login(
                     }
                 } else {
                     auth.record_failure(&rate_key);
-                    crate::activity::record(
+                    crate::features::observability::activity::record(
                         "auth.login_failed",
                         &format!("{user} (second factor)"),
                         "err",
@@ -892,7 +900,7 @@ pub async fn login(
         }
     }
     auth.clear_failures(&rate_key);
-    crate::activity::record("auth.login", &user, "ok");
+    crate::features::observability::activity::record("auth.login", &user, "ok");
     let exp = now_secs() + SESSION_TTL_SECS;
     let token = auth.sign_token(&user, exp);
     let ua = headers
@@ -1244,7 +1252,7 @@ pub async fn save_access(
     cfg.ip_allowlist = entries;
     match persist_and_store(&auth, &cfg) {
         Ok(()) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "auth.access",
                 &format!("allowlist updated ({} entries)", cfg.ip_allowlist.len()),
                 "ok",
@@ -1273,15 +1281,15 @@ pub async fn save_access(
 /// Replay-safe second-factor check: returns the matched TOTP step (to be
 /// persisted as `totp_last_used_step`) or `None` for invalid/replayed codes.
 fn verify_second_factor_fresh(cfg: &PanelConfig, code: &str, now: u64) -> Option<u64> {
-    cfg.totp_secret
-        .as_deref()
-        .and_then(|s| crate::totp::verify_code_fresh(s, code, now, cfg.totp_last_used_step))
+    cfg.totp_secret.as_deref().and_then(|s| {
+        crate::features::identity::totp::verify_code_fresh(s, code, now, cfg.totp_last_used_step)
+    })
 }
 
 /// If `code` matches a stored recovery-code hash, remove it (single-use).
 /// Caller must persist the config afterwards.
 fn consume_recovery(cfg: &mut PanelConfig, code: &str) -> bool {
-    let hash = crate::totp::hash_recovery(code);
+    let hash = crate::features::identity::totp::hash_recovery(code);
     match cfg
         .totp_recovery_hashes
         .iter()
@@ -1342,7 +1350,11 @@ pub async fn revoke_session_by_id(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(full_key, exp);
-    crate::activity::record("auth.session", &format!("revoked session {id}"), "ok");
+    crate::features::observability::activity::record(
+        "auth.session",
+        &format!("revoked session {id}"),
+        "ok",
+    );
     (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
 }
 
@@ -1368,7 +1380,7 @@ pub async fn totp_setup(State(auth): State<AuthState>) -> impl IntoResponse {
         )
             .into_response();
     }
-    let secret = crate::totp::generate_secret();
+    let secret = crate::features::identity::totp::generate_secret();
     cfg.totp_pending_secret = Some(secret.clone());
     match persist_and_store(&auth, &cfg) {
         Ok(()) => {}
@@ -1380,8 +1392,8 @@ pub async fn totp_setup(State(auth): State<AuthState>) -> impl IntoResponse {
                 .into_response()
         }
     }
-    crate::activity::record("auth.totp_setup", &cfg.username, "ok");
-    let uri = crate::totp::otpauth_uri("Carbon Panel", &cfg.username, &secret);
+    crate::features::observability::activity::record("auth.totp_setup", &cfg.username, "ok");
+    let uri = crate::features::identity::totp::otpauth_uri("Carbon Panel", &cfg.username, &secret);
     (
         StatusCode::OK,
         Json(serde_json::json!({ "secret": secret, "otpauth_uri": uri })),
@@ -1412,7 +1424,8 @@ pub async fn totp_enable(
         )
             .into_response();
     };
-    let matched_step = crate::totp::verify_code_fresh(&pending, &body.code, now_secs(), None);
+    let matched_step =
+        crate::features::identity::totp::verify_code_fresh(&pending, &body.code, now_secs(), None);
     let Some(matched_step) = matched_step else {
         return (
             StatusCode::UNAUTHORIZED,
@@ -1421,11 +1434,11 @@ pub async fn totp_enable(
             .into_response();
     };
     let codes: Vec<String> = (0..8)
-        .map(|_| crate::totp::generate_recovery_code())
+        .map(|_| crate::features::identity::totp::generate_recovery_code())
         .collect();
     cfg.totp_recovery_hashes = codes
         .iter()
-        .map(|c| crate::totp::hash_recovery(c))
+        .map(|c| crate::features::identity::totp::hash_recovery(c))
         .collect();
     cfg.totp_secret = Some(pending);
     cfg.totp_pending_secret = None;
@@ -1440,7 +1453,7 @@ pub async fn totp_enable(
         )
             .into_response();
     }
-    crate::activity::record("auth.totp_enabled", &username, "ok");
+    crate::features::observability::activity::record("auth.totp_enabled", &username, "ok");
     let cookie = session_cookie(
         &auth,
         &username,
@@ -1504,7 +1517,7 @@ pub async fn totp_disable(
         )
             .into_response();
     }
-    crate::activity::record("auth.totp_disabled", &username, "ok");
+    crate::features::observability::activity::record("auth.totp_disabled", &username, "ok");
     let cookie = session_cookie(
         &auth,
         &username,
@@ -1689,8 +1702,8 @@ mod tests {
     #[test]
     fn test_recovery_code_single_use() {
         let mut cfg = default_config("tester", "pw123456");
-        let code = crate::totp::generate_recovery_code();
-        cfg.totp_recovery_hashes = vec![crate::totp::hash_recovery(&code)];
+        let code = crate::features::identity::totp::generate_recovery_code();
+        cfg.totp_recovery_hashes = vec![crate::features::identity::totp::hash_recovery(&code)];
         assert!(consume_recovery(&mut cfg, &code));
         assert!(cfg.totp_recovery_hashes.is_empty());
         assert!(!consume_recovery(&mut cfg, &code), "second use must fail");

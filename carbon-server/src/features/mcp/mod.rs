@@ -68,11 +68,11 @@ pub struct McpState {
     /// handlers requiring `State<AuthState>` (profile, security audit,
     /// publish, tunnel bootstrap) receive it from here — explicitly
     /// constructed in `main()`, never via a process-global (Phase 2, E2.5a).
-    pub auth: crate::auth::AuthState,
+    pub auth: crate::features::identity::auth::AuthState,
 }
 
 impl McpState {
-    pub fn new(tokens: TokenStore, auth: crate::auth::AuthState) -> Self {
+    pub fn new(tokens: TokenStore, auth: crate::features::identity::auth::AuthState) -> Self {
         let exec_timeout = env_secs("CARBON_MCP_EXEC_TIMEOUT", 300);
         let exec_max_timeout = env_secs("CARBON_MCP_EXEC_MAX_TIMEOUT", 1800).max(exec_timeout);
         let exec_max_output = env_usize("CARBON_MCP_EXEC_MAX_OUTPUT", 1 << 20);
@@ -151,7 +151,7 @@ fn env_secs(key: &str, default: u64) -> u64 {
 
 fn default_workspace() -> String {
     for candidate in [
-        crate::paths::default_home_string(),
+        crate::platform::paths::default_home_string(),
         "/root".into(),
         "/srv".into(),
         "/opt".into(),
@@ -299,7 +299,7 @@ pub fn service(state: Arc<McpState>) -> StreamableHttpService<CarbonMcp, LocalSe
 /// The returned router carries no state of its own (`AuthState` here is only
 /// the host router's missing-state marker), so it is merged into the main app
 /// before `.with_state(...)`.
-pub fn router(state: Arc<McpState>) -> axum::Router<crate::auth::AuthState> {
+pub fn router(state: Arc<McpState>) -> axum::Router<crate::features::identity::auth::AuthState> {
     axum::Router::new()
         .nest_service("/mcp", service(state.clone()))
         .layer(axum::middleware::from_fn_with_state(
@@ -310,7 +310,9 @@ pub fn router(state: Arc<McpState>) -> axum::Router<crate::auth::AuthState> {
 
 /// REST routes for managing MCP tokens. Mounted inside the cookie-protected
 /// router so only a logged-in operator can mint or revoke agent credentials.
-pub fn rest_router(state: Arc<McpState>) -> axum::Router<crate::auth::AuthState> {
+pub fn rest_router(
+    state: Arc<McpState>,
+) -> axum::Router<crate::features::identity::auth::AuthState> {
     use axum::routing::{delete, get, post};
     axum::Router::new()
         .route("/api/mcp/info", get(rest::info))
@@ -346,7 +348,9 @@ pub fn rest_router(state: Arc<McpState>) -> axum::Router<crate::auth::AuthState>
 }
 
 /// Public MCP discovery, OAuth 2.1, and 1-command pairing endpoints.
-pub fn public_router(state: Arc<McpState>) -> axum::Router<crate::auth::AuthState> {
+pub fn public_router(
+    state: Arc<McpState>,
+) -> axum::Router<crate::features::identity::auth::AuthState> {
     use axum::routing::{get, post};
     axum::Router::new()
         .route(

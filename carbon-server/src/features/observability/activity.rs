@@ -4,7 +4,7 @@ use std::{fs, sync::Mutex};
 
 /// Path to the bounded JSONL activity log (`<config-dir>/activity.log`).
 fn activity_path() -> std::path::PathBuf {
-    crate::paths::config_file("activity.log")
+    crate::platform::paths::config_file("activity.log")
 }
 
 const MAX_ENTRIES: usize = 200;

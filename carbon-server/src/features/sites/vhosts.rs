@@ -97,7 +97,7 @@ fn default_true_site() -> bool {
 }
 
 fn sites_path() -> PathBuf {
-    crate::paths::config_file("sites.json")
+    crate::platform::paths::config_file("sites.json")
 }
 
 fn nginx_dir() -> PathBuf {
@@ -113,17 +113,17 @@ fn sites_root() -> PathBuf {
         .ok()
         .map(|v| PathBuf::from(v.trim()))
         .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(crate::paths::sites_root_dir)
+        .unwrap_or_else(crate::platform::paths::sites_root_dir)
 }
 
 use crate::core::time::now_secs;
 
 pub(crate) fn load_sites() -> Vec<Site> {
-    crate::state_db::load("sites", &sites_path()).unwrap_or_default()
+    crate::store::state_db::load("sites", &sites_path()).unwrap_or_default()
 }
 
 fn save_sites(sites: &[Site]) -> Result<(), String> {
-    crate::state_db::save("sites", &sites_path(), &sites.to_vec())
+    crate::store::state_db::save("sites", &sites_path(), &sites.to_vec())
 }
 
 // ---------- validation (pure) ----------
@@ -276,7 +276,9 @@ fn is_valid_dir_path(path: &str) -> bool {
     // Note: `Path::is_absolute()` is false for "/x" on Windows, so use the
     // same leading-slash policy as the files module.
     let p = Path::new(trimmed);
-    trimmed.starts_with('/') && !trimmed.contains("..") && crate::files::is_safe_path(p)
+    trimmed.starts_with('/')
+        && !trimmed.contains("..")
+        && crate::features::host::files::is_safe_path(p)
 }
 
 /// Docroots additionally must not be a protected system root.
@@ -308,7 +310,7 @@ fn render_server_block(out: &mut String, site: &Site, ssl: bool) {
     let _ = writeln!(
         out,
         "    include {};",
-        crate::waf::rules_inc_path().to_string_lossy()
+        crate::features::security::waf::rules_inc_path().to_string_lossy()
     );
     out.push('\n');
     let _ = writeln!(out, "    access_log {log_base}.access.log;");
@@ -506,9 +508,10 @@ fn write_site_config(site: &Site) -> Result<(), String> {
     // (rendered from the current WAF config) before any vhost referencing
     // them is written, otherwise `nginx -t` fails on the missing include
     // or on undefined WAF variables.
-    crate::waf::ensure_waf_files();
+    crate::features::security::waf::ensure_waf_files();
     let path = dir.join(config_file_name(&site.name));
-    crate::paths::atomic_write(&path, render_nginx_config(site)).map_err(|e| e.to_string())?;
+    crate::platform::paths::atomic_write(&path, render_nginx_config(site))
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -816,7 +819,7 @@ pub async fn create_site(Json(body): Json<CreateSiteBody>) -> impl IntoResponse 
         )
             .into_response();
     }
-    crate::activity::record(
+    crate::features::observability::activity::record(
         "sites",
         &format!("created site {} ({})", site.name, site.domains.join(",")),
         "ok",
@@ -930,7 +933,11 @@ pub async fn site_action(AxumPath((id, action)): AxumPath<(String, String)>) -> 
                     .into_response();
             }
             let note = test_and_reload().unwrap_or_else(|e| e);
-            crate::activity::record("sites", &format!("{action} site {name}"), "ok");
+            crate::features::observability::activity::record(
+                "sites",
+                &format!("{action} site {name}"),
+                "ok",
+            );
             (
                 StatusCode::OK,
                 Json(serde_json::json!({ "status": "ok", "enabled": enable, "note": note })),
@@ -948,7 +955,7 @@ pub async fn site_action(AxumPath((id, action)): AxumPath<(String, String)>) -> 
                     .into_response();
             }
             let note = test_and_reload().unwrap_or_else(|e| e);
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "sites",
                 &format!(
                     "deleted site {} (docroot kept at {})",
@@ -1054,7 +1061,7 @@ pub async fn update_site_rules(
         if let Some(parent) = conf_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        if let Err(e) = crate::paths::atomic_write(&conf_path, rendered) {
+        if let Err(e) = crate::platform::paths::atomic_write(&conf_path, rendered) {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": e.to_string() })),
@@ -1064,7 +1071,7 @@ pub async fn update_site_rules(
         if nginx_installed() {
             if let Err(err) = test_and_reload() {
                 if let Some(old) = prev_conf {
-                    let _ = crate::paths::atomic_write(&conf_path, old);
+                    let _ = crate::platform::paths::atomic_write(&conf_path, old);
                 }
                 sites[pos] = prev_site;
                 let _ = save_sites(&sites);
@@ -1085,7 +1092,7 @@ pub async fn update_site_rules(
         )
             .into_response();
     }
-    crate::activity::record(
+    crate::features::observability::activity::record(
         "site.rules",
         &format!(
             "updated proxy rules for {} ({} rules)",
@@ -1288,10 +1295,10 @@ pub async fn update_site_options(
                     .into_response()
             }
         };
-        let ht_dir = crate::paths::config_dir().join("htpasswd");
+        let ht_dir = crate::platform::paths::config_dir().join("htpasswd");
         let _ = fs::create_dir_all(&ht_dir);
         let ht_file = ht_dir.join(format!("{}.htpasswd", sites[pos].id));
-        if let Err(e) = crate::paths::atomic_write(&ht_file, format!("{u}:{hash}\n")) {
+        if let Err(e) = crate::platform::paths::atomic_write(&ht_file, format!("{u}:{hash}\n")) {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": e.to_string() })),
@@ -1337,7 +1344,7 @@ pub async fn update_site_options(
         if let Some(parent) = conf_path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        if let Err(e) = crate::paths::atomic_write(&conf_path, rendered) {
+        if let Err(e) = crate::platform::paths::atomic_write(&conf_path, rendered) {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": e.to_string() })),
@@ -1347,7 +1354,7 @@ pub async fn update_site_options(
         if nginx_installed() {
             if let Err(err) = test_and_reload() {
                 if let Some(old) = prev_conf {
-                    let _ = crate::paths::atomic_write(&conf_path, old);
+                    let _ = crate::platform::paths::atomic_write(&conf_path, old);
                 }
                 sites[pos] = prev_site;
                 let _ = save_sites(&sites);
@@ -1368,7 +1375,7 @@ pub async fn update_site_options(
         )
             .into_response();
     }
-    crate::activity::record(
+    crate::features::observability::activity::record(
         "site.options",
         &format!("updated options for {}", updated.name),
         "ok",
@@ -1538,10 +1545,13 @@ pub async fn upload_static_zip(
                 sites[pos].spa_fallback = true;
                 let _ = save_sites(&sites);
                 let conf_path = nginx_dir().join(format!("carbon-{}.conf", sites[pos].name));
-                let _ = crate::paths::atomic_write(&conf_path, render_nginx_config(&sites[pos]));
+                let _ = crate::platform::paths::atomic_write(
+                    &conf_path,
+                    render_nginx_config(&sites[pos]),
+                );
                 let _ = test_and_reload();
             }
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "site.zip",
                 &format!("deployed {} files into {}", entries.len(), sites[pos].name),
                 "ok",
@@ -1612,13 +1622,13 @@ pub async fn update_site_config(
         let path = dir.join(config_file_name(&site.name));
         let prev = fs::read_to_string(&path).ok();
 
-        crate::paths::atomic_write(&path, &body.config).map_err(|e| e.to_string())?;
+        crate::platform::paths::atomic_write(&path, &body.config).map_err(|e| e.to_string())?;
 
         if nginx_installed() {
             if let Err(e) = test_and_reload() {
                 match prev {
                     Some(old) => {
-                        let _ = crate::paths::atomic_write(&path, old);
+                        let _ = crate::platform::paths::atomic_write(&path, old);
                     }
                     None => {
                         let _ = fs::remove_file(&path);
@@ -1627,7 +1637,7 @@ pub async fn update_site_config(
                 return Err(format!("{e} (reverted previous config)"));
             }
         }
-        crate::activity::record(
+        crate::features::observability::activity::record(
             "sites",
             &format!("updated nginx config for {}", site.name),
             "ok",

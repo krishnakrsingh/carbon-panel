@@ -35,8 +35,8 @@ pub async fn export_migration_bundle() -> impl IntoResponse {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let cfg_dir = crate::paths::config_dir();
-    let backup_dir = crate::paths::backup_dir();
+    let cfg_dir = crate::platform::paths::config_dir();
+    let backup_dir = crate::platform::paths::backup_dir();
     let _ = fs::create_dir_all(&backup_dir);
 
     // Stage the bundle from the state DB (authoritative since ARC-01),
@@ -56,7 +56,7 @@ pub async fn export_migration_bundle() -> impl IntoResponse {
     for name in MIGRATION_FILES {
         let stem = name.trim_end_matches(".json");
         let p = cfg_dir.join(name);
-        if let Some(bytes) = crate::state_db::registry_bytes(stem, &p) {
+        if let Some(bytes) = crate::store::state_db::registry_bytes(stem, &p) {
             if fs::write(stage_dir.join(name), &bytes).is_err() {
                 continue;
             }
@@ -76,7 +76,7 @@ pub async fn export_migration_bundle() -> impl IntoResponse {
         "created_epoch": ts,
         "members": members,
     });
-    if let Err(e) = crate::paths::atomic_write(
+    if let Err(e) = crate::platform::paths::atomic_write(
         &manifest_path,
         serde_json::to_string_pretty(&manifest).unwrap_or_default(),
     ) {
@@ -108,7 +108,7 @@ pub async fn export_migration_bundle() -> impl IntoResponse {
     match res {
         Ok(Ok(o)) if o.status.success() => {
             let size = fs::metadata(&archive_path).map(|m| m.len()).unwrap_or(0);
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "backup.migration",
                 &format!("exported migration bundle {archive_name} ({size} bytes)"),
                 "ok",
@@ -169,8 +169,8 @@ pub async fn import_migration_bundle(body: Bytes) -> impl IntoResponse {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs();
-    let cfg_dir = crate::paths::config_dir();
-    let backup_dir = crate::paths::backup_dir();
+    let cfg_dir = crate::platform::paths::config_dir();
+    let backup_dir = crate::platform::paths::backup_dir();
     let _ = fs::create_dir_all(&backup_dir);
     let _ = fs::create_dir_all(cfg_dir);
     let tmp_path = backup_dir.join(format!(".import-migration-{ts}.tar.gz"));
@@ -244,7 +244,7 @@ pub async fn import_migration_bundle(body: Bytes) -> impl IntoResponse {
                 let path = cfg_dir.join(name);
                 match fs::read(&path)
                     .map_err(|e| e.to_string())
-                    .and_then(|b| crate::state_db::import_bytes(stem, &path, &b))
+                    .and_then(|b| crate::store::state_db::import_bytes(stem, &path, &b))
                 {
                     Ok(()) => {}
                     Err(e) => {
@@ -258,7 +258,7 @@ pub async fn import_migration_bundle(body: Bytes) -> impl IntoResponse {
                     }
                 }
             }
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "backup.migration",
                 &format!(
                     "imported {} config file(s) from migration bundle",

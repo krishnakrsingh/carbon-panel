@@ -23,7 +23,7 @@ static STORE_LOCK: Mutex<()> = Mutex::new(());
 const MAX_ITEMS: usize = 200;
 const DEDUPE_WINDOW_SECS: u64 = 24 * 3600;
 fn backup_dir() -> std::path::PathBuf {
-    crate::paths::backup_dir()
+    crate::platform::paths::backup_dir()
 }
 
 #[derive(Clone, Serialize, Deserialize, Default)]
@@ -86,17 +86,17 @@ struct Store {
 }
 
 fn store_path() -> std::path::PathBuf {
-    crate::paths::config_file("notifications.json")
+    crate::platform::paths::config_file("notifications.json")
 }
 
 use crate::core::time::now_secs;
 
 fn load() -> Store {
-    crate::state_db::load("notifications", &store_path()).unwrap_or_default()
+    crate::store::state_db::load("notifications", &store_path()).unwrap_or_default()
 }
 
 fn save(store: &Store) -> Result<(), String> {
-    crate::state_db::save("notifications", &store_path(), store)
+    crate::store::state_db::save("notifications", &store_path(), store)
 }
 
 // ---------- pure alert logic ----------
@@ -316,7 +316,7 @@ fn newest_backup_age_days() -> Option<u64> {
 }
 
 fn collect_inputs() -> AlertInputs {
-    let snap = crate::telemetry::collect_snapshot((0, 0)).0;
+    let snap = crate::features::observability::telemetry::collect_snapshot((0, 0)).0;
     let mem_pct = if snap.memory.total_kb > 0 {
         snap.memory.used_kb as f64 * 100.0 / snap.memory.total_kb as f64
     } else {
@@ -340,7 +340,7 @@ fn collect_inputs() -> AlertInputs {
     // Never `AuthState::load_or_default()` here: while uninitialized it mints
     // and logs a fresh setup token on every call, and only the startup
     // state's token is accepted by the setup wizard.
-    let (bind_all, totp_enabled) = match crate::auth::read_config_snapshot() {
+    let (bind_all, totp_enabled) = match crate::features::identity::auth::read_config_snapshot() {
         Some(cfg) => (
             cfg.bind.starts_with("0.0.0.0") || cfg.bind.starts_with("::"),
             cfg.totp_secret.is_some(),
@@ -542,7 +542,11 @@ pub async fn save_settings(Json(body): Json<NotifySettingsBody>) -> impl IntoRes
     }
     match save(&store) {
         Ok(()) => {
-            crate::activity::record("notifications", "channel settings updated", "ok");
+            crate::features::observability::activity::record(
+                "notifications",
+                "channel settings updated",
+                "ok",
+            );
             (StatusCode::OK, Json(serde_json::json!({ "status": "ok" }))).into_response()
         }
         Err(e) => (

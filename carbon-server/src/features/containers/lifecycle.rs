@@ -20,7 +20,7 @@ pub struct CreateContainerRequest {
     pub restart: Option<String>,
 }
 
-pub use crate::catalog::list_templates;
+pub use crate::features::catalog::templates::list_templates;
 
 pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -197,7 +197,11 @@ pub async fn create_container(Json(req): Json<CreateContainerRequest>) -> impl I
     args.push(image.clone());
     match run_bounded("docker", &args, 120).await {
         Ok((true, stdout, _)) => {
-            crate::activity::record("container", &format!("created {name} ({image})"), "ok");
+            crate::features::observability::activity::record(
+                "container",
+                &format!("created {name} ({image})"),
+                "ok",
+            );
             (
                 StatusCode::OK,
                 Json(serde_json::json!({ "status": "created", "id": stdout.trim().to_string() })),
@@ -241,7 +245,11 @@ pub async fn container_action(
     };
     match docker_http(method, &path).await {
         Ok((code, body)) if (200..400).contains(&code) => {
-            crate::activity::record("container", &format!("{action} {id}"), "ok");
+            crate::features::observability::activity::record(
+                "container",
+                &format!("{action} {id}"),
+                "ok",
+            );
             (
                 StatusCode::OK,
                 Json(
@@ -364,7 +372,11 @@ pub async fn update_container_resources(
     args.push(id.clone());
     match run_bounded("docker", &args, 30).await {
         Ok((true, _, _)) => {
-            crate::activity::record("container", &format!("updated limits on {id}"), "ok");
+            crate::features::observability::activity::record(
+                "container",
+                &format!("updated limits on {id}"),
+                "ok",
+            );
             (
                 StatusCode::OK,
                 Json(serde_json::json!({ "ok": true, "id": id })),
@@ -546,7 +558,7 @@ pub async fn upgrade_container_image(AxumPath(id): AxumPath<String>) -> impl Int
         .await
         {
             Ok((true, _, _)) => {
-                crate::activity::record(
+                crate::features::observability::activity::record(
                     "backup.pre_action",
                     &format!("tagged {image} -> {prev_tag} before upgrade of {id}"),
                     "ok",
@@ -554,7 +566,7 @@ pub async fn upgrade_container_image(AxumPath(id): AxumPath<String>) -> impl Int
                 Some(prev_tag)
             }
             _ => {
-                crate::activity::record(
+                crate::features::observability::activity::record(
                     "backup.pre_action",
                     &format!("could not tag {image} before upgrade of {id}"),
                     "error",
@@ -598,7 +610,7 @@ pub async fn upgrade_container_image(AxumPath(id): AxumPath<String>) -> impl Int
         .await;
         match up {
             Ok((true, _, _)) => {
-                crate::activity::record(
+                crate::features::observability::activity::record(
                     "container",
                     &format!("upgraded & recreated {id} ({image})"),
                     "ok",
@@ -628,7 +640,7 @@ pub async fn upgrade_container_image(AxumPath(id): AxumPath<String>) -> impl Int
             }
         }
     }
-    crate::activity::record(
+    crate::features::observability::activity::record(
         "container",
         &format!("pulled latest {image} for {id}"),
         "ok",

@@ -387,7 +387,7 @@ pub async fn token_exchange(
         auth_code.require_approval,
     ) {
         Ok((record, token)) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "mcp.oauth.token",
                 &format!("issued OAuth token '{}' ({})", record.name, record.display),
                 "ok",

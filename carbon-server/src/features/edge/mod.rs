@@ -8,7 +8,7 @@ pub mod publish;
 pub mod tunnel;
 
 /// router routes owned by this feature (assembled in `app::router`).
-pub fn router() -> axum::Router<crate::auth::AuthState> {
+pub fn router() -> axum::Router<crate::features::identity::auth::AuthState> {
     use axum::routing::{delete, get, post};
     axum::Router::new()
         .route(

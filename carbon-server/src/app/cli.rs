@@ -1,7 +1,9 @@
 //! Subcommands parsed before serving: `serve` (default), `version`,
 //! `init`, and the MCP token management commands.
 
-use crate::{activity, auth, mcp};
+use crate::features::identity::auth;
+use crate::features::mcp;
+use crate::features::observability::activity;
 
 pub fn run_cli() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();

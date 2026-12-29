@@ -6,7 +6,7 @@ use std::{fs, path::PathBuf};
 const MAX_RUNBOOK_BYTES: usize = 64 * 1024;
 
 pub fn runbook_path() -> PathBuf {
-    crate::paths::config_file("agent-runbook.md")
+    crate::platform::paths::config_file("agent-runbook.md")
 }
 
 pub fn read_runbook() -> String {
@@ -23,7 +23,7 @@ pub fn write_runbook(content: &str) -> Result<(), String> {
     if let Some(p) = path.parent() {
         fs::create_dir_all(p).map_err(|e| e.to_string())?;
     }
-    crate::paths::atomic_write(&path, content).map_err(|e| e.to_string())?;
+    crate::platform::paths::atomic_write(&path, content).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

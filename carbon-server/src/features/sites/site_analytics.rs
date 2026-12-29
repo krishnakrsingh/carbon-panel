@@ -89,7 +89,7 @@ pub fn analyze_access_log(text: &str) -> SiteAnalytics {
 }
 
 pub async fn get_site_analytics(AxumPath(name): AxumPath<String>) -> impl IntoResponse {
-    if !crate::sites::is_valid_site_name(&name) {
+    if !crate::features::sites::vhosts::is_valid_site_name(&name) {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "invalid site name" })),
@@ -104,7 +104,7 @@ pub async fn get_site_analytics(AxumPath(name): AxumPath<String>) -> impl IntoRe
 }
 
 pub async fn get_site_logs(AxumPath(name): AxumPath<String>) -> impl IntoResponse {
-    if !crate::sites::is_valid_site_name(&name) {
+    if !crate::features::sites::vhosts::is_valid_site_name(&name) {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "invalid site name" })),

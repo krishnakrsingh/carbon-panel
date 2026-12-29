@@ -13,7 +13,7 @@ use std::{
 };
 
 fn backup_dir() -> std::path::PathBuf {
-    crate::paths::backup_dir()
+    crate::platform::paths::backup_dir()
 }
 
 #[derive(Clone, Serialize)]
@@ -57,18 +57,24 @@ pub async fn pre_action_db_backup(container_id: &str, db_name: &str) -> Option<S
     let archive_name = format!("carbon-pre-db-{}-{}.sql.gz", safe_label, ts);
     let archive_path = backup_dir().join(&archive_name);
     let _ = fs::create_dir_all(backup_dir());
-    match crate::databases::dump_database_to_file(container_id, db_name, &archive_path).await {
+    match crate::features::databases::engines::dump_database_to_file(
+        container_id,
+        db_name,
+        &archive_path,
+    )
+    .await
+    {
         Ok(_) => {
             if let Err(e) = verify_backup_archive_async(archive_path.clone()).await {
                 let _ = fs::remove_file(&archive_path);
-                crate::activity::record(
+                crate::features::observability::activity::record(
                     "backup.pre_action",
                     &format!("pre-restore dump of {db_name} FAILED verification: {e}"),
                     "error",
                 );
                 return None;
             }
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "backup.pre_action",
                 &format!("pre-restore snapshot of {db_name}: {archive_name}"),
                 "ok",
@@ -76,7 +82,7 @@ pub async fn pre_action_db_backup(container_id: &str, db_name: &str) -> Option<S
             Some(archive_name)
         }
         Err(e) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "backup.pre_action",
                 &format!("pre-restore dump of {db_name} FAILED: {e}"),
                 "error",
@@ -170,11 +176,17 @@ pub(crate) fn sanitise_label(label: &str) -> String {
 
 fn resolve_source(target: &str) -> Result<String, String> {
     match target {
-        "config" => Ok(crate::paths::config_dir().to_string_lossy().into_owned()),
-        "compose" => Ok(crate::paths::compose_dir().to_string_lossy().into_owned()),
+        "config" => Ok(crate::platform::paths::config_dir()
+            .to_string_lossy()
+            .into_owned()),
+        "compose" => Ok(crate::platform::paths::compose_dir()
+            .to_string_lossy()
+            .into_owned()),
         db if db.starts_with("db:") => {
             let parts: Vec<&str> = db.split(':').collect();
-            if parts.len() == 3 && !parts[1].is_empty() && crate::databases::valid_db_name(parts[2])
+            if parts.len() == 3
+                && !parts[1].is_empty()
+                && crate::features::databases::engines::valid_db_name(parts[2])
             {
                 Ok(db.to_string())
             } else {
@@ -211,9 +223,13 @@ async fn create_archive(target: &str, label: &str) -> Result<BackupFile, (Status
         let archive_name = format!("carbon-{safe_label}-{ts}.sql.gz");
         let archive_path = backup_dir().join(&archive_name);
         let _ = fs::create_dir_all(backup_dir());
-        let size = crate::databases::dump_database_to_file(ct_id, db_name, &archive_path)
-            .await
-            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let size = crate::features::databases::engines::dump_database_to_file(
+            ct_id,
+            db_name,
+            &archive_path,
+        )
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
         if let Err(e) = verify_backup_archive_async(archive_path.clone()).await {
             let _ = fs::remove_file(&archive_path);
             return Err((
@@ -292,7 +308,11 @@ pub async fn create_backup(Json(body): Json<CreateBackupBody>) -> impl IntoRespo
     let label = body.label.unwrap_or_else(|| target.clone());
     match create_archive(&target, &label).await {
         Ok(f) => {
-            crate::activity::record("backup", &format!("created {}", f.name), "ok");
+            crate::features::observability::activity::record(
+                "backup",
+                &format!("created {}", f.name),
+                "ok",
+            );
             (
                 StatusCode::OK,
                 Json(serde_json::json!({ "name": f.name, "size_bytes": f.size_bytes })),
@@ -319,7 +339,7 @@ pub async fn download_backup(AxumPath(name): AxumPath<String>) -> impl IntoRespo
         )
             .into_response();
     }
-    match crate::files::stream_file_body(&path).await {
+    match crate::features::host::files::stream_file_body(&path).await {
         Ok(body) => (
             StatusCode::OK,
             [
@@ -347,7 +367,11 @@ pub async fn delete_backup(AxumPath(name): AxumPath<String>) -> impl IntoRespons
     let path = backup_dir().join(&name);
     match tokio::fs::remove_file(&path).await {
         Ok(_) => {
-            crate::activity::record("backup", &format!("deleted {name}"), "ok");
+            crate::features::observability::activity::record(
+                "backup",
+                &format!("deleted {name}"),
+                "ok",
+            );
             (
                 StatusCode::OK,
                 Json(serde_json::json!({ "status": "deleted", "name": name })),
@@ -379,15 +403,15 @@ pub struct BackupPolicy {
 }
 
 fn policies_path() -> PathBuf {
-    crate::paths::config_file("backup-policies.json")
+    crate::platform::paths::config_file("backup-policies.json")
 }
 
 fn load_policies() -> Vec<BackupPolicy> {
-    crate::state_db::load("backup-policies", &policies_path()).unwrap_or_default()
+    crate::store::state_db::load("backup-policies", &policies_path()).unwrap_or_default()
 }
 
 fn save_policies(policies: &[BackupPolicy]) -> Result<(), String> {
-    crate::state_db::save("backup-policies", &policies_path(), &policies.to_vec())
+    crate::store::state_db::save("backup-policies", &policies_path(), &policies.to_vec())
 }
 
 /// A policy is due when it never ran, or its interval has elapsed. Pure.
@@ -459,12 +483,16 @@ async fn run_policy(policy: &BackupPolicy) -> Result<BackupFile, String> {
         let dest = policy.destination.trim().to_string();
         // A destination matching a configured cloud remote uploads via
         // rclone; anything else is treated as an scp-style target.
-        if let Some(cloud_dest) = crate::cloud_backup::find_destination(&dest) {
-            crate::cloud_backup::upload_local_file(&cloud_dest, &archive_path, &file.name)
-                .await
-                .map_err(|e| format!("cloud upload to {} failed: {e}", cloud_dest.name))?;
+        if let Some(cloud_dest) = crate::features::backups::cloud_backup::find_destination(&dest) {
+            crate::features::backups::cloud_backup::upload_local_file(
+                &cloud_dest,
+                &archive_path,
+                &file.name,
+            )
+            .await
+            .map_err(|e| format!("cloud upload to {} failed: {e}", cloud_dest.name))?;
             let pruned = prune_for_policy(&policy.label, policy.retention);
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "backup.policy",
                 &format!(
                     "policy {} ran -> {} uploaded to {} (pruned {pruned})",
@@ -499,7 +527,7 @@ async fn run_policy(policy: &BackupPolicy) -> Result<BackupFile, String> {
         }
     }
     let pruned = prune_for_policy(&policy.label, policy.retention);
-    crate::activity::record(
+    crate::features::observability::activity::record(
         "backup.policy",
         &format!(
             "policy {} ran -> {} (pruned {pruned})",
@@ -528,7 +556,7 @@ pub fn spawn_scheduler() {
                             changed = true;
                         }
                         Err(e) => {
-                            crate::activity::record(
+                            crate::features::observability::activity::record(
                                 "backup.policy",
                                 &format!("policy {} failed: {e}", policy.name),
                                 "err",
@@ -596,7 +624,8 @@ pub async fn create_policy(Json(body): Json<PolicyBody>) -> impl IntoResponse {
         // Either an scp-style `user@host:/path` target or the name/id of a
         // configured cloud destination (uploaded via rclone at run time).
         let d = dest.trim();
-        let is_cloud_dest = !d.is_empty() && crate::cloud_backup::find_destination(d).is_some();
+        let is_cloud_dest =
+            !d.is_empty() && crate::features::backups::cloud_backup::find_destination(d).is_some();
         if !d.is_empty()
             && !is_cloud_dest
             && (!d.contains(':')
@@ -636,7 +665,7 @@ pub async fn create_policy(Json(body): Json<PolicyBody>) -> impl IntoResponse {
     policies.push(policy.clone());
     match save_policies(&policies) {
         Ok(()) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "backup.policy",
                 &format!("created policy {}", policy.name),
                 "ok",
@@ -743,14 +772,14 @@ pub async fn restore_backup(
             .into_response();
     }
     let target = PathBuf::from(body.target_dir.trim());
-    if crate::files::is_protected_canonical(&target) {
+    if crate::features::host::files::is_protected_canonical(&target) {
         return (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "error": "restore target is a protected system path" })),
         )
             .into_response();
     }
-    if !crate::files::is_safe_path(&target) {
+    if !crate::features::host::files::is_safe_path(&target) {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "unsafe restore target directory" })),
@@ -789,7 +818,9 @@ pub async fn restore_backup(
         if !verbose.status.success() {
             return Err("archive is not a readable tar.gz".to_string());
         }
-        if crate::files::tar_listing_has_links(&String::from_utf8_lossy(&verbose.stdout)) {
+        if crate::features::host::files::tar_listing_has_links(&String::from_utf8_lossy(
+            &verbose.stdout,
+        )) {
             return Err(
                 "archive contains symlink/hardlink entries; refusing to restore".to_string(),
             );
@@ -817,7 +848,7 @@ pub async fn restore_backup(
     .await;
     match res {
         Ok(Ok(count)) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "backup.restore",
                 &format!("restored {name} -> {}", body.target_dir),
                 "ok",

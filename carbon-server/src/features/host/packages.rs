@@ -21,7 +21,7 @@ pub struct PowerBody {
 }
 
 pub async fn list_updates() -> impl IntoResponse {
-    let (prog, args) = crate::distro::list_upgradable_cmd();
+    let (prog, args) = crate::platform::distro::list_upgradable_cmd();
     let out = tokio::task::spawn_blocking(move || Command::new(prog).args(&args).output()).await;
 
     let Ok(Ok(o)) = out else {
@@ -48,7 +48,7 @@ pub async fn list_updates() -> impl IntoResponse {
 pub async fn list_installed(Query(q): Query<PkgQuery>) -> impl IntoResponse {
     let filter = q.q.unwrap_or_default().to_ascii_lowercase();
     let limit = q.limit.unwrap_or(120).min(400);
-    let (prog, args) = crate::distro::list_installed_cmd();
+    let (prog, args) = crate::platform::distro::list_installed_cmd();
 
     let out = tokio::task::spawn_blocking(move || Command::new(prog).args(&args).output()).await;
 
@@ -88,7 +88,7 @@ pub async fn list_installed(Query(q): Query<PkgQuery>) -> impl IntoResponse {
 }
 
 pub async fn refresh_updates() -> impl IntoResponse {
-    let (prog, args) = crate::distro::refresh_index_cmd();
+    let (prog, args) = crate::platform::distro::refresh_index_cmd();
     let out = tokio::task::spawn_blocking(move || Command::new(prog).args(&args).output()).await;
     match out {
         // dnf/yum `check-update` exits 100 when updates are available —
@@ -97,7 +97,7 @@ pub async fn refresh_updates() -> impl IntoResponse {
             if o.status.success()
                 || ((prog == "dnf" || prog == "yum") && o.status.code() == Some(100)) =>
         {
-            crate::activity::record("packages", &format!("refreshed {prog} index"), "ok");
+            crate::features::observability::activity::record("packages", &format!("refreshed {prog} index"), "ok");
             (StatusCode::OK, Json(serde_json::json!({ "status": "ok", "output": String::from_utf8_lossy(&o.stdout).to_string() }))).into_response()
         }
         Ok(Ok(o)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim().to_string() }))).into_response(),
@@ -135,9 +135,9 @@ async fn pkg_action(verb: &str, name: &str) -> impl IntoResponse {
     // install/remove per detected manager (ARC-02). `--no-install-recommends`
     // is apt-only; dnf/yum/apk don't need an equivalent flag for our use.
     let (prog, mut args) = if verb == "install" {
-        crate::distro::install_cmd(&pkg)
+        crate::platform::distro::install_cmd(&pkg)
     } else {
-        crate::distro::remove_cmd(&pkg)
+        crate::platform::distro::remove_cmd(&pkg)
     };
     if prog == "apt-get" {
         // keep recommendation-slim installs on Debian/Ubuntu
@@ -148,7 +148,7 @@ async fn pkg_action(verb: &str, name: &str) -> impl IntoResponse {
     let out = tokio::task::spawn_blocking(move || Command::new(prog).args(&args).output()).await;
     match out {
         Ok(Ok(o)) if o.status.success() => {
-            crate::activity::record("packages", &label, "ok");
+            crate::features::observability::activity::record("packages", &label, "ok");
             (StatusCode::OK, Json(serde_json::json!({ "status": "ok", "output": String::from_utf8_lossy(&o.stdout).to_string() }))).into_response()
         }
         Ok(Ok(o)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim().to_string() }))).into_response(),
@@ -255,7 +255,7 @@ pub async fn set_hostname(Json(body): Json<HostnameBody>) -> impl IntoResponse {
     .await;
     match out {
         Ok(Ok(o)) if o.status.success() => {
-            crate::activity::record("system", &format!("hostname set to {name}"), "ok");
+            crate::features::observability::activity::record("system", &format!("hostname set to {name}"), "ok");
             (StatusCode::OK, Json(serde_json::json!({ "status": "ok" }))).into_response()
         }
         Ok(Ok(o)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim().to_string() }))).into_response(),
@@ -286,7 +286,7 @@ pub async fn set_timezone(Json(body): Json<TimezoneBody>) -> impl IntoResponse {
     .await;
     match out {
         Ok(Ok(o)) if o.status.success() => {
-            crate::activity::record("system", &format!("timezone set to {tz}"), "ok");
+            crate::features::observability::activity::record("system", &format!("timezone set to {tz}"), "ok");
             (StatusCode::OK, Json(serde_json::json!({ "status": "ok" }))).into_response()
         }
         Ok(Ok(o)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim().to_string() }))).into_response(),
@@ -303,7 +303,11 @@ pub async fn system_power(Json(body): Json<PowerBody>) -> impl IntoResponse {
         )
             .into_response();
     }
-    crate::activity::record("system", &format!("triggered {action}"), "ok");
+    crate::features::observability::activity::record(
+        "system",
+        &format!("triggered {action}"),
+        "ok",
+    );
     let act = action.to_string();
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(600)).await;

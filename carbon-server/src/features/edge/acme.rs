@@ -53,7 +53,7 @@ fn default_challenge() -> String {
 
 use crate::core::time::now_secs;
 fn acme_dir() -> PathBuf {
-    crate::paths::config_dir().join("acme")
+    crate::platform::paths::config_dir().join("acme")
 }
 fn account_key_path() -> PathBuf {
     acme_dir().join("account.key")
@@ -517,8 +517,8 @@ fn dns01_txt_name(domain: &str) -> String {
 
 fn cloudflare_find_zone_id(
     domain: &str,
-) -> Result<(crate::tunnel::CloudflareConfig, String), String> {
-    let cfg = crate::tunnel::load_cf_config()
+) -> Result<(crate::features::edge::tunnel::CloudflareConfig, String), String> {
+    let cfg = crate::features::edge::tunnel::load_cf_config()
         .ok_or("Cloudflare is not configured (needed for DNS-01)")?;
     // try exact zone_name match, else walk up labels
     let mut candidate = domain.to_ascii_lowercase();
@@ -552,7 +552,7 @@ fn cloudflare_find_zone_id(
 fn cloudflare_create_txt(domain: &str, value: &str) -> Result<String, String> {
     let (cfg, zone_id) = cloudflare_find_zone_id(domain)?;
     let name = dns01_txt_name(domain);
-    let resp = crate::tunnel::cf_request(
+    let resp = crate::features::edge::tunnel::cf_request(
         &cfg,
         "POST",
         &format!("/zones/{zone_id}/dns_records"),
@@ -573,7 +573,7 @@ fn cloudflare_create_txt(domain: &str, value: &str) -> Result<String, String> {
 
 fn cloudflare_delete_txt(domain: &str, record_id: &str) -> Result<(), String> {
     let (cfg, zone_id) = cloudflare_find_zone_id(domain)?;
-    let _ = crate::tunnel::cf_request(
+    let _ = crate::features::edge::tunnel::cf_request(
         &cfg,
         "DELETE",
         &format!("/zones/{zone_id}/dns_records/{record_id}"),
@@ -711,13 +711,14 @@ fn store_issued_cert(
     challenge: &str,
     cert_pem: &str,
     key_pem: &str,
-) -> Result<crate::certs::CertEntry, String> {
-    let safe = crate::certs::sanitise_name(name).ok_or("invalid certificate name")?;
-    let expiry = crate::certs::parse_pem_cert_expiry(cert_pem)
+) -> Result<crate::features::edge::certs::CertEntry, String> {
+    let safe =
+        crate::features::edge::certs::sanitise_name(name).ok_or("invalid certificate name")?;
+    let expiry = crate::features::edge::certs::parse_pem_cert_expiry(cert_pem)
         .ok_or("could not parse certificate expiry")?;
-    let fp = crate::certs::pem_fingerprint_sha256(cert_pem)
+    let fp = crate::features::edge::certs::pem_fingerprint_sha256(cert_pem)
         .ok_or("could not fingerprint certificate")?;
-    let dir = crate::paths::config_dir().join("certs");
+    let dir = crate::platform::paths::config_dir().join("certs");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
@@ -742,7 +743,7 @@ fn store_issued_cert(
         let _ = fs::set_permissions(&cert_path, fs::Permissions::from_mode(0o644));
         let _ = fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600));
     }
-    let entry = crate::certs::CertEntry {
+    let entry = crate::features::edge::certs::CertEntry {
         id: id.clone(),
         name: safe,
         expiry_epoch: expiry,
@@ -756,7 +757,7 @@ fn store_issued_cert(
     };
     // update index
     let index_path = dir.join("index.json");
-    let mut entries: Vec<crate::certs::CertEntry> = fs::read_to_string(&index_path)
+    let mut entries: Vec<crate::features::edge::certs::CertEntry> = fs::read_to_string(&index_path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
@@ -774,8 +775,11 @@ fn store_issued_cert(
     Ok(entry)
 }
 
-fn apply_cert_to_site(site_id: &str, cert: &crate::certs::CertEntry) -> Result<String, String> {
-    crate::sites::apply_site_ssl(site_id, &cert.cert_path, &cert.key_path)
+fn apply_cert_to_site(
+    site_id: &str,
+    cert: &crate::features::edge::certs::CertEntry,
+) -> Result<String, String> {
+    crate::features::sites::vhosts::apply_site_ssl(site_id, &cert.cert_path, &cert.key_path)
 }
 
 pub fn issue_certificate(body: IssueBody) -> Result<serde_json::Value, String> {
@@ -794,7 +798,7 @@ pub fn issue_certificate(body: IssueBody) -> Result<serde_json::Value, String> {
         return Err("at most 100 domains per certificate".into());
     }
     for d in &domains {
-        if !crate::sites::is_valid_domain(d) {
+        if !crate::features::sites::vhosts::is_valid_domain(d) {
             return Err(format!("invalid domain: {d}"));
         }
     }
@@ -876,7 +880,8 @@ pub fn issue_certificate(body: IssueBody) -> Result<serde_json::Value, String> {
     }
 
     // figure docroot for http-01 (from site or default)
-    let known_sites: Vec<crate::sites::Site> = crate::sites::load_sites();
+    let known_sites: Vec<crate::features::sites::vhosts::Site> =
+        crate::features::sites::vhosts::load_sites();
     let site_docroot = body
         .site_id
         .as_deref()
@@ -890,7 +895,7 @@ pub fn issue_certificate(body: IssueBody) -> Result<serde_json::Value, String> {
         })
         .map(|s| s.docroot.clone());
     let fallback_docroot = site_docroot.clone().unwrap_or_else(|| {
-        crate::paths::config_dir()
+        crate::platform::paths::config_dir()
             .join("acme-webroot")
             .to_string_lossy()
             .into_owned()
@@ -1066,7 +1071,8 @@ pub fn issue_certificate(body: IssueBody) -> Result<serde_json::Value, String> {
     // Remember a site match for renewals: if not supplied, apply to the site
     // whose domains include the primary domain (if any).
     let resolved_site = body.site_id.clone().or_else(|| {
-        let sites: Vec<crate::sites::Site> = crate::sites::load_sites();
+        let sites: Vec<crate::features::sites::vhosts::Site> =
+            crate::features::sites::vhosts::load_sites();
         sites
             .into_iter()
             .find(|s| {
@@ -1088,7 +1094,7 @@ pub fn issue_certificate(body: IssueBody) -> Result<serde_json::Value, String> {
         }
     }
 
-    crate::activity::record(
+    crate::features::observability::activity::record(
         "certs",
         &format!(
             "issued ACME cert for {} ({challenge_type})",
@@ -1144,7 +1150,7 @@ pub async fn save_acme_account(Json(body): Json<SaveAccountBody>) -> impl IntoRe
             .into_response();
     }
     let _ = ensure_account_key();
-    crate::activity::record("certs", "updated ACME account email", "ok");
+    crate::features::observability::activity::record("certs", "updated ACME account email", "ok");
     (
         StatusCode::OK,
         Json(serde_json::json!({"ok":true,"email":acct.email,"directory":acct.directory})),
@@ -1159,7 +1165,11 @@ pub async fn issue_acme(Json(body): Json<IssueBody>) -> impl IntoResponse {
     match res {
         Ok(v) => (StatusCode::OK, Json(v)).into_response(),
         Err(e) => {
-            crate::activity::record("certs", &format!("ACME issue failed: {e}"), "error");
+            crate::features::observability::activity::record(
+                "certs",
+                &format!("ACME issue failed: {e}"),
+                "error",
+            );
             let client_err = e.contains("required")
                 || e.contains("invalid")
                 || e.contains("must be")
@@ -1193,13 +1203,16 @@ pub fn renew_due_certs(
     force: bool,
 ) -> Result<Vec<serde_json::Value>, String> {
     let account = load_account();
-    let entries: Vec<crate::certs::CertEntry> =
-        fs::read_to_string(crate::paths::config_dir().join("certs").join("index.json"))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+    let entries: Vec<crate::features::edge::certs::CertEntry> = fs::read_to_string(
+        crate::platform::paths::config_dir()
+            .join("certs")
+            .join("index.json"),
+    )
+    .ok()
+    .and_then(|s| serde_json::from_str(&s).ok())
+    .unwrap_or_default();
     let now = now_secs();
-    let mut targets: Vec<crate::certs::CertEntry> = Vec::new();
+    let mut targets: Vec<crate::features::edge::certs::CertEntry> = Vec::new();
     if let Some(id) = only_id {
         let Some(entry) = entries.iter().find(|e| e.id == id) else {
             return Err("certificate not found".into());
@@ -1226,7 +1239,7 @@ pub fn renew_due_certs(
     for entry in targets {
         let challenge = if !entry.challenge.is_empty() {
             entry.challenge.clone()
-        } else if crate::tunnel::load_cf_config().is_some() {
+        } else if crate::features::edge::tunnel::load_cf_config().is_some() {
             "dns-01".to_string()
         } else {
             "http-01".to_string()
@@ -1243,10 +1256,10 @@ pub fn renew_due_certs(
                 // cert has been stored and applied to its site.
                 if let Some(new_id) = v.pointer("/cert/id").and_then(|x| x.as_str()) {
                     if new_id != entry.id {
-                        let _ = crate::certs::remove_cert_entry(&entry.id);
+                        let _ = crate::features::edge::certs::remove_cert_entry(&entry.id);
                     }
                 }
-                crate::activity::record(
+                crate::features::observability::activity::record(
                     "certs",
                     &format!("renewed ACME cert for {}", entry.domains.join(",")),
                     "ok",
@@ -1259,7 +1272,7 @@ pub fn renew_due_certs(
                 }));
             }
             Err(e) => {
-                crate::activity::record(
+                crate::features::observability::activity::record(
                     "certs",
                     &format!("ACME renewal failed for {}: {e}", entry.domains.join(",")),
                     "error",
@@ -1309,11 +1322,14 @@ pub async fn revoke_acme(Json(body): Json<RevokeBody>) -> impl IntoResponse {
     let id = body.id.trim().to_string();
     let reason = body.reason;
     let res = tokio::task::spawn_blocking(move || {
-        let entries: Vec<crate::certs::CertEntry> =
-            fs::read_to_string(crate::paths::config_dir().join("certs").join("index.json"))
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_default();
+        let entries: Vec<crate::features::edge::certs::CertEntry> = fs::read_to_string(
+            crate::platform::paths::config_dir()
+                .join("certs")
+                .join("index.json"),
+        )
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
         let entry = entries
             .iter()
             .find(|m| m.id == id && m.acme)
@@ -1332,7 +1348,7 @@ pub async fn revoke_acme(Json(body): Json<RevokeBody>) -> impl IntoResponse {
             .and_then(|v| v.as_str())
             .ok_or("ACME directory missing revokeCert URL")?
             .to_string();
-        let cert_path = crate::paths::config_dir()
+        let cert_path = crate::platform::paths::config_dir()
             .join("certs")
             .join(format!("{}.crt", entry.id));
         if !cert_path.exists() {
@@ -1367,7 +1383,11 @@ pub async fn revoke_acme(Json(body): Json<RevokeBody>) -> impl IntoResponse {
             Some(&payload),
         )?;
         if resp.status >= 200 && resp.status < 300 {
-            crate::activity::record("certs", &format!("revoked ACME cert {id}"), "ok");
+            crate::features::observability::activity::record(
+                "certs",
+                &format!("revoked ACME cert {id}"),
+                "ok",
+            );
             Ok(())
         } else {
             Err(format!(
@@ -1416,7 +1436,7 @@ pub fn spawn_renewer() {
                         .filter(|r| r.get("ok").and_then(|v| v.as_bool()) == Some(true))
                         .count();
                     let state = if ok == results.len() { "ok" } else { "error" };
-                    crate::activity::record(
+                    crate::features::observability::activity::record(
                         "certs",
                         &format!("ACME auto-renew: {ok}/{} succeeded", results.len()),
                         state,

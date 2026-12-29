@@ -131,7 +131,7 @@ pub async fn apply_ssh_hardening(Json(cfg): Json<SshHardeningConfig>) -> impl In
     if let Some(p) = path.parent() {
         let _ = fs::create_dir_all(p);
     }
-    if let Err(e) = crate::paths::atomic_write(&path, &rendered) {
+    if let Err(e) = crate::platform::paths::atomic_write(&path, &rendered) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
@@ -142,7 +142,7 @@ pub async fn apply_ssh_hardening(Json(cfg): Json<SshHardeningConfig>) -> impl In
         if !test.status.success() {
             match prev {
                 Some(p) => {
-                    let _ = crate::paths::atomic_write(&path, p);
+                    let _ = crate::platform::paths::atomic_write(&path, p);
                 }
                 None => {
                     let _ = fs::remove_file(&path);
@@ -161,7 +161,7 @@ pub async fn apply_ssh_hardening(Json(cfg): Json<SshHardeningConfig>) -> impl In
             .output()
             .or_else(|_| Command::new("systemctl").args(["reload", "sshd"]).output());
     }
-    crate::activity::record(
+    crate::features::observability::activity::record(
         "security.ssh",
         &format!(
             "updated SSH hardening (password_auth={}, port={})",

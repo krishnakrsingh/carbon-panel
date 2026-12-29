@@ -21,17 +21,17 @@ pub struct RemoteHost {
 }
 
 fn hosts_path() -> PathBuf {
-    crate::paths::config_file("hosts.json")
+    crate::platform::paths::config_file("hosts.json")
 }
 
 fn load_hosts() -> Vec<RemoteHost> {
-    crate::state_db::load("hosts", &hosts_path()).unwrap_or_default()
+    crate::store::state_db::load("hosts", &hosts_path()).unwrap_or_default()
 }
 
 fn save_hosts(list: &[RemoteHost]) -> Result<(), String> {
     let path = hosts_path();
-    crate::paths::with_file_lock(&path, || {
-        crate::state_db::save("hosts", &path, &list.to_vec())
+    crate::platform::paths::with_file_lock(&path, || {
+        crate::store::state_db::save("hosts", &path, &list.to_vec())
     })
 }
 

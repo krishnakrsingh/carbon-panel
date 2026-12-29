@@ -3,7 +3,7 @@
 use axum::{extract::State, response::IntoResponse, Json};
 use serde::Serialize;
 
-use crate::auth;
+use crate::features::identity::auth;
 
 #[derive(Serialize)]
 struct HealthResponse {

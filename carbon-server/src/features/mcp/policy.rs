@@ -124,11 +124,11 @@ pub struct McpGlobalSettings {
 }
 
 fn settings_path() -> PathBuf {
-    crate::paths::config_file("mcp-settings.json")
+    crate::platform::paths::config_file("mcp-settings.json")
 }
 
 pub fn load_settings() -> McpGlobalSettings {
-    crate::state_db::load("mcp-settings", &settings_path()).unwrap_or(McpGlobalSettings {
+    crate::store::state_db::load("mcp-settings", &settings_path()).unwrap_or(McpGlobalSettings {
         paused_all: false,
         wait_for_approval_secs: 60,
     })
@@ -136,7 +136,9 @@ pub fn load_settings() -> McpGlobalSettings {
 
 pub fn save_settings(s: &McpGlobalSettings) -> Result<(), String> {
     let path = settings_path();
-    crate::paths::with_file_lock(&path, || crate::state_db::save("mcp-settings", &path, s))
+    crate::platform::paths::with_file_lock(&path, || {
+        crate::store::state_db::save("mcp-settings", &path, s)
+    })
 }
 
 pub fn is_globally_paused() -> bool {

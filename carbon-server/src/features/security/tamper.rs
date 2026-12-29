@@ -38,19 +38,19 @@ pub struct TamperChange {
 }
 
 fn store_path() -> PathBuf {
-    crate::paths::config_file("tamper.json")
+    crate::platform::paths::config_file("tamper.json")
 }
 
 use crate::core::time::now_secs;
 
 fn load_watches() -> Vec<TamperWatch> {
-    crate::state_db::load("tamper", &store_path()).unwrap_or_default()
+    crate::store::state_db::load("tamper", &store_path()).unwrap_or_default()
 }
 
 fn save_watches(list: &[TamperWatch]) -> Result<(), String> {
     let path = store_path();
-    crate::paths::with_file_lock(&path, || {
-        crate::state_db::save("tamper", &path, &list.to_vec())
+    crate::platform::paths::with_file_lock(&path, || {
+        crate::store::state_db::save("tamper", &path, &list.to_vec())
     })
 }
 
@@ -165,7 +165,7 @@ pub struct AddWatchBody {
 
 pub async fn add_watch(Json(body): Json<AddWatchBody>) -> impl IntoResponse {
     let p = PathBuf::from(body.path.trim());
-    if !crate::files::is_safe_path(&p) || !p.is_dir() {
+    if !crate::features::host::files::is_safe_path(&p) || !p.is_dir() {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "directory must exist and be a safe path" })),
@@ -209,7 +209,7 @@ pub async fn add_watch(Json(body): Json<AddWatchBody>) -> impl IntoResponse {
         )
             .into_response();
     }
-    crate::activity::record(
+    crate::features::observability::activity::record(
         "security.tamper",
         &format!("added tamper watch on {}", body.path.trim()),
         "ok",
@@ -236,7 +236,7 @@ pub async fn scan_watch(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
     list[pos].last_changes = changes.iter().take(100).cloned().collect();
     let _ = save_watches(&list);
     if !changes.is_empty() {
-        crate::activity::record(
+        crate::features::observability::activity::record(
             "security.tamper",
             &format!(
                 "{} integrity change(s) detected on {}",
@@ -296,7 +296,9 @@ pub async fn set_lock(
     };
     let path = list[pos].path.clone();
     // Never allow locking Carbon's own config or backup dir.
-    let cfg_dir = crate::paths::config_dir().to_string_lossy().to_string();
+    let cfg_dir = crate::platform::paths::config_dir()
+        .to_string_lossy()
+        .to_string();
     if path == cfg_dir || path.starts_with(&format!("{cfg_dir}/")) {
         return (
             StatusCode::BAD_REQUEST,
@@ -313,7 +315,7 @@ pub async fn set_lock(
         Ok(Ok(o)) if o.status.success() => {
             list[pos].locked = body.locked;
             let _ = save_watches(&list);
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "security.tamper",
                 &format!("set chattr {flag} on {}", list[pos].path),
                 "ok",

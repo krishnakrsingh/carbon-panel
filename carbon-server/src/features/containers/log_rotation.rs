@@ -11,7 +11,7 @@ pub const LOG_ROTATION_DEFAULT_MAX_SIZE: &str = "10m";
 pub const LOG_ROTATION_DEFAULT_MAX_FILE: &str = "3";
 
 fn log_rotation_path() -> std::path::PathBuf {
-    crate::paths::config_file("log-rotation.json")
+    crate::platform::paths::config_file("log-rotation.json")
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -32,13 +32,13 @@ impl Default for LogRotationPolicy {
 }
 
 pub fn load_log_rotation_policy() -> LogRotationPolicy {
-    crate::state_db::load("log-rotation", &log_rotation_path()).unwrap_or_default()
+    crate::store::state_db::load("log-rotation", &log_rotation_path()).unwrap_or_default()
 }
 
 fn save_log_rotation_policy(policy: &LogRotationPolicy) -> Result<(), String> {
     let path = log_rotation_path();
-    crate::paths::with_file_lock(&path, || {
-        crate::state_db::save("log-rotation", &path, policy)
+    crate::platform::paths::with_file_lock(&path, || {
+        crate::store::state_db::save("log-rotation", &path, policy)
     })
 }
 
@@ -109,7 +109,7 @@ pub async fn save_log_rotation(Json(body): Json<SaveLogRotationBody>) -> impl In
         )
             .into_response();
     }
-    crate::activity::record(
+    crate::features::observability::activity::record(
         "docker",
         &format!(
             "log rotation policy set: max-size={} max-file={}",

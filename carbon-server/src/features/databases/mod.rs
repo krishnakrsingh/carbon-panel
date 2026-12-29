@@ -4,7 +4,7 @@ pub mod db_ops;
 pub mod engines;
 
 /// router routes owned by this feature (assembled in `app::router`).
-pub fn router() -> axum::Router<crate::auth::AuthState> {
+pub fn router() -> axum::Router<crate::features::identity::auth::AuthState> {
     use axum::routing::{delete, get, post};
     axum::Router::new()
         .route("/api/databases", get(engines::list_databases))

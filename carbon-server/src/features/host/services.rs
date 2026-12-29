@@ -70,7 +70,7 @@ pub async fn service_action(
     }
     match Command::new("systemctl").args([&action, &name]).output() {
         Ok(o) if o.status.success() => {
-            crate::activity::record("service", &format!("{action} {name}"), "ok");
+            crate::features::observability::activity::record("service", &format!("{action} {name}"), "ok");
             (StatusCode::OK, Json(serde_json::json!({ "status": "ok", "service": name, "action": action }))).into_response()
         }
         Ok(o) => (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": String::from_utf8_lossy(&o.stderr).trim().to_string() }))).into_response(),

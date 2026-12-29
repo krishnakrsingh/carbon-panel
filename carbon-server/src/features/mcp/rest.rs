@@ -8,7 +8,7 @@ use axum::{extract::Path as AxumPath, http::StatusCode, response::IntoResponse, 
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::activity;
+use crate::features::observability::activity;
 
 use super::SCOPES;
 

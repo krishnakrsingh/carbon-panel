@@ -4,7 +4,7 @@ pub mod detect;
 pub mod pipelines;
 
 /// router routes owned by this feature (assembled in `app::router`).
-pub fn router() -> axum::Router<crate::auth::AuthState> {
+pub fn router() -> axum::Router<crate::features::identity::auth::AuthState> {
     use axum::routing::{get, post};
     axum::Router::new()
         .route(
@@ -41,7 +41,7 @@ pub fn router() -> axum::Router<crate::auth::AuthState> {
 }
 
 /// public_router routes owned by this feature (assembled in `app::router`).
-pub fn public_router() -> axum::Router<crate::auth::AuthState> {
+pub fn public_router() -> axum::Router<crate::features::identity::auth::AuthState> {
     use axum::routing::post;
     axum::Router::new().route("/api/hooks/deploy/{id}", post(pipelines::webhook_deploy))
 }

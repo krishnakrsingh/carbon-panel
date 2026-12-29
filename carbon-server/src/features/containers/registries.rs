@@ -21,15 +21,15 @@ pub struct AddRegistryRequest {
 }
 
 fn registries_path() -> std::path::PathBuf {
-    crate::paths::config_file("registries.json")
+    crate::platform::paths::config_file("registries.json")
 }
 
 fn load_registries() -> Vec<RegistryEntry> {
-    crate::state_db::load("registries", &registries_path()).unwrap_or_default()
+    crate::store::state_db::load("registries", &registries_path()).unwrap_or_default()
 }
 
 fn save_registries(list: &[RegistryEntry]) -> Result<(), String> {
-    crate::state_db::save("registries", &registries_path(), &list.to_vec())
+    crate::store::state_db::save("registries", &registries_path(), &list.to_vec())
 }
 
 pub fn valid_registry_server(s: &str) -> bool {
@@ -123,7 +123,11 @@ pub async fn add_registry(Json(req): Json<AddRegistryRequest>) -> impl IntoRespo
         )
             .into_response();
     }
-    crate::activity::record("docker.registry", &format!("logged into {server}"), "ok");
+    crate::features::observability::activity::record(
+        "docker.registry",
+        &format!("logged into {server}"),
+        "ok",
+    );
     (StatusCode::CREATED, Json(serde_json::json!(entry))).into_response()
 }
 

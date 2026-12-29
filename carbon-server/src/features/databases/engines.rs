@@ -59,7 +59,8 @@ fn detect_engine(image: &str) -> Option<(&'static str, &'static str)> {
 }
 
 pub async fn list_databases() -> Json<Vec<DatabaseInstance>> {
-    let Ok((code, raw)) = crate::docker::docker_http_raw("GET", "/containers/json?all=1").await
+    let Ok((code, raw)) =
+        crate::features::containers::docker_http_raw("GET", "/containers/json?all=1").await
     else {
         return Json(Vec::new());
     };
@@ -190,9 +191,10 @@ pub(crate) async fn container_info(id: &str) -> Result<ContainerInfo, (StatusCod
     {
         return Err((StatusCode::BAD_REQUEST, "invalid container id".to_string()));
     }
-    let (code, body) = crate::docker::docker_http_raw("GET", &format!("/containers/{id}/json"))
-        .await
-        .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
+    let (code, body) =
+        crate::features::containers::docker_http_raw("GET", &format!("/containers/{id}/json"))
+            .await
+            .map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
     if code >= 400 {
         return Err((StatusCode::NOT_FOUND, "container not found".to_string()));
     }
@@ -431,7 +433,7 @@ pub async fn create_database(
     };
     match exec_in_container(&id, &args, None, 60).await {
         Ok((true, _, _)) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "database",
                 &format!("created database {name} on {}", info.engine),
                 "ok",
@@ -488,7 +490,7 @@ pub async fn drop_database(AxumPath((id, name)): AxumPath<(String, String)>) -> 
     };
     match exec_in_container(&id, &args, None, 60).await {
         Ok((true, _, _)) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "database",
                 &format!("dropped database {name} on {}", info.engine),
                 "ok",
@@ -637,7 +639,7 @@ pub async fn dump_database(
         )
             .into_response(),
         Ok((true, stdout, _)) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "database",
                 &format!("dumped database {name}.{ext} ({} bytes)", stdout.len()),
                 "ok",
@@ -726,7 +728,7 @@ pub async fn restore_database(
     // overwrites it, so a bad dump is itself recoverable. Best-effort — a
     // failed pre-restore dump is logged loudly but does not block the
     // operator's explicitly requested restore.
-    let pre_snapshot = crate::backups::pre_action_db_backup(&id, &name).await;
+    let pre_snapshot = crate::features::backups::local::pre_action_db_backup(&id, &name).await;
     let user = pg_user(&info);
     let owned: Vec<String>;
     let args: Vec<&str> = if info.engine == "PostgreSQL" {
@@ -764,7 +766,7 @@ pub async fn restore_database(
     };
     match exec_in_container(&id, &args, Some(&sql), 300).await {
         Ok((true, _, _)) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "database",
                 &format!("restored dump into {name} ({} bytes)", sql.len()),
                 "ok",

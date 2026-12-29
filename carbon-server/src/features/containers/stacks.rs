@@ -23,7 +23,7 @@ pub async fn compose_deploy(Json(body): Json<ComposeDeployRequest>) -> impl Into
         )
             .into_response();
     }
-    let dir = format!("{}/{name}", crate::paths::compose_dir().display());
+    let dir = format!("{}/{name}", crate::platform::paths::compose_dir().display());
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -32,7 +32,9 @@ pub async fn compose_deploy(Json(body): Json<ComposeDeployRequest>) -> impl Into
             .into_response();
     }
     let file = format!("{dir}/compose.yml");
-    if let Err(e) = crate::paths::atomic_write(std::path::Path::new(&file), body.yaml.as_bytes()) {
+    if let Err(e) =
+        crate::platform::paths::atomic_write(std::path::Path::new(&file), body.yaml.as_bytes())
+    {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
@@ -49,7 +51,11 @@ pub async fn compose_deploy(Json(body): Json<ComposeDeployRequest>) -> impl Into
     compose_args.push("-d".to_string());
     match run_bounded("docker", &compose_args, 900).await {
         Ok((true, stdout, _)) => {
-            crate::activity::record("compose", &format!("deployed stack {name}"), "ok");
+            crate::features::observability::activity::record(
+                "compose",
+                &format!("deployed stack {name}"),
+                "ok",
+            );
             (
                 StatusCode::OK,
                 Json(serde_json::json!({ "status": "deployed", "name": name, "output": stdout })),
@@ -57,7 +63,11 @@ pub async fn compose_deploy(Json(body): Json<ComposeDeployRequest>) -> impl Into
                 .into_response()
         }
         Ok((false, _, stderr)) => {
-            crate::activity::record("compose", &format!("deploy failed for {name}"), "error");
+            crate::features::observability::activity::record(
+                "compose",
+                &format!("deploy failed for {name}"),
+                "error",
+            );
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": stderr })),
@@ -65,7 +75,7 @@ pub async fn compose_deploy(Json(body): Json<ComposeDeployRequest>) -> impl Into
                 .into_response()
         }
         Err(e) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "compose",
                 &format!("deploy failed for {name}: {e}"),
                 "error",
@@ -80,7 +90,7 @@ pub async fn compose_deploy(Json(body): Json<ComposeDeployRequest>) -> impl Into
 }
 
 pub async fn list_stacks() -> Json<Vec<serde_json::Value>> {
-    let base = crate::paths::compose_dir();
+    let base = crate::platform::paths::compose_dir();
     let mut stacks = Vec::new();
     if let Ok(rd) = std::fs::read_dir(base) {
         for entry in rd.flatten() {
@@ -131,7 +141,7 @@ pub async fn delete_stack(AxumPath(name): AxumPath<String>) -> impl IntoResponse
         )
             .into_response();
     }
-    let dir = format!("{}/{name}", crate::paths::compose_dir().display());
+    let dir = format!("{}/{name}", crate::platform::paths::compose_dir().display());
     let file = if std::path::Path::new(&format!("{dir}/compose.yml")).exists() {
         format!("{dir}/compose.yml")
     } else {
@@ -146,7 +156,11 @@ pub async fn delete_stack(AxumPath(name): AxumPath<String>) -> impl IntoResponse
     down_args.push("down".to_string());
     let _ = run_bounded("docker", &down_args, 300).await;
     let _ = std::fs::remove_dir_all(&dir);
-    crate::activity::record("compose", &format!("removed stack {name}"), "ok");
+    crate::features::observability::activity::record(
+        "compose",
+        &format!("removed stack {name}"),
+        "ok",
+    );
     (
         StatusCode::OK,
         Json(serde_json::json!({ "status": "deleted", "name": name })),
@@ -165,7 +179,9 @@ pub fn valid_stack_name(name: &str) -> bool {
 }
 
 pub fn stack_env_path(name: &str) -> std::path::PathBuf {
-    crate::paths::compose_dir().join(name).join(".env")
+    crate::platform::paths::compose_dir()
+        .join(name)
+        .join(".env")
 }
 
 /// Variable names in dotenv content (values are never surfaced).
@@ -265,9 +281,9 @@ pub async fn set_stack_env(
     if !content.is_empty() && !content.ends_with('\n') {
         content.push('\n');
     }
-    match crate::paths::atomic_write(&stack_env_path(&name), content) {
+    match crate::platform::paths::atomic_write(&stack_env_path(&name), content) {
         Ok(()) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "compose",
                 &format!("updated env for stack {name} ({} keys)", keys.len()),
                 "ok",
@@ -318,21 +334,26 @@ pub async fn publish_stack_site(
     Json(body): Json<PublishStackBody>,
 ) -> impl IntoResponse {
     let domain = body.domain.trim().to_ascii_lowercase();
-    if !valid_stack_name(&name) || !crate::sites::is_valid_domain(&domain) || body.port == 0 {
+    if !valid_stack_name(&name)
+        || !crate::features::sites::vhosts::is_valid_domain(&domain)
+        || body.port == 0
+    {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "valid stack name, domain and port 1-65535 required" })),
         )
             .into_response();
     }
-    let resp = crate::sites::create_site(Json(crate::sites::CreateSiteBody {
-        name: Some(name.clone()),
-        domains: vec![domain.clone()],
-        docroot: None,
-        proxy_to: Some(format!("http://127.0.0.1:{}", body.port)),
-        ssl_cert: None,
-        ssl_key: None,
-    }))
+    let resp = crate::features::sites::vhosts::create_site(Json(
+        crate::features::sites::vhosts::CreateSiteBody {
+            name: Some(name.clone()),
+            domains: vec![domain.clone()],
+            docroot: None,
+            proxy_to: Some(format!("http://127.0.0.1:{}", body.port)),
+            ssl_cert: None,
+            ssl_key: None,
+        },
+    ))
     .await
     .into_response();
     let status = resp.status();
@@ -342,7 +363,7 @@ pub async fn publish_stack_site(
     let value: serde_json::Value = serde_json::from_slice(&bytes)
         .unwrap_or_else(|_| serde_json::json!({ "error": "site creation failed" }));
     if status.is_success() {
-        crate::activity::record(
+        crate::features::observability::activity::record(
             "compose",
             &format!("published stack {name} on {domain} -> :{}", body.port),
             "ok",
@@ -376,7 +397,7 @@ fn default_true() -> bool {
 }
 
 fn stack_yaml_file(name: &str) -> Option<std::path::PathBuf> {
-    let dir = crate::paths::compose_dir().join(name);
+    let dir = crate::platform::paths::compose_dir().join(name);
     let a = dir.join("compose.yml");
     if a.exists() {
         return Some(a);
@@ -417,12 +438,12 @@ pub async fn update_stack_yaml(
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs();
-            let copy = crate::paths::backup_dir().join(format!(
+            let copy = crate::platform::paths::backup_dir().join(format!(
                 "carbon-pre-yaml-{}-{}.compose.yml",
-                crate::backups::sanitise_label(&name),
+                crate::features::backups::local::sanitise_label(&name),
                 ts
             ));
-            let _ = crate::paths::atomic_write(&copy, prev);
+            let _ = crate::platform::paths::atomic_write(&copy, prev);
             copy
         })
         .filter(|p| p.exists());
@@ -433,7 +454,7 @@ pub async fn update_stack_yaml(
         )
             .into_response();
     }
-    if let Err(e) = crate::paths::atomic_write(&file, &body.yaml) {
+    if let Err(e) = crate::platform::paths::atomic_write(&file, &body.yaml) {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e.to_string() })),
@@ -478,7 +499,11 @@ pub async fn update_stack_yaml(
             }
         }
     }
-    crate::activity::record("compose", &format!("updated yaml for stack {name}"), "ok");
+    crate::features::observability::activity::record(
+        "compose",
+        &format!("updated yaml for stack {name}"),
+        "ok",
+    );
     Json(serde_json::json!({
         "status": "ok",
         "name": name,
@@ -553,7 +578,11 @@ pub async fn stack_action(
                 )
                     .into_response();
             }
-            crate::activity::record("compose", &format!("{action} stack {name}"), "ok");
+            crate::features::observability::activity::record(
+                "compose",
+                &format!("{action} stack {name}"),
+                "ok",
+            );
             Json(serde_json::json!({ "status": "ok", "name": name, "action": action, "output": output }))
                 .into_response()
         }

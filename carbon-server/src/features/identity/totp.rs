@@ -131,8 +131,10 @@ pub fn verify_code_fresh(
         if last_used_step.map(|l| counter <= l).unwrap_or(false) {
             continue;
         }
-        if crate::auth::constant_time_eq(hotp(&secret, counter, 6).as_bytes(), supplied.as_bytes())
-        {
+        if crate::features::identity::auth::constant_time_eq(
+            hotp(&secret, counter, 6).as_bytes(),
+            supplied.as_bytes(),
+        ) {
             return Some(counter);
         }
     }

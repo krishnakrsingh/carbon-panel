@@ -42,7 +42,7 @@ pub struct DoctorReport {
 }
 
 fn backup_dir() -> std::path::PathBuf {
-    crate::paths::backup_dir()
+    crate::platform::paths::backup_dir()
 }
 const DAY_SECS: u64 = 24 * 3600;
 
@@ -209,7 +209,7 @@ fn docker_socket_status() -> (&'static str, String, Option<&'static str>) {
 
 fn collect_checks(bind: String) -> Vec<DoctorCheck> {
     let mut checks = Vec::new();
-    let snap = crate::telemetry::collect_snapshot((0, 0)).0;
+    let snap = crate::features::observability::telemetry::collect_snapshot((0, 0)).0;
 
     // Memory
     {
@@ -430,7 +430,7 @@ fn collect_checks(bind: String) -> Vec<DoctorCheck> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        match fs::metadata(crate::auth::config_path()) {
+        match fs::metadata(crate::features::identity::auth::config_path()) {
             Ok(m) => {
                 let mode = m.permissions().mode() & 0o777;
                 let (status, hint) = if mode == 0o600 {
@@ -459,7 +459,9 @@ fn collect_checks(bind: String) -> Vec<DoctorCheck> {
     checks
 }
 
-pub async fn get_doctor(State(auth): State<crate::auth::AuthState>) -> Json<DoctorReport> {
+pub async fn get_doctor(
+    State(auth): State<crate::features::identity::auth::AuthState>,
+) -> Json<DoctorReport> {
     let bind = auth
         .config
         .lock()
@@ -502,7 +504,7 @@ pub fn redact_line(line: &str) -> String {
 }
 
 pub async fn get_diagnostics(
-    State(auth): State<crate::auth::AuthState>,
+    State(auth): State<crate::features::identity::auth::AuthState>,
 ) -> impl axum::response::IntoResponse {
     let bind = auth
         .config
@@ -518,13 +520,13 @@ pub async fn get_diagnostics(
     let bundle = tokio::task::spawn_blocking(move || {
         let checks = collect_checks(bind);
         let summary = summarise(&checks);
-        let snap = crate::telemetry::collect_snapshot((0, 0)).0;
+        let snap = crate::features::observability::telemetry::collect_snapshot((0, 0)).0;
         let failed_units = run_capture("systemctl", &["--failed", "--no-legend", "--plain"]);
         let uname = run_capture("uname", &["-a"]);
         let docker_ver = run_capture("docker", &["--version"]);
         let nginx_ver = run_capture("nginx", &["-v"]);
 
-        let recent_activity: Vec<String> = crate::activity::recent(50)
+        let recent_activity: Vec<String> = crate::features::observability::activity::recent(50)
             .into_iter()
             .map(|e| {
                 redact_line(&format!(

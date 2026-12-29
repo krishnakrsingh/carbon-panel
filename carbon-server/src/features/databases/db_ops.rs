@@ -16,7 +16,7 @@ use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-use crate::databases::{
+use crate::features::databases::engines::{
     container_info, exec_in_container, pg_user, valid_db_name, MYSQL_PW_SNIPPET,
 };
 
@@ -467,7 +467,7 @@ pub async fn create_user(
     let refs: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
     match exec_in_container(&id, &refs, stdin_payload.as_deref(), 30).await {
         Ok((true, _, _)) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "database.user",
                 &format!(
                     "created DB user {username} ({priv_preset}) on {}",
@@ -577,7 +577,7 @@ pub async fn rotate_user_password(
     let refs: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
     match exec_in_container(&id, &refs, stdin_payload.as_deref(), 30).await {
         Ok((true, _, _)) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "database.user",
                 &format!("rotated password for DB user {username} on {}", info.engine),
                 "ok",
@@ -656,7 +656,7 @@ pub async fn drop_user(
     let refs: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
     match exec_in_container(&id, &refs, None, 30).await {
         Ok((true, _, _)) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "database.user",
                 &format!("dropped DB user {username} on {}", info.engine),
                 "ok",
@@ -946,7 +946,7 @@ pub async fn kill_process(AxumPath((id, pid)): AxumPath<(String, u64)>) -> impl 
     let refs: Vec<&str> = owned.iter().map(|s| s.as_str()).collect();
     match exec_in_container(&id, &refs, None, 15).await {
         Ok((true, _, _)) => {
-            crate::activity::record(
+            crate::features::observability::activity::record(
                 "database.process",
                 &format!("terminated query/connection {pid} on {}", info.engine),
                 "ok",
@@ -971,7 +971,7 @@ pub async fn get_tuning(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
         Ok(i) => i,
         Err((c, e)) => return (c, Json(serde_json::json!({ "error": e }))).into_response(),
     };
-    let snap = crate::telemetry::collect_snapshot((0, 0)).0;
+    let snap = crate::features::observability::telemetry::collect_snapshot((0, 0)).0;
     let total_mb = snap.memory.total_kb / 1024;
     let recs = compute_tuning(&info.engine, total_mb);
     Json(serde_json::json!({
@@ -987,14 +987,14 @@ pub async fn get_slow_log(AxumPath(id): AxumPath<String>) -> impl IntoResponse {
         Ok(i) => i,
         Err((c, e)) => return (c, Json(serde_json::json!({ "error": e }))).into_response(),
     };
-    match crate::docker::docker_http_raw(
+    match crate::features::containers::docker_http_raw(
         "GET",
         &format!("/containers/{id}/logs?stdout=1&stderr=1&tail=200"),
     )
     .await
     {
         Ok((code, raw)) if code < 400 => {
-            let cleaned = crate::docker::strip_docker_stream_headers(raw.as_bytes());
+            let cleaned = crate::features::containers::strip_docker_stream_headers(raw.as_bytes());
             let slow_lines: Vec<&str> = cleaned
                 .lines()
                 .filter(|l| {
@@ -1162,7 +1162,7 @@ pub async fn get_admin_ui_recommendation(AxumPath(id): AxumPath<String>) -> impl
         Err((c, e)) => return (c, Json(serde_json::json!({ "error": e }))).into_response(),
     };
     let rec = recommended_admin_ui(&info.engine);
-    let tpl = crate::catalog::all_templates()
+    let tpl = crate::features::catalog::templates::all_templates()
         .into_iter()
         .find(|t| t.id == rec);
     Json(serde_json::json!({
