@@ -5,7 +5,9 @@ mirrored on both sides of the wire, with **zero behaviour change**.
 Decisions: [DECISIONS.md](DECISIONS.md). Destinations: [FILE_MAP.md](FILE_MAP.md).
 
 **Baseline facts (verified 2026-12-29, commit `f271d1c`):** 62 Rust files,
-34,546 LOC · 213 REST `.route()` calls · 106 `#[tool]` attrs in `mcp/tools.rs` ·
+34,546 LOC · **234 REST routes** (213 `.route()` calls in `main.rs` + 21 in
+`mcp/mod.rs`, golden inventory in `baseline/INVENTORY.md`) · 104 MCP tools
+(106 `#[tool…]` attrs incl. `#[tool_router]`-family lines) ·
 168 Rust `#[test]` · 1 frontend test file · 429 `any` in UI src ·
 118 `Command::new(` sites · 19 copies of `now_secs()` · 593 `"error":` literals ·
 `carbon-ui/dist/` = 104 tracked files · 6 background `spawn_*` loops.

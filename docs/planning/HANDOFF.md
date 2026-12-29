@@ -22,3 +22,22 @@ by appending.
 - **Next:** E0.2 — `scripts/route_inventory.py`; then E0.3 golden baseline;
   E0.4 baseline G-RUST/G-UI run. Do not start Phase 1 moves before Phase 0
   exit gate passes (ADR-009).
+
+---
+
+## 2026-12-29 — Session 2 (Phase 0 executed)
+
+- **Did:** E0.2 `scripts/route_inventory.py` (stdlib scanner + `--check`),
+  E0.3 golden `docs/planning/baseline/INVENTORY.md`, E0.4 baseline gate,
+  E0.5 drift check documented. No production code touched.
+- **Inventory facts:** 234 routes = 213 (`main.rs`) + 21 (`mcp/mod.rs`),
+  grep cross-checked; 104 MCP tools; 13 resource/template constants.
+- **Verification (all on unmodified `f271d1c` code):** `cargo fmt --check` ✓ ·
+  clippy `-D warnings` ✓ · `cargo test --locked` **175 passed** ✓ ·
+  `npm ci` + vitest 2 passed ✓ · `tsc -b` ✓ · `bash -n install.sh` ✗ locally
+  (WSL `/bin/bash` missing — environment issue, CI covers it).
+- **Commits:** `14532c2` (E0.1 docs) → this session's Phase 0 commit (E0.2–E0.5).
+- **Tree state:** clean, green. `node_modules/` + `target/` are gitignored.
+- **Next:** Phase 1 — E1.1 skeleton folders, then E1.2 first moves
+  (`log`, `paths`, `state_db`, `ui`) via `git mv`, G-RUST+G-INV per commit.
+  Watch the rust-embed path when moving `ui.rs` (see FILE_MAP).
