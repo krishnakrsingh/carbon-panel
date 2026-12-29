@@ -24,6 +24,7 @@ pub mod tokens;
 mod tools_support;
 pub mod tools;
 mod tools_inputs;
+mod tools_resources;
 pub mod undo;
 
 pub use tokens::{ApiToken, TokenStore, SCOPES};

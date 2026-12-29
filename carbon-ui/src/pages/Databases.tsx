@@ -13,7 +13,17 @@ import {
   Upload,
   Users,
 } from 'lucide-react';
-import {api, fmtBytes, type PageId, errMsg } from '../lib/api';
+import { fmtBytes, type PageId, errMsg } from '../lib/api';
+import {
+  databasesApi,
+  type DatabaseInstance,
+  type DbAdminRec,
+  type DbProcess,
+  type DbStats,
+  type DbTableStat,
+  type DbTuningItem,
+  type DbUser,
+} from '../features/databases/api';
 import { Badge, Button, ConfirmDialog, Modal, PageHeader, Panel } from '../components/UI';
 import { AppLogo } from '../components/AppLogo';
 
@@ -60,18 +70,18 @@ export function DatabasesPage({
   toast: (msg: string, kind?: 'ok' | 'err') => void;
   onJump: (p: PageId) => void;
 }) {
-  const [dbs, setDbs] = useState<any[]>([]);
+  const [dbs, setDbs] = useState<DatabaseInstance[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [tab, setTab] = useState<DbTab>('dbs');
   const [names, setNames] = useState<string[]>([]);
-  const [users, setUsers] = useState<any[]>([]);
-  const [stats, setStats] = useState<any>(null);
-  const [procs, setProcs] = useState<any[]>([]);
+  const [users, setUsers] = useState<DbUser[]>([]);
+  const [stats, setStats] = useState<DbStats | null>(null);
+  const [procs, setProcs] = useState<DbProcess[]>([]);
   const [slowLog, setSlowLog] = useState<string[]>([]);
-  const [adminRec, setAdminRec] = useState<any>(null);
-  const [connDb, setConnDb] = useState<any>(null);
+  const [adminRec, setAdminRec] = useState<DbAdminRec | null>(null);
+  const [connDb, setConnDb] = useState<DatabaseInstance | null>(null);
   const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => Promise<void> } | null>(null);
-  const [tuning, setTuning] = useState<any[]>([]);
+  const [tuning, setTuning] = useState<DbTuningItem[]>([]);
   const [newName, setNewName] = useState('');
   const [newUser, setNewUser] = useState({ username: '', database: '', privilege: 'readwrite', host: '%' });
   const [shownPassword, setShownPassword] = useState<{ user: string; pw: string } | null>(null);
@@ -83,7 +93,7 @@ export function DatabasesPage({
   const [restoreTarget, setRestoreTarget] = useState('');
 
   const load = () => {
-    api('/api/databases').then((d) => setDbs(Array.isArray(d) ? d : [])).catch(() => {});
+    databasesApi.list().then((d) => setDbs(Array.isArray(d) ? d : [])).catch(() => {});
   };
   useEffect(() => { load(); }, []);
 
@@ -94,42 +104,42 @@ export function DatabasesPage({
     setShownPassword(null);
     setQueryOut('');
     try {
-      const res: any = await api(`/api/databases/${id}/names`);
+      const res = await databasesApi.listNames(id);
       setNames(Array.isArray(res?.databases) ? res.databases : []);
     } catch { /* non-SQL engine */ }
   };
 
   const loadUsers = async (id: string) => {
     try {
-      const r: any = await api(`/api/databases/${id}/users`);
+      const r = await databasesApi.listUsers(id);
       setUsers(Array.isArray(r?.users) ? r.users : []);
     } catch (e: unknown) { toast(errMsg(e), 'err'); }
   };
 
   const loadStats = async (id: string) => {
     try {
-      const r: any = await api(`/api/databases/${id}/stats`);
+      const r = await databasesApi.getStats(id);
       setStats(r?.stats || null);
     } catch (e: unknown) { toast(errMsg(e), 'err'); }
   };
 
   const loadProcs = async (id: string) => {
     try {
-      const r: any = await api(`/api/databases/${id}/processes`);
+      const r = await databasesApi.listProcesses(id);
       setProcs(Array.isArray(r?.processes) ? r.processes : []);
     } catch (e: unknown) { toast(errMsg(e), 'err'); }
   };
 
   const loadTuning = async (id: string) => {
     try {
-      const r: any = await api(`/api/databases/${id}/tuning`);
+      const r = await databasesApi.getTuning(id);
       setTuning(Array.isArray(r?.recommendations) ? r.recommendations : []);
     } catch (e: unknown) { toast(errMsg(e), 'err'); }
   };
 
   const loadSlowLog = async (id: string) => {
     try {
-      const r: any = await api(`/api/databases/${id}/slow-log`);
+      const r = await databasesApi.getSlowLog(id);
       const lines = Array.isArray(r?.lines) ? r.lines : (r?.log ? String(r.log).split('\n') : []);
       setSlowLog(lines);
     } catch (e: unknown) { toast(errMsg(e), 'err'); }
@@ -137,7 +147,7 @@ export function DatabasesPage({
 
   const openAdminUi = async (id: string) => {
     try {
-      const r: any = await api(`/api/databases/${id}/admin-ui`);
+      const r = await databasesApi.getAdminUi(id);
       setAdminRec(r);
     } catch (e: unknown) { toast(errMsg(e), 'err'); }
   };
@@ -156,7 +166,7 @@ export function DatabasesPage({
     if (!selected || !newName.trim()) return;
     setBusy(true);
     try {
-      await api(`/api/databases/${selected}/databases`, { method: 'POST', body: { name: newName.trim() } as any });
+      await databasesApi.createDatabase(selected, newName.trim());
       toast(`Database ${newName.trim()} created`);
       setNewName('');
       loadNames(selected);
@@ -171,7 +181,7 @@ export function DatabasesPage({
       onConfirm: async () => {
         setBusy(true);
         try {
-          await api(`/api/databases/${selected}/databases/${encodeURIComponent(name)}`, { method: 'DELETE' });
+          await databasesApi.dropDatabase(selected, name);
           toast(`Dropped ${name}`);
           loadNames(selected);
         } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setBusy(false); }
@@ -213,7 +223,7 @@ export function DatabasesPage({
         body: buf,
       });
       if (!res.ok) {
-        const d: any = await res.json().catch(() => ({}));
+        const d: { error?: string } = await res.json().catch(() => ({}));
         throw new Error(d.error || `Restore failed (HTTP ${res.status})`);
       }
       toast(`Restored into ${restoreTarget}`);
@@ -224,7 +234,7 @@ export function DatabasesPage({
     if (!selected || !newUser.username.trim()) return;
     setBusy(true);
     try {
-      const r: any = await api(`/api/databases/${selected}/users`, { method: 'POST', body: newUser as any });
+      const r = await databasesApi.createUser(selected, newUser);
       setShownPassword({ user: r.username, pw: r.password });
       setNewUser({ username: '', database: '', privilege: 'readwrite', host: '%' });
       toast(`User ${r.username} created`);
@@ -236,10 +246,7 @@ export function DatabasesPage({
     if (!selected) return;
     setBusy(true);
     try {
-      const r: any = await api(`/api/databases/${selected}/users/${encodeURIComponent(username)}/password`, {
-        method: 'POST',
-        body: { host: host || '%' } as any,
-      });
+      const r = await databasesApi.rotatePassword(selected, username, host || '%');
       setShownPassword({ user: username, pw: r.password });
       toast(`Rotated password for ${username}`);
     } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setBusy(false); }
@@ -252,7 +259,7 @@ export function DatabasesPage({
       message: `Drop DB user "${username}" permanently?`,
       onConfirm: async () => {
         try {
-          await api(`/api/databases/${selected}/users/${encodeURIComponent(username)}?host=${encodeURIComponent(host || '%')}`, { method: 'DELETE' });
+          await databasesApi.dropUser(selected, username, host || '%');
           toast(`Dropped user ${username}`);
           loadUsers(selected);
         } catch (e: unknown) { toast(errMsg(e), 'err'); }
@@ -268,10 +275,7 @@ export function DatabasesPage({
     if (!selected || !sql.trim()) return;
     setBusy(true);
     try {
-      const r: any = await api(`/api/databases/${selected}/query`, {
-        method: 'POST',
-        body: { sql, allow_write: allowWrite } as any,
-      });
+      const r = await databasesApi.runQuery(selected, sql, allowWrite);
       setQueryOut(r.output || '(no output)');
       setSqlHistory((prev) => {
         const next = [sql.trim(), ...prev.filter((q) => q !== sql.trim())].slice(0, 20);
@@ -355,7 +359,7 @@ export function DatabasesPage({
               ['slow', 'Slow Log', Activity],
               ['query', 'SQL Console', Play],
               ['tuning', 'RAM Tuning', Sliders],
-            ] as [DbTab, string, any][]).map(([id, label, Icon]) => (
+            ] as [DbTab, string, React.ComponentType<{ className?: string }>][]).map(([id, label, Icon]) => (
               <button
                 key={id}
                 onClick={() => switchTab(id)}
@@ -440,7 +444,7 @@ export function DatabasesPage({
                 <table className="w-full text-left text-[12.5px]">
                   <thead className="border-b border-[#ebebeb] font-mono text-[10.5px] uppercase text-[#8f8f8f]"><tr><th className="py-1.5">Table</th><th className="py-1.5 text-right">Rows</th><th className="py-1.5 text-right">Size</th></tr></thead>
                   <tbody className="divide-y divide-[#ebebeb]">
-                    {stats.tables.map((t: any, i: number) => (
+                    {stats.tables.map((t: DbTableStat, i: number) => (
                       <tr key={i}><td className="py-1.5 font-mono">{t.schema ? `${t.schema}.` : ''}{t.name}</td><td className="py-1.5 text-right font-mono">{t.rows}</td><td className="py-1.5 text-right font-mono">{fmtBytes(Number(t.size_bytes || 0))}</td></tr>
                     ))}
                   </tbody>
@@ -456,14 +460,14 @@ export function DatabasesPage({
               <Button size="sm" onClick={() => loadProcs(selected)}>Refresh Queries</Button>
               {procs.length === 0 ? <p className="text-[13px] text-[#8f8f8f]">No active queries.</p> : (
                 <div className="divide-y divide-[#ebebeb]">
-                  {procs.map((p: any, i: number) => (
+                  {procs.map((p: DbProcess, i: number) => (
                     <div key={i} className="flex items-start gap-2 py-2 text-[12px]">
                       <div className="flex-1 font-mono"><strong>#{p.pid}</strong> {p.user} · {p.state}<div className="mt-0.5 text-[#666]">{p.query}</div></div>
                       <Button size="sm" variant="danger" onClick={() => setConfirmState({
                         title: 'Kill active query',
                         message: `Kill query/connection #${p.pid}?`,
                         onConfirm: async () => {
-                          try { await api(`/api/databases/${selected}/processes/${p.pid}/kill`, { method: 'POST' }); toast(`Killed #${p.pid}`); loadProcs(selected); } catch (e: unknown) { toast(errMsg(e), 'err'); }
+                          try { await databasesApi.killProcess(selected, p.pid); toast(`Killed #${p.pid}`); loadProcs(selected); } catch (e: unknown) { toast(errMsg(e), 'err'); }
                         },
                       })}>Kill</Button>
                     </div>
@@ -475,10 +479,10 @@ export function DatabasesPage({
 
           {tab === 'query' && (
             <div className="space-y-2.5">
-              {stats.length > 0 && (
+              {Array.isArray(stats?.tables) && stats.tables.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-[11px] font-medium text-[#8f8f8f]">Tables:</span>
-                  {stats.slice(0, 12).map((t: any, i: number) => {
+                  {stats.tables.slice(0, 12).map((t: DbTableStat, i: number) => {
                     const name = t.table || t.name || '';
                     if (!name) return null;
                     return (
@@ -546,7 +550,7 @@ export function DatabasesPage({
 
           {tab === 'tuning' && (
             <div className="divide-y divide-[#ebebeb]">
-              {tuning.map((t: any, i: number) => (
+              {tuning.map((t: DbTuningItem, i: number) => (
                 <div key={i} className="flex items-center justify-between py-2 text-[13px]">
                   <div><div className="font-mono font-medium">{t.key}</div><div className="text-[12px] text-[#8f8f8f]">{t.rationale}</div></div>
                   <Badge tone="blue">{t.value}</Badge>

@@ -430,4 +430,106 @@ input!(
     }
 );
 
-pub(super) use input;
+input!(
+    /// Exact search-and-replace patch for a file.
+    PatchFileInput {
+        pub path: String,
+        pub target: String,
+        pub replacement: String,
+        pub replace_all: Option<bool>,
+        pub dry_run: Option<bool>,
+    }
+);
+
+input!(
+    /// Start an async background shell job.
+    StartJobInput {
+        pub command: String,
+        pub cwd: Option<String>,
+    }
+);
+
+input!(
+    /// Ordered multi-step shell script.
+    BatchExecInput {
+        pub commands: Vec<String>,
+        pub cwd: Option<String>,
+        pub stop_on_error: Option<bool>,
+    }
+);
+
+input!(
+    /// Durable note appended to the server runbook.
+    RunbookNoteInput {
+        pub note: String,
+    }
+);
+
+input!(
+    /// Create a DB user with optional password, database, privilege preset, and host pattern.
+    DbUserCreateInput {
+        pub id: String,
+        pub username: String,
+        pub password: Option<String>,
+        pub database: Option<String>,
+        pub privilege: Option<String>,
+        pub host: Option<String>,
+    }
+);
+
+input!(
+    /// Drop a DB user by container id and username.
+    DbUserDropInput {
+        pub id: String,
+        pub username: String,
+        pub host: Option<String>,
+    }
+);
+
+input!(
+    /// Terminate a DB query/connection PID.
+    DbKillInput {
+        pub id: String,
+        pub pid: u64,
+    }
+);
+
+input!(
+    /// Ban an IP address with optional fail2ban jail, reason, and TTL hours.
+    BanIpInput {
+        pub ip: String,
+        pub jail: Option<String>,
+        pub reason: Option<String>,
+        pub ttl_hours: Option<u64>,
+    }
+);
+
+input!(
+    /// Arguments for the `deploy_project` prompt.
+    DeployProjectArgs {
+        /// Local directory, archive path or git URL of the project to deploy.
+        pub path: String,
+        /// Preferred runtime: `auto` (default), `docker`, `compose`, `node`, `python` or `systemd`.
+        #[serde(default)]
+        pub runtime: Option<String>,
+        /// TCP port the service should listen on (auto-detected when omitted).
+        #[serde(default)]
+        pub port: Option<u16>,
+        /// Extra constraints or notes the agent must respect (domains, secrets, …).
+        #[serde(default)]
+        pub notes: Option<String>,
+    }
+);
+
+input!(
+    /// Arguments for the `diagnose_host` prompt.
+    DiagnoseHostArgs {
+        /// Service, unit, port, container or path to focus the investigation on.
+        #[serde(default)]
+        pub target: Option<String>,
+        /// Free-form description of the symptom the agent should investigate.
+        #[serde(default)]
+        pub symptom: Option<String>,
+    }
+);
+

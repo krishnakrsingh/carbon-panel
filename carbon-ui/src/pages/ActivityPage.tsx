@@ -1,14 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Download, RefreshCw, Search } from 'lucide-react';
-import { api, fmtTime } from '../lib/api';
+import { fmtTime } from '../lib/api';
+import { observabilityApi, type ActivityEvent } from '../features/observability/api';
 import { Badge, Button, EmptyState, PageHeader, Panel } from '../components/UI';
 
 export function ActivityPage() {
-  const [list, setList] = useState<any[]>([]);
+  const [list, setList] = useState<ActivityEvent[]>([]);
   const [q, setQ] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'ok' | 'err'>('all');
 
-  const load = () => api('/api/activity').then((d) => setList(Array.isArray(d) ? d : [])).catch(() => {});
+  const load = () => observabilityApi.listActivity().then((d) => setList(Array.isArray(d) ? d : [])).catch(() => {});
   useEffect(() => { load(); }, []);
 
   const filtered = useMemo(() => {

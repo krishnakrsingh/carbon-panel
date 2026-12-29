@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Check, ChevronDown, Eye, EyeOff, Plus, RefreshCw, Search, Store, Trash2 } from 'lucide-react';
-import {api, type PageId, type StackTemplate, errMsg } from '../lib/api';
+import { type PageId, type StackTemplate, errMsg } from '../lib/api';
+import { appsApi, type AppContainerSummary } from '../features/apps/api';
 import { Badge, Button, ConfirmDialog, Drawer, Modal, PageHeader } from '../components/UI';
 import { AppLogo } from '../components/AppLogo';
 
@@ -48,15 +49,15 @@ export function AppStorePage({
   const [confirmDelete, setConfirmDelete] = useState<StackTemplate | null>(null);
 
   const load = () => {
-    api<StackTemplate[]>('/api/docker/templates').then(setApps).catch((e) => toast(errMsg(e), 'err'));
-    api<any[]>('/api/docker/containers')
+    appsApi.listTemplates().then(setApps).catch((e) => toast(errMsg(e), 'err'));
+    appsApi.listContainers()
       .then((list) => {
         const names = new Set<string>();
         const ports = new Set<number>();
-        (Array.isArray(list) ? list : []).forEach((c) => {
+        (Array.isArray(list) ? list : []).forEach((c: AppContainerSummary) => {
           const n = ((c.Names || [])[0] || '').replace(/^\//, '').toLowerCase();
           if (n) names.add(n);
-          (c.Ports || []).forEach((p: any) => {
+          (c.Ports || []).forEach((p) => {
             if (typeof p.PublicPort === 'number') ports.add(p.PublicPort);
           });
         });
@@ -64,7 +65,7 @@ export function AppStorePage({
         setUsedPorts((prev) => new Set([...prev, ...ports]));
       })
       .catch(() => {});
-    api<Array<{ port: string }>>('/api/network/ports')
+    appsApi.listPorts()
       .then((list) => {
         const ports = new Set<number>();
         (Array.isArray(list) ? list : []).forEach((p) => {
@@ -152,20 +153,14 @@ export function AppStorePage({
         .filter(([, v]) => v.length > 0)
         .map(([k, v]) => `${k}=${v}`);
       if (envLines.length > 0) {
-        await api(`/api/docker/stacks/${encodeURIComponent(name)}/env`, {
-          method: 'POST',
-          body: { env: envLines.join('\n') } as any,
-        });
+        await appsApi.setStackEnv(name, envLines.join('\n'));
       }
 
-      await api('/api/docker/compose/deploy', { method: 'POST', body: { name, yaml } as any });
+      await appsApi.deployCompose(name, yaml);
       toast(`Deployed ${selected.name}`);
       if (pubCf && cfSub.trim()) {
         try {
-          await api('/api/tunnels/publish', {
-            method: 'POST',
-            body: { subdomain: cfSub.trim(), service: cfUrl.trim(), protect_access: true } as any,
-          });
+          await appsApi.publishTunnel(cfSub.trim(), cfUrl.trim(), true);
           toast(`Published ${cfSub.trim()} via Cloudflare Tunnel`);
         } catch (err: unknown) {
           toast(`Deployed, tunnel publish skipped: ${errMsg(err)}`, 'err');
@@ -522,7 +517,7 @@ export function AppStorePage({
                 }
                 setImporting(true);
                 try {
-                  await api('/api/docker/templates/custom', { method: 'POST', body: importForm as any });
+                  await appsApi.createCustomTemplate(importForm);
                   toast(`Imported "${importForm.name.trim()}"`);
                   setImportOpen(false);
                   setImportForm({ name: '', category: 'Custom', port: '8080', description: '', source_url: '', yaml: '' });
@@ -573,7 +568,7 @@ export function AppStorePage({
         onConfirm={async () => {
           if (!confirmDelete) return;
           try {
-            await api(`/api/docker/templates/custom/${encodeURIComponent(confirmDelete.id)}`, { method: 'DELETE' });
+            await appsApi.deleteCustomTemplate(confirmDelete.id);
             toast('Custom template removed');
             load();
           } catch (e: unknown) {

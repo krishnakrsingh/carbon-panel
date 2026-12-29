@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Clock, History, Pause, Play, Plus, RefreshCw, Trash2 } from 'lucide-react';
-import {api, fmtTime, errMsg } from '../lib/api';
+import { fmtTime, errMsg } from '../lib/api';
+import { cronApi, type CronJob, type CronRunRecord } from '../features/cron/api';
 import { Badge, Button, ConfirmDialog, Drawer, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
 
 const SCHEDULE_PRESETS = [
@@ -20,15 +21,15 @@ const JOB_TEMPLATES = [
 ];
 
 export function CronPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => void }) {
-  const [list, setList] = useState<any[]>([]);
+  const [list, setList] = useState<CronJob[]>([]);
   const [open, setOpen] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const [form, setForm] = useState({ name: '', kind: 'shell', command: '', interval_mins: 60, schedule_label: 'Hourly' });
-  const [historyJob, setHistoryJob] = useState<any>(null);
-  const [confirmDelete, setConfirmDelete] = useState<any>(null);
+  const [historyJob, setHistoryJob] = useState<CronJob | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<CronJob | null>(null);
   const [runningId, setRunningId] = useState('');
 
-  const load = () => api<any[]>('/api/crons').then((d) => setList(Array.isArray(d) ? d : [])).catch(() => {});
+  const load = () => cronApi.list().then((d) => setList(Array.isArray(d) ? d : [])).catch(() => {});
   useEffect(() => { load(); }, []);
 
   const openCreate = () => {
@@ -37,7 +38,7 @@ export function CronPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => vo
     setOpen(true);
   };
 
-  const openEdit = (j: any) => {
+  const openEdit = (j: CronJob) => {
     setEditId(j.id);
     setForm({
       name: j.name || '',
@@ -56,10 +57,10 @@ export function CronPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => vo
     }
     try {
       if (editId) {
-        await api(`/api/crons/${editId}`, { method: 'PUT', body: form as any });
+        await cronApi.update(editId, form);
         toast('Job updated');
       } else {
-        await api('/api/crons', { method: 'POST', body: form as any });
+        await cronApi.create(form);
         toast('Job created');
       }
       setOpen(false);
@@ -69,10 +70,10 @@ export function CronPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => vo
     }
   };
 
-  const runNow = async (j: any) => {
+  const runNow = async (j: CronJob) => {
     setRunningId(j.id);
     try {
-      const updated = await api<any>(`/api/crons/${j.id}/run`, { method: 'POST' });
+      const updated = await cronApi.runNow(j.id);
       toast(updated.last_exit_code === 0 ? 'Job succeeded' : `Exited with code ${updated.last_exit_code}`, updated.last_exit_code === 0 ? 'ok' : 'err');
       load();
     } catch (e: unknown) {
@@ -82,9 +83,9 @@ export function CronPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => vo
     }
   };
 
-  const toggle = async (j: any) => {
+  const toggle = async (j: CronJob) => {
     try {
-      await api(`/api/crons/${j.id}/toggle`, { method: 'POST' });
+      await cronApi.toggle(j.id);
       toast(j.enabled ? 'Job paused' : 'Job enabled');
       load();
     } catch (e: unknown) {
@@ -258,7 +259,7 @@ export function CronPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => vo
                 <div className="py-8 text-center text-[13px] text-[#8f8f8f]">No execution history recorded yet.</div>
               )
             ) : (
-              (historyJob.history || []).map((run: any, idx: number) => (
+              (historyJob.history || []).map((run: CronRunRecord, idx: number) => (
                 <div key={idx} className="overflow-hidden rounded-[8px] border border-[#ebebeb]">
                   <div className="flex items-center justify-between border-b border-[#ebebeb] bg-[#fafafa] px-3 py-2 text-[12px]">
                     <span className="font-mono text-[#4d4d4d]">{fmtTime(run.epoch)}</span>
@@ -285,7 +286,7 @@ export function CronPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => vo
         onConfirm={async () => {
           if (!confirmDelete) return;
           try {
-            await api(`/api/crons/${confirmDelete.id}`, { method: 'DELETE' });
+            await cronApi.remove(confirmDelete.id);
             toast('Deleted');
             load();
           } catch (e: unknown) {

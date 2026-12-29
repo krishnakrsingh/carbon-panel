@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Activity, ExternalLink, RefreshCw, Trash2 } from 'lucide-react';
-import {api, fmtTime, errMsg } from '../lib/api';
+import { fmtTime, errMsg } from '../lib/api';
+import { observabilityApi, type MonitorItem, type StatusPageConfig } from '../features/observability/api';
 import { Badge, Button, ConfirmDialog, EmptyState, Modal, PageHeader, Panel, TableSkeleton } from '../components/UI';
 
 function latencyColor(ms?: number): string {
@@ -11,16 +12,16 @@ function latencyColor(ms?: number): string {
 }
 
 export function MonitorsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => void }) {
-  const [list, setList] = useState<any[]>([]);
+  const [list, setList] = useState<MonitorItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [form, setForm] = useState({ name: '', kind: 'http', target: 'https://', interval_secs: 60, public: false });
-  const [confirmDelete, setConfirmDelete] = useState<any>(null);
-  const [editItem, setEditItem] = useState<any>(null);
-  const [statusCfg, setStatusCfg] = useState({ title: 'Service Status', accent_color: '#171717', banner: '' });
+  const [confirmDelete, setConfirmDelete] = useState<MonitorItem | null>(null);
+  const [editItem, setEditItem] = useState<MonitorItem | null>(null);
+  const [statusCfg, setStatusCfg] = useState<StatusPageConfig>({ title: 'Service Status', accent_color: '#171717', banner: '' });
 
   const load = () => {
-    api('/api/monitors').then((d: any) => setList(d.monitors || [])).catch(() => {}).finally(() => setLoading(false));
-    api('/api/monitors/status-config').then((c: any) => { if (c?.title) setStatusCfg(c); }).catch(() => {});
+    observabilityApi.listMonitors().then((d) => setList(d.monitors || [])).catch(() => {}).finally(() => setLoading(false));
+    observabilityApi.getStatusConfig().then((c) => { if (c?.title) setStatusCfg(c); }).catch(() => {});
   };
   useEffect(() => { load(); }, []);
 
@@ -61,7 +62,7 @@ export function MonitorsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
           <input value={form.target} onChange={(e) => setForm({ ...form, target: e.target.value })} placeholder="https://app.example.com/healthz" className="h-8 w-72 rounded-[6px] border border-[#ebebeb] px-2.5 font-mono text-[12.5px]" />
           <label className="flex items-center gap-1.5 text-[12px]"><input type="checkbox" checked={form.public} onChange={(e) => setForm({ ...form, public: e.target.checked })} /> Public /status</label>
           <Button size="sm" variant="primary" onClick={async () => {
-            try { await api('/api/monitors', { method: 'POST', body: form as any }); toast('Monitor added'); setForm({ name: '', kind: 'http', target: 'https://', interval_secs: 60, public: false }); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
+            try { await observabilityApi.createMonitor(form); toast('Monitor added'); setForm({ name: '', kind: 'http', target: 'https://', interval_secs: 60, public: false }); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
           }}>Add</Button>
         </div>
       </Panel>
@@ -97,11 +98,11 @@ export function MonitorsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
                   </td>
                   <td className="px-4 py-2.5 font-mono">
                     <span className={latencyColor(m.last_latency_ms)}>{m.last_latency_ms}ms</span>
-                    <span className="ml-1.5 text-[11px] text-[#8f8f8f]">· {fmtTime(m.last_checked_epoch)}</span>
+                    <span className="ml-1.5 text-[11px] text-[#8f8f8f]">· {fmtTime(m.last_checked_epoch || 0)}</span>
                   </td>
                   <td className="px-4 py-2.5 text-right">
                     <div className="inline-flex gap-1.5">
-                      <Button size="sm" onClick={async () => { await api(`/api/monitors/${m.id}/check`, { method: 'POST' }); load(); }}>Check</Button>
+                      <Button size="sm" onClick={async () => { await observabilityApi.checkMonitor(m.id); load(); }}>Check</Button>
                       <Button size="sm" onClick={() => setEditItem({ ...m })}>Edit</Button>
                       <Button size="sm" variant="danger" onClick={() => setConfirmDelete(m)}><Trash2 className="h-3 w-3" /></Button>
                     </div>
@@ -138,7 +139,7 @@ export function MonitorsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
             variant="primary"
             onClick={async () => {
               try {
-                await api('/api/monitors/status-config', { method: 'PUT', body: statusCfg as any });
+                await observabilityApi.saveStatusConfig(statusCfg);
                 toast('Status page settings saved');
               } catch (e: unknown) { toast(errMsg(e), 'err'); }
             }}
@@ -159,15 +160,12 @@ export function MonitorsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
               onClick={async () => {
                 if (!editItem) return;
                 try {
-                  await api(`/api/monitors/${editItem.id}`, {
-                    method: 'PUT',
-                    body: {
-                      name: editItem.name,
-                      kind: editItem.kind,
-                      target: editItem.target,
-                      interval_secs: Number(editItem.interval_secs) || 60,
-                      public: !!editItem.public,
-                    } as any,
+                  await observabilityApi.updateMonitor(editItem.id, {
+                    name: editItem.name,
+                    kind: editItem.kind,
+                    target: editItem.target,
+                    interval_secs: Number(editItem.interval_secs) || 60,
+                    public: !!editItem.public,
                   });
                   toast('Monitor updated');
                   setEditItem(null);
@@ -188,7 +186,7 @@ export function MonitorsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
                 <option value="http">HTTP(S)</option>
                 <option value="tcp">TCP</option>
               </select>
-              <input type="number" value={editItem.interval_secs || 60} onChange={(e) => setEditItem({ ...editItem, interval_secs: e.target.value })} placeholder="Interval (s)" className="rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13px]" />
+              <input type="number" value={editItem.interval_secs || 60} onChange={(e) => setEditItem({ ...editItem, interval_secs: Number(e.target.value) || 60 })} placeholder="Interval (s)" className="rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13px]" />
             </div>
             <input value={editItem.target || ''} onChange={(e) => setEditItem({ ...editItem, target: e.target.value })} placeholder="https://example.com" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
             <label className="flex items-center gap-2 text-[12.5px]">
@@ -205,7 +203,7 @@ export function MonitorsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
         confirmLabel="Delete"
         onConfirm={async () => {
           if (!confirmDelete) return;
-          await api(`/api/monitors/${confirmDelete.id}`, { method: 'DELETE' });
+          await observabilityApi.deleteMonitor(confirmDelete.id);
           toast('Monitor removed');
           load();
         }}

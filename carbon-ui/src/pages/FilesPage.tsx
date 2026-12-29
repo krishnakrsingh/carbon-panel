@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Archive, Copy, Download, FilePlus, Folder, FolderPlus, Pencil, RefreshCw, Trash2, Upload } from 'lucide-react';
-import {api, fmtBytes, fmtTime, errMsg } from '../lib/api';
+import { fmtBytes, fmtTime, errMsg } from '../lib/api';
+import { filesApi, type DiskUsageResponse, type FileEntry, type TrashItem } from '../features/files/api';
 import { Button, ConfirmDialog, Modal, PageHeader, Panel } from '../components/UI';
 import { CodeEditor } from '../components/CodeEditor';
 
 export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => void }) {
   const [cwd, setCwd] = useState('/');
-  const [entries, setEntries] = useState<any[]>([]);
+  const [entries, setEntries] = useState<FileEntry[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [search, setSearch] = useState('');
   const [uploadPct, setUploadPct] = useState<number | null>(null);
@@ -14,9 +15,9 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
   const [previewImg, setPreviewImg] = useState<{ path: string; name: string } | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [trashOpen, setTrashOpen] = useState(false);
-  const [trashItems, setTrashItems] = useState<any[]>([]);
+  const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
   const [usageOpen, setUsageOpen] = useState(false);
-  const [usageData, setUsageData] = useState<{ path: string; total_bytes: number; items: Array<{ name: string; path: string; is_dir: boolean; size_bytes: number }> } | null>(null);
+  const [usageData, setUsageData] = useState<DiskUsageResponse | null>(null);
   const [usageLoading, setUsageLoading] = useState(false);
   const [inputModal, setInputModal] = useState<{ title: string; label: string; value: string; placeholder?: string; onSubmit: (val: string) => Promise<void> } | null>(null);
   const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => Promise<void> } | null>(null);
@@ -25,15 +26,18 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
   const load = (dir = cwd, q = search) => {
     setSelected(new Set());
     if (q.trim()) {
-      api(`/api/files/search?path=${encodeURIComponent(dir)}&q=${encodeURIComponent(q)}`)
-        .then((d) => setEntries((d.results || d || []).map((x: any) => typeof x === 'string' ? { name: x, full: x, is_dir: false, size_bytes: 0 } : x)))
+      filesApi.search(dir, q)
+        .then((d) => {
+          const raw = Array.isArray(d) ? d : (d.results || []);
+          setEntries(raw.map((x) => typeof x === 'string' ? { name: x, full: x, is_dir: false, size_bytes: 0 } : x));
+        })
         .catch(() => {});
     } else {
-      api(`/api/files/list?path=${encodeURIComponent(dir)}`).then((d) => setEntries(d.entries || [])).catch((e) => toast(errMsg(e), 'err'));
+      filesApi.list(dir).then((d) => setEntries(d.entries || [])).catch((e) => toast(errMsg(e), 'err'));
     }
   };
 
-  const loadTrash = () => api<any>('/api/files/trash').then((d) => setTrashItems(Array.isArray(d?.items) ? d.items : [])).catch(() => {});
+  const loadTrash = () => filesApi.listTrash().then((d) => setTrashItems(Array.isArray(d?.items) ? d.items : [])).catch(() => {});
 
   useEffect(() => { load(cwd, ''); setSearch(''); }, [cwd]);
 
@@ -72,7 +76,7 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
               placeholder: 'example.txt',
               onSubmit: async (name) => {
                 const full = joinPath(name);
-                await api('/api/files/write', { method: 'POST', body: { path: full, content: '' } as any });
+                await filesApi.write(full, '');
                 toast('File created'); load();
                 setEditFile({ path: full, name, content: '', orig: '' });
               },
@@ -83,7 +87,7 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
               value: '',
               placeholder: 'my-folder',
               onSubmit: async (name) => {
-                await api('/api/files/mkdir', { method: 'POST', body: { path: joinPath(name) } as any });
+                await filesApi.mkdir(joinPath(name));
                 toast('Folder created'); load();
               },
             })}><FolderPlus className="h-3.5 w-3.5" /> New Folder</Button>
@@ -91,7 +95,7 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
               setUsageOpen(true);
               setUsageLoading(true);
               try {
-                const res = await api<any>(`/api/files/disk-usage?path=${encodeURIComponent(cwd)}`);
+                const res = await filesApi.diskUsage(cwd);
                 setUsageData(res);
               } catch (e: unknown) { toast(errMsg(e), 'err'); }
               finally { setUsageLoading(false); }
@@ -137,7 +141,7 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                   label: 'Archive output path',
                   value: joinPath('archive.tar.gz'),
                   onSubmit: async (out) => {
-                    await api('/api/files/compress', { method: 'POST', body: { paths: Array.from(selected), output: out } as any });
+                    await filesApi.compress(Array.from(selected), out);
                     toast('Archive created'); load();
                   },
                 })}><Archive className="h-3 w-3" /> Compress</Button>
@@ -145,7 +149,7 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                   title: 'Delete selected items',
                   message: `Permanently delete ${selected.size} selected item(s)?`,
                   onConfirm: async () => {
-                    await api('/api/files/bulk-delete', { method: 'POST', body: { paths: Array.from(selected) } as any });
+                    await filesApi.bulkDelete(Array.from(selected));
                     toast('Deleted'); load();
                   },
                 })}><Trash2 className="h-3 w-3" /> Delete</Button>
@@ -199,7 +203,7 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                       <div className="inline-flex flex-wrap justify-end gap-1">
                         {isImg && <Button size="sm" onClick={() => setPreviewImg({ path: full, name: e.name })}>View</Button>}
                         {!e.is_dir && !isImg && <Button size="sm" onClick={async () => {
-                          const d = await api(`/api/files/read?path=${encodeURIComponent(full)}`);
+                          const d = await filesApi.read(full);
                           const c = d.content || '';
                           setEditFile({ path: full, name: e.name, content: c, orig: c });
                         }}>Edit</Button>}
@@ -208,7 +212,7 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                           label: 'New name',
                           value: e.name,
                           onSubmit: async (newName) => {
-                            await api('/api/files/rename', { method: 'POST', body: { from: full, to: joinPath(newName) } as any });
+                            await filesApi.rename(full, joinPath(newName));
                             toast('Renamed'); load();
                           },
                         })}><Pencil className="h-3 w-3" /></Button>
@@ -218,19 +222,19 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                           label: 'Octal mode (e.g. 0644, 0755)',
                           value: '0644',
                           onSubmit: async (mode) => {
-                            await api('/api/files/chmod', { method: 'POST', body: { path: full, mode } as any });
+                            await filesApi.chmod(full, mode);
                             toast(`chmod ${mode}`);
                           },
                         })}>chmod</Button>
                         {isArc && <Button size="sm" onClick={async () => {
-                          await api('/api/files/extract', { method: 'POST', body: { path: full, dest: cwd } as any });
+                          await filesApi.extract(full, cwd);
                           toast('Extracted'); load();
                         }}>Extract</Button>}
                         <Button size="sm" variant="danger" onClick={() => setConfirmState({
                           title: 'Delete item',
                           message: `Delete "${e.name}"?`,
                           onConfirm: async () => {
-                            await api(`/api/files/delete?path=${encodeURIComponent(full)}`, { method: 'DELETE' });
+                            await filesApi.remove(full);
                             toast('Deleted'); load();
                           },
                         })}><Trash2 className="h-3 w-3" /></Button>
@@ -265,7 +269,7 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
             <Button variant="primary" onClick={async () => {
               if (!editFile) return;
               try {
-                await api('/api/files/write', { method: 'POST', body: { path: editFile.path, content: editFile.content } as any });
+                await filesApi.write(editFile.path, editFile.content);
                 setEditFile({ ...editFile, orig: editFile.content });
                 toast('Saved');
               } catch (e: unknown) { toast(errMsg(e), 'err'); }
@@ -281,7 +285,7 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
             onChange={(val) => setEditFile((p) => (p ? { ...p, content: val } : p))}
             onSave={async () => {
               try {
-                await api('/api/files/write', { method: 'POST', body: { path: editFile.path, content: editFile.content } as any });
+                await filesApi.write(editFile.path, editFile.content);
                 setEditFile((p) => (p ? { ...p, orig: p.content } : p));
                 toast('Saved');
               } catch (e: unknown) { toast(errMsg(e), 'err'); }
@@ -386,7 +390,7 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
               <Button
                 variant="danger"
                 onClick={async () => {
-                  await api('/api/files/trash', { method: 'DELETE' });
+                  await filesApi.emptyTrash();
                   toast('Recycle bin emptied');
                   loadTrash();
                 }}
@@ -414,7 +418,7 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                     variant="primary"
                     onClick={async () => {
                       try {
-                        await api(`/api/files/trash/${encodeURIComponent(item.id)}/restore`, { method: 'POST' });
+                        await filesApi.restoreTrash(item.id);
                         toast(`Restored ${item.name}`);
                         loadTrash();
                         load();
@@ -427,7 +431,7 @@ export function FilesPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => v
                     size="sm"
                     variant="danger"
                     onClick={async () => {
-                      await api(`/api/files/trash/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+                      await filesApi.deleteTrashItem(item.id);
                       toast('Permanently deleted');
                       loadTrash();
                     }}

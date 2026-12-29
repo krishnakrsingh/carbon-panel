@@ -86,6 +86,26 @@ export interface FirewallRuleResult {
   command?: string[];
 }
 
+export interface NetworkInterfaceItem {
+  name: string;
+  state: string;
+  addrs?: string;
+}
+
+export interface WifiNetworkItem {
+  ssid: string;
+  signal: number;
+  security: string;
+  active?: boolean;
+}
+
+export interface WifiInfo {
+  interfaces?: NetworkInterfaceItem[];
+  networks?: WifiNetworkItem[];
+  arduino_cli?: string;
+  usb_devices?: string[];
+}
+
 export const hostApi = {
   listProcesses: (q: string, sort: string, limit = 120) =>
     api<ProcessesResponse>(`/api/processes?q=${encodeURIComponent(q)}&sort=${sort}&limit=${limit}`),
@@ -111,4 +131,5 @@ export const hostApi = {
   getFirewallPresets: () => api<{ presets?: FirewallPreset[] }>('/api/network/firewall/presets'),
   applyFirewallRule: (body: FirewallRulePayload) =>
     api<FirewallRuleResult>('/api/network/firewall/rule', { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
+  getWifiInfo: () => api<WifiInfo>('/api/network/wifi'),
 };

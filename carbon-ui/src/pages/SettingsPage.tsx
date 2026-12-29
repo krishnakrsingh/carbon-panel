@@ -1,7 +1,22 @@
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { Check, Copy, Download, ExternalLink, Plus, RotateCcw, Server, Trash2 } from 'lucide-react';
-import {api, fmtTime, errMsg } from '../lib/api';
+import { fmtTime, errMsg } from '../lib/api';
+import {
+  settingsApi,
+  type AccessConfig,
+  type CloudflareConfig,
+  type DoctorCheck,
+  type DoctorReport,
+  type ExposureProfile,
+  type LogRotationPolicy,
+  type NotificationItem,
+  type NotificationSettings,
+  type RemoteHost,
+  type SessionRecord,
+  type SshKeyItem,
+  type TotpPending,
+} from '../features/settings/api';
 import { Badge, Button, ConfirmDialog, PageHeader, Panel } from '../components/UI';
 import { BrandLogo } from '../components/AppLogo';
 
@@ -14,28 +29,28 @@ export function SettingsPage({
 }) {
   const [pwOld, setPwOld] = useState('');
   const [pwNew, setPwNew] = useState('');
-  const [logRot, setLogRot] = useState<{ max_size: string; max_file: number } | null>(null);
-  const [cf, setCf] = useState({ account_id: '', zone_id: '', zone_name: '', tunnel_id: '', api_token: '', has_token: false });
-  const [profile, setProfile] = useState({ exposure_mode: 'direct' as 'direct' | 'tunnel', cloudflare_enabled: false, public_url: '' });
+  const [logRot, setLogRot] = useState<LogRotationPolicy | null>(null);
+  const [cf, setCf] = useState<CloudflareConfig>({ account_id: '', zone_id: '', zone_name: '', tunnel_id: '', api_token: '', has_token: false });
+  const [profile, setProfile] = useState<ExposureProfile>({ exposure_mode: 'direct', cloudflare_enabled: false, public_url: '' });
   const [totpEnabled, setTotpEnabled] = useState<boolean | null>(null);
-  const [totpPending, setTotpPending] = useState<any>(null);
+  const [totpPending, setTotpPending] = useState<TotpPending | null>(null);
   const [totpQrSvg, setTotpQrSvg] = useState('');
   const [totpCode, setTotpCode] = useState('');
   const [totpPw, setTotpPw] = useState('');
   const [totpOffCode, setTotpOffCode] = useState('');
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
   const [copiedSecret, setCopiedSecret] = useState(false);
-  const [hosts, setHosts] = useState<any[]>([]);
+  const [hosts, setHosts] = useState<RemoteHost[]>([]);
   const [hostForm, setHostForm] = useState({ name: '', url: 'https://', token: '' });
   const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => Promise<void> } | null>(null);
-  const [doctor, setDoctor] = useState<any>(null);
+  const [doctor, setDoctor] = useState<DoctorReport | null>(null);
   const [doctorBusy, setDoctorBusy] = useState(false);
-  const [access, setAccess] = useState<any>(null);
+  const [access, setAccess] = useState<AccessConfig | null>(null);
   const [allowText, setAllowText] = useState('');
   const [bindText, setBindText] = useState('');
 
-  const [sessions, setSessions] = useState<any[]>([]);
-  const [notifCfg, setNotifCfg] = useState({
+  const [sessions, setSessions] = useState<SessionRecord[]>([]);
+  const [notifCfg, setNotifCfg] = useState<NotificationSettings>({
     webhook_url: '',
     telegram_chat_id: '',
     has_telegram_token: false,
@@ -45,31 +60,31 @@ export function SettingsPage({
     has_gotify_token: false,
     ntfy_url: '',
     has_ntfy_token: false,
-    events: [] as string[],
+    events: [],
   });
   const [tgToken, setTgToken] = useState('');
   const [gotifyToken, setGotifyToken] = useState('');
   const [ntfyToken, setNtfyToken] = useState('');
-  const [notifList, setNotifList] = useState<any[]>([]);
-  const [sshKeys, setSshKeys] = useState<any[]>([]);
+  const [notifList, setNotifList] = useState<NotificationItem[]>([]);
+  const [sshKeys, setSshKeys] = useState<SshKeyItem[]>([]);
   const [sshNew, setSshNew] = useState('');
   const [hostInfo, setHostInfo] = useState({ hostname: '', timezone: '' });
   const [hostName, setHostName] = useState('');
   const [hostTz, setHostTz] = useState('');
 
-  const loadNotifs = () => api<any[]>('/api/notifications').then((d) => setNotifList(Array.isArray(d) ? d : [])).catch(() => {});
-  const loadSshKeys = () => api<any[]>('/api/ssh-keys').then((d) => setSshKeys(Array.isArray(d) ? d : [])).catch(() => {});
-  const loadHosts = () => api<any>('/api/hosts').then((d) => setHosts(Array.isArray(d?.hosts) ? d.hosts : [])).catch(() => {});
-  const loadSessions = () => api<any>('/api/auth/sessions').then((d) => setSessions(Array.isArray(d?.sessions) ? d.sessions : [])).catch(() => {});
+  const loadNotifs = () => settingsApi.listNotifications().then((d) => setNotifList(Array.isArray(d) ? d : [])).catch(() => {});
+  const loadSshKeys = () => settingsApi.listSshKeys().then((d) => setSshKeys(Array.isArray(d) ? d : [])).catch(() => {});
+  const loadHosts = () => settingsApi.listHosts().then((d) => setHosts(Array.isArray(d?.hosts) ? d.hosts : [])).catch(() => {});
+  const loadSessions = () => settingsApi.listSessions().then((d) => setSessions(Array.isArray(d?.sessions) ? d.sessions : [])).catch(() => {});
 
   useEffect(() => {
-    api<any>('/api/auth/access').then((d) => { setAccess(d); setAllowText((d.ip_allowlist || []).join('\n')); setBindText(d.bind || ''); }).catch(() => {});
+    settingsApi.getAccess().then((d) => { setAccess(d); setAllowText((d.ip_allowlist || []).join('\n')); setBindText(d.bind || ''); }).catch(() => {});
     loadSessions();
-    api<any>('/api/notifications/settings').then((d) => setNotifCfg((p) => ({ ...p, ...d }))).catch(() => {});
+    settingsApi.getNotificationSettings().then((d) => setNotifCfg((p) => ({ ...p, ...d }))).catch(() => {});
     loadNotifs();
     loadSshKeys();
     loadHosts();
-    api<any>('/api/system/host').then((d) => { setHostInfo(d); setHostName(d.hostname || ''); setHostTz(d.timezone || ''); }).catch(() => {});
+    settingsApi.getHostInfo().then((d) => { setHostInfo(d); setHostName(d.hostname || ''); setHostTz(d.timezone || ''); }).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -89,14 +104,14 @@ export function SettingsPage({
   };
 
   useEffect(() => {
-    api<any>('/api/system/profile').then((d) => setProfile({
+    settingsApi.getProfile().then((d) => setProfile({
       exposure_mode: d.exposure_mode === 'tunnel' ? 'tunnel' : 'direct',
       cloudflare_enabled: !!d.cloudflare_enabled,
       public_url: d.public_url || '',
     })).catch(() => {});
-    api('/api/tunnels/config').then((d) => setCf((p) => ({ ...p, ...d, api_token: '' }))).catch(() => {});
-    api<any>('/api/docker/log-rotation').then((d) => setLogRot(d.policy || null)).catch(() => {});
-    api<any>('/api/auth/totp').then((d) => setTotpEnabled(!!d.enabled)).catch(() => setTotpEnabled(false));
+    settingsApi.getCloudflareConfig().then((d) => setCf((p) => ({ ...p, ...d, api_token: '' }))).catch(() => {});
+    settingsApi.getLogRotation().then((d) => setLogRot(d.policy || null)).catch(() => {});
+    settingsApi.getTotpStatus().then((d) => setTotpEnabled(!!d.enabled)).catch(() => setTotpEnabled(false));
   }, []);
 
   return (
@@ -139,7 +154,7 @@ export function SettingsPage({
             </label>
             <Button variant="primary" onClick={async () => {
               try {
-                await api('/api/system/profile', { method: 'POST', body: profile as any });
+                await settingsApi.saveProfile(profile);
                 onProfileChange?.();
                 toast('Exposure profile saved');
               } catch (e: unknown) { toast(errMsg(e), 'err'); }
@@ -151,12 +166,12 @@ export function SettingsPage({
             <input type="password" value={pwOld} onChange={(e) => setPwOld(e.target.value)} placeholder="Current password" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13px]" />
             <input type="password" value={pwNew} onChange={(e) => setPwNew(e.target.value)} placeholder="New password" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13px]" />
             <Button variant="primary" onClick={async () => {
-              try { await api('/api/auth/password', { method: 'POST', body: { current_password: pwOld, new_password: pwNew } as any }); toast('Password updated'); setPwOld(''); setPwNew(''); } catch (e: unknown) { toast(errMsg(e), 'err'); }
+              try { await settingsApi.updatePassword(pwOld, pwNew); toast('Password updated'); setPwOld(''); setPwNew(''); } catch (e: unknown) { toast(errMsg(e), 'err'); }
             }}>Update Password</Button>
           </div>
         </Panel>
         <Panel title="Cloudflare API" actions={<Button size="sm" onClick={async () => {
-          try { const r = await api('/api/tunnels/test', { method: 'POST' }); toast(`Connected: ${r.tunnel_name || 'tunnel'}`); } catch (e: unknown) { toast(errMsg(e), 'err'); }
+          try { const r = await settingsApi.testCloudflare(); toast(`Connected: ${r.tunnel_name || 'tunnel'}`); } catch (e: unknown) { toast(errMsg(e), 'err'); }
         }}>Test Connection</Button>}>
           <div className="space-y-3">
             <input value={cf.account_id} onChange={(e) => setCf({ ...cf, account_id: e.target.value })} placeholder="Account ID" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
@@ -165,7 +180,7 @@ export function SettingsPage({
             <input value={cf.tunnel_id} onChange={(e) => setCf({ ...cf, tunnel_id: e.target.value })} placeholder="Tunnel ID" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
             <input type="password" value={cf.api_token} onChange={(e) => setCf({ ...cf, api_token: e.target.value })} placeholder={cf.has_token ? 'Token saved (paste to replace)' : 'Scoped API Token'} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
             <Button variant="primary" onClick={async () => {
-              try { await api('/api/tunnels/config', { method: 'POST', body: cf as any }); toast('Cloudflare settings saved'); } catch (e: unknown) { toast(errMsg(e), 'err'); }
+              try { await settingsApi.saveCloudflareConfig(cf); toast('Cloudflare settings saved'); } catch (e: unknown) { toast(errMsg(e), 'err'); }
             }}>Save Cloudflare Config</Button>
           </div>
         </Panel>
@@ -194,7 +209,7 @@ export function SettingsPage({
               <Button variant="primary" onClick={async () => {
                 if (!logRot) return;
                 try {
-                  const r = await api<any>('/api/docker/log-rotation', { method: 'POST', body: { max_size: logRot.max_size.trim(), max_file: Number(logRot.max_file) } as any });
+                  const r = await settingsApi.saveLogRotation({ max_size: logRot.max_size.trim(), max_file: Number(logRot.max_file) });
                   setLogRot(r.policy); toast('Log rotation policy saved');
                 } catch (e: unknown) { toast(errMsg(e), 'err'); }
               }}>Save Log Rotation</Button>
@@ -238,7 +253,7 @@ export function SettingsPage({
                     <input value={totpCode} onChange={(e) => setTotpCode(e.target.value)} placeholder="Enter the 6-digit code to confirm" inputMode="numeric" autoComplete="one-time-code" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13px]" />
                     <Button variant="primary" onClick={async () => {
                       try {
-                        const r = await api<any>('/api/auth/totp/enable', { method: 'POST', body: { code: totpCode.trim() } as any });
+                        const r = await settingsApi.enableTotp(totpCode.trim());
                         setTotpEnabled(true); setTotpPending(null); setTotpCode('');
                         setRecoveryCodes(r.recovery_codes || []);
                         toast('2FA enabled — save your recovery codes');
@@ -247,7 +262,7 @@ export function SettingsPage({
                   </>
                 ) : (
                   <Button variant="primary" onClick={async () => {
-                    try { setTotpPending(await api('/api/auth/totp/setup', { method: 'POST' })); }
+                    try { setTotpPending(await settingsApi.setupTotp()); }
                     catch (e: unknown) { toast(errMsg(e), 'err'); }
                   }}>Set Up 2FA</Button>
                 )}
@@ -259,7 +274,7 @@ export function SettingsPage({
                 <input value={totpOffCode} onChange={(e) => setTotpOffCode(e.target.value)} placeholder="Authenticator or recovery code" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[13px]" />
                 <Button onClick={async () => {
                   try {
-                    await api('/api/auth/totp/disable', { method: 'POST', body: { password: totpPw, code: totpOffCode.trim() } as any });
+                    await settingsApi.disableTotp(totpPw, totpOffCode.trim());
                     setTotpEnabled(false); setTotpPw(''); setTotpOffCode(''); setRecoveryCodes([]);
                     toast('2FA disabled');
                   } catch (e: unknown) { toast(errMsg(e), 'err'); }
@@ -290,7 +305,7 @@ export function SettingsPage({
             <textarea value={allowText} onChange={(e) => setAllowText(e.target.value)} rows={4} placeholder={"Allowlist (optional)\n192.168.1.0/24\n203.0.113.10"} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
             <Button variant="primary" onClick={async () => {
               try {
-                const r = await api<any>('/api/auth/access', { method: 'POST', body: { ip_allowlist: allowText.split('\n').map((s) => s.trim()).filter(Boolean), bind: bindText.trim() } as any });
+                const r = await settingsApi.saveAccess(allowText.split('\n').map((s) => s.trim()).filter(Boolean), bindText.trim());
                 toast(r.restart_required ? 'Access saved — restart the panel to apply the new bind' : 'Panel access updated');
               } catch (e: unknown) { toast(errMsg(e), 'err'); }
             }}>Save Access Rules</Button>
@@ -308,7 +323,7 @@ export function SettingsPage({
                     <div className="truncate text-[11px] text-[#8f8f8f]">{s.user_agent} · Created {fmtTime(s.created_epoch)}</div>
                   </div>
                   <Button size="sm" variant="danger" onClick={async () => {
-                    try { await api(`/api/auth/sessions/${encodeURIComponent(s.id)}`, { method: 'DELETE' }); toast('Session revoked'); loadSessions(); }
+                    try { await settingsApi.revokeSession(s.id); toast('Session revoked'); loadSessions(); }
                     catch (e: unknown) { toast(errMsg(e), 'err'); }
                   }}>Revoke</Button>
                 </div>
@@ -318,11 +333,11 @@ export function SettingsPage({
         </Panel>
         <Panel title="Notifications" actions={<>
           <Button size="sm" onClick={async () => {
-            try { const r = await api<any>('/api/notifications/check', { method: 'POST' }); toast(`Alert check done (${r.created || 0} new)`); loadNotifs(); }
+            try { const r = await settingsApi.checkNotifications(); toast(`Alert check done (${r.created || 0} new)`); loadNotifs(); }
             catch (e: unknown) { toast(errMsg(e), 'err'); }
           }}>Check Now</Button>{' '}
           <Button size="sm" onClick={async () => {
-            try { const r = await api<any>('/api/notifications/test', { method: 'POST' }); toast(r.sent_via?.length ? `Test sent via ${r.sent_via.join(', ')}` : 'No channels configured or delivery failed'); }
+            try { const r = await settingsApi.testNotifications(); toast(r.sent_via?.length ? `Test sent via ${r.sent_via.join(', ')}` : 'No channels configured or delivery failed'); }
             catch (e: unknown) { toast(errMsg(e), 'err'); }
           }}>Send Test</Button>
         </>}>
@@ -398,20 +413,17 @@ export function SettingsPage({
             </div>
             <Button variant="primary" onClick={async () => {
               try {
-                await api('/api/notifications/settings', {
-                  method: 'POST',
-                  body: {
-                    webhook_url: notifCfg.webhook_url,
-                    discord_webhook_url: notifCfg.discord_webhook_url,
-                    slack_webhook_url: notifCfg.slack_webhook_url,
-                    gotify_url: notifCfg.gotify_url,
-                    gotify_token: gotifyToken,
-                    ntfy_url: notifCfg.ntfy_url,
-                    ntfy_token: ntfyToken,
-                    telegram_chat_id: notifCfg.telegram_chat_id,
-                    telegram_bot_token: tgToken,
-                    events: notifCfg.events,
-                  } as any,
+                await settingsApi.saveNotificationSettings({
+                  webhook_url: notifCfg.webhook_url,
+                  discord_webhook_url: notifCfg.discord_webhook_url,
+                  slack_webhook_url: notifCfg.slack_webhook_url,
+                  gotify_url: notifCfg.gotify_url,
+                  gotify_token: gotifyToken,
+                  ntfy_url: notifCfg.ntfy_url,
+                  ntfy_token: ntfyToken,
+                  telegram_chat_id: notifCfg.telegram_chat_id,
+                  telegram_bot_token: tgToken,
+                  events: notifCfg.events,
                 });
                 setTgToken(''); setGotifyToken(''); setNtfyToken('');
                 setNotifCfg({
@@ -431,7 +443,7 @@ export function SettingsPage({
                       <div className="text-[12.5px] font-medium text-[#171717]">{n.title} {!n.read && <Badge tone="warn">new</Badge>}</div>
                       <div className="text-[12px] text-[#666]">{n.detail}</div>
                     </div>
-                    {!n.read && <Button size="sm" onClick={async () => { try { await api(`/api/notifications/${encodeURIComponent(n.id)}/read`, { method: 'POST' }); loadNotifs(); } catch (e: unknown) { toast(errMsg(e), 'err'); } }}>Mark read</Button>}
+                    {!n.read && <Button size="sm" onClick={async () => { try { await settingsApi.markNotificationRead(n.id); loadNotifs(); } catch (e: unknown) { toast(errMsg(e), 'err'); } }}>Mark read</Button>}
                   </div>
                 ))}
               </div>
@@ -453,7 +465,7 @@ export function SettingsPage({
                     title: 'Remove SSH key',
                     message: `Remove key ${k.comment || k.fingerprint}? Existing sessions stay active until logout.`,
                     onConfirm: async () => {
-                      try { const r = await api<any>('/api/ssh-keys/remove', { method: 'POST', body: { key_blob: k.key } as any }); setSshKeys(r.keys || []); toast('Key removed'); }
+                      try { const r = await settingsApi.removeSshKey(k.key); setSshKeys(r.keys || []); toast('Key removed'); }
                       catch (e: unknown) { toast(errMsg(e), 'err'); }
                     },
                   });
@@ -462,7 +474,7 @@ export function SettingsPage({
             ))}
             <textarea value={sshNew} onChange={(e) => setSshNew(e.target.value)} rows={2} placeholder="ssh-ed25519 AAAA… comment" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12px]" />
             <Button variant="primary" onClick={async () => {
-              try { const r = await api<any>('/api/ssh-keys', { method: 'POST', body: { key_line: sshNew.trim() } as any }); setSshKeys(r.keys || []); setSshNew(''); toast('SSH key added'); }
+              try { const r = await settingsApi.addSshKey(sshNew.trim()); setSshKeys(r.keys || []); setSshNew(''); toast('SSH key added'); }
               catch (e: unknown) { toast(errMsg(e), 'err'); }
             }}>Add Key</Button>
           </div>
@@ -475,12 +487,12 @@ export function SettingsPage({
             </div>
             <input value={hostName} onChange={(e) => setHostName(e.target.value)} placeholder="New hostname" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
             <Button size="sm" onClick={async () => {
-              try { await api('/api/system/hostname', { method: 'POST', body: { hostname: hostName.trim() } as any }); setHostInfo({ ...hostInfo, hostname: hostName.trim() }); toast('Hostname updated'); }
+              try { await settingsApi.setHostname(hostName.trim()); setHostInfo({ ...hostInfo, hostname: hostName.trim() }); toast('Hostname updated'); }
               catch (e: unknown) { toast(errMsg(e), 'err'); }
             }}>Set Hostname</Button>
             <input value={hostTz} onChange={(e) => setHostTz(e.target.value)} placeholder="Timezone e.g. Asia/Kolkata" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
             <Button size="sm" onClick={async () => {
-              try { await api('/api/system/timezone', { method: 'POST', body: { timezone: hostTz.trim() } as any }); setHostInfo({ ...hostInfo, timezone: hostTz.trim() }); toast('Timezone updated'); }
+              try { await settingsApi.setTimezone(hostTz.trim()); setHostInfo({ ...hostInfo, timezone: hostTz.trim() }); toast('Timezone updated'); }
               catch (e: unknown) { toast(errMsg(e), 'err'); }
             }}>Set Timezone</Button>
           </div>
@@ -503,7 +515,7 @@ export function SettingsPage({
             }}>Export Bundle</Button>
             <Button size="sm" disabled={doctorBusy} onClick={async () => {
               setDoctorBusy(true);
-              try { setDoctor(await api('/api/system/doctor')); }
+              try { setDoctor(await settingsApi.runDoctor()); }
               catch (e: unknown) { toast(errMsg(e), 'err'); }
               finally { setDoctorBusy(false); }
             }}>{doctorBusy ? 'Checking…' : 'Run Checks'}</Button>
@@ -511,7 +523,7 @@ export function SettingsPage({
         }>
           <div className="space-y-2">
             {!doctor && <p className="text-[12.5px] text-[#666]">Read-only health checks: disk, memory, load, Docker, failed services, firewall, backup recency, panel exposure, config permissions.</p>}
-            {doctor?.checks?.map((c: any) => (
+            {doctor?.checks?.map((c: DoctorCheck) => (
               <div key={c.id} className="flex items-start justify-between gap-3 rounded-[6px] border border-[#ebebeb] px-3 py-2">
                 <div className="min-w-0">
                   <div className="text-[12.5px] font-medium text-[#171717]">{c.label}</div>
@@ -551,7 +563,7 @@ export function SettingsPage({
                         title: 'Remove remote host',
                         message: `Remove ${h.name} (${h.url}) from the host switcher?`,
                         onConfirm: async () => {
-                          try { await api(`/api/hosts/${encodeURIComponent(h.id)}`, { method: 'DELETE' }); toast('Host removed'); loadHosts(); }
+                          try { await settingsApi.removeHost(h.id); toast('Host removed'); loadHosts(); }
                           catch (e: unknown) { toast(errMsg(e), 'err'); }
                         },
                       })}><Trash2 className="h-3 w-3" /></Button>
@@ -565,7 +577,7 @@ export function SettingsPage({
               <input value={hostForm.url} onChange={(e) => setHostForm({ ...hostForm, url: e.target.value })} placeholder="https://eu.example.com" className="rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[12px]" />
               <Button variant="primary" size="sm" className="h-8" onClick={async () => {
                 try {
-                  await api('/api/hosts', { method: 'POST', body: hostForm as any });
+                  await settingsApi.addHost(hostForm);
                   setHostForm({ name: '', url: 'https://', token: '' });
                   toast('Host added');
                   loadHosts();

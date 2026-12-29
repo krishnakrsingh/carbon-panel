@@ -9,7 +9,16 @@ import {
   YAxis,
 } from 'recharts';
 import { ArrowUpRight, Pin, Plus, Rocket, TerminalSquare, X } from 'lucide-react';
-import { api, fmtBytes, fmtUptime, type PageId, type TelemetrySnapshot } from '../lib/api';
+import { fmtBytes, fmtUptime, type PageId, type TelemetrySnapshot } from '../lib/api';
+import {
+  observabilityApi,
+  type ActivityEvent,
+  type OverviewContainer,
+  type OverviewProcess,
+  type OverviewProfile,
+  type OverviewService,
+  type TelemetryHistoryPoint,
+} from '../features/observability/api';
 import { Button, Panel, StatusDot } from '../components/UI';
 
 const PINNABLE_PAGES: Array<{ id: PageId; label: string }> = [
@@ -53,9 +62,9 @@ export function OverviewPage({
 
   useEffect(() => {
     if (!rangeH) return;
-    api<any>(`/api/telemetry/history?hours=${rangeH}&max_points=300`)
+    observabilityApi.getTelemetryHistory(rangeH, 300)
       .then((d) => {
-        const pts: any[] = d.points || [];
+        const pts: TelemetryHistoryPoint[] = d.points || [];
         setHistPoints(pts.map((p, i) => {
           const prev = pts[i - 1];
           const dt = prev ? Math.max(p.ts - prev.ts, 1) : 0;
@@ -70,11 +79,11 @@ export function OverviewPage({
       })
       .catch(() => setHistPoints([]));
   }, [rangeH]);
-  const [containers, setContainers] = useState<any[]>([]);
-  const [services, setServices] = useState<any[]>([]);
-  const [procs, setProcs] = useState<any[]>([]);
-  const [activity, setActivity] = useState<any[]>([]);
-  const [profile, setProfile] = useState<any>(null);
+  const [containers, setContainers] = useState<OverviewContainer[]>([]);
+  const [services, setServices] = useState<OverviewService[]>([]);
+  const [procs, setProcs] = useState<OverviewProcess[]>([]);
+  const [activity, setActivity] = useState<ActivityEvent[]>([]);
+  const [profile, setProfile] = useState<OverviewProfile | null>(null);
   const [hasAgent, setHasAgent] = useState(false);
   const [hasProject, setHasProject] = useState(false);
   const [pins, setPins] = useState<PageId[]>(() => {
@@ -98,20 +107,20 @@ export function OverviewPage({
   };
 
   useEffect(() => {
-    api<any>('/api/system/profile').then(setProfile).catch(() => {});
-    api<any[]>('/api/mcp/tokens').then((d) => setHasAgent(Array.isArray(d) && d.some((t) => t.active))).catch(() => {});
+    observabilityApi.getProfile().then(setProfile).catch(() => {});
+    observabilityApi.listMcpTokens().then((d) => setHasAgent(Array.isArray(d) && d.some((t) => t.active))).catch(() => {});
     Promise.all([
-      api<any[]>('/api/deploys').catch(() => []),
-      api<any>('/api/sites').catch(() => ({ sites: [] })),
+      observabilityApi.listDeploys().catch(() => []),
+      observabilityApi.listSites().catch(() => ({ sites: [] })),
     ]).then(([deps, s]) => setHasProject((deps?.length || 0) > 0 || (s?.sites?.length || 0) > 0));
   }, []);
 
   useEffect(() => {
     const load = () => {
-      api('/api/docker/containers').then((d) => setContainers(Array.isArray(d) ? d : [])).catch(() => {});
-      api('/api/services').then((d) => setServices(Array.isArray(d) ? d : [])).catch(() => {});
-      api('/api/processes?sort=cpu&limit=5').then((d) => setProcs(d.processes || [])).catch(() => {});
-      api('/api/activity').then((d) => setActivity(Array.isArray(d) ? d.slice(0, 5) : [])).catch(() => {});
+      observabilityApi.listContainers().then((d) => setContainers(Array.isArray(d) ? d : [])).catch(() => {});
+      observabilityApi.listServices().then((d) => setServices(Array.isArray(d) ? d : [])).catch(() => {});
+      observabilityApi.listTopProcesses().then((d) => setProcs(d.processes || [])).catch(() => {});
+      observabilityApi.listActivity().then((d) => setActivity(Array.isArray(d) ? d.slice(0, 5) : [])).catch(() => {});
     };
     load();
     const id = setInterval(load, 8000);
@@ -194,8 +203,8 @@ export function OverviewPage({
             <Button
               size="sm"
               onClick={async () => {
-                await api('/api/system/profile', { method: 'POST', body: { onboarding_done: true } as any }).catch(() => {});
-                setProfile((p: any) => ({ ...p, onboarding_done: true }));
+                await observabilityApi.dismissOnboarding().catch(() => {});
+                setProfile((p) => ({ ...(p || {}), onboarding_done: true }));
               }}
             >
               Dismiss

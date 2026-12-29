@@ -1,26 +1,27 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Archive, Download, FolderOpen, Lock, LockOpen, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
-import {api, fmtBytes, fmtTime, errMsg } from '../lib/api';
+import { Archive, Download, FolderOpen, Lock, LockOpen, Trash2, Upload } from 'lucide-react';
+import { fmtBytes, fmtTime, errMsg } from '../lib/api';
+import { backupsApi, type BackupEntry, type BackupPolicy, type CloudDestination, type CloudFile } from '../features/backups/api';
 import { Badge, Button, ConfirmDialog, EmptyState, Modal, PageHeader, Panel, TableSkeleton } from '../components/UI';
 import { BrandLogo } from '../components/AppLogo';
 
 export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => void }) {
-  const [list, setList] = useState<any[]>([]);
+  const [list, setList] = useState<BackupEntry[]>([]);
   const [loadingList, setLoadingList] = useState(true);
   const [creating, setCreating] = useState(false);
-  const [policies, setPolicies] = useState<any[]>([]);
+  const [policies, setPolicies] = useState<BackupPolicy[]>([]);
   const [policyForm, setPolicyForm] = useState({ name: '', target: 'config', interval: 'daily', retention: '7', destination: '' });
-  const [cloudDests, setCloudDests] = useState<any[]>([]);
+  const [cloudDests, setCloudDests] = useState<CloudDestination[]>([]);
   const [rcloneOk, setRcloneOk] = useState(false);
   const [cloudForm, setCloudForm] = useState({ name: '', provider: 'r2', bucket_or_path: '', endpoint: '', access_key: '', secret_key: '', region: '' });
   const [restoreModal, setRestoreModal] = useState<{ name: string; targetDir: string } | null>(null);
   const [passModal, setPassModal] = useState<{ name: string; mode: 'encrypt' | 'decrypt'; passphrase: string } | null>(null);
   const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => Promise<void> } | null>(null);
-  const [cloudBrowser, setCloudBrowser] = useState<{ id: string; name: string; files: any[]; loading: boolean } | null>(null);
+  const [cloudBrowser, setCloudBrowser] = useState<{ id: string; name: string; files: CloudFile[]; loading: boolean } | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
-  const load = () => api('/api/backups').then((d) => setList(Array.isArray(d) ? d : [])).catch(() => {}).finally(() => setLoadingList(false));
-  const loadPolicies = () => api('/api/backups/policies').then((d) => setPolicies(Array.isArray(d) ? d : [])).catch(() => {});
-  const loadCloud = () => api('/api/backups/cloud').then((d: any) => { setCloudDests(d.destinations || []); setRcloneOk(!!d.rclone_installed); }).catch(() => {});
+  const load = () => backupsApi.list().then((d) => setList(Array.isArray(d) ? d : [])).catch(() => {}).finally(() => setLoadingList(false));
+  const loadPolicies = () => backupsApi.listPolicies().then((d) => setPolicies(Array.isArray(d) ? d : [])).catch(() => {});
+  const loadCloud = () => backupsApi.listCloud().then((d) => { setCloudDests(d.destinations || []); setRcloneOk(!!d.rclone_installed); }).catch(() => {});
   useEffect(() => { load(); loadPolicies(); loadCloud(); }, []);
 
   const restore = (name: string) => {
@@ -30,7 +31,7 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
   const runRestore = async () => {
     if (!restoreModal || !restoreModal.targetDir.trim()) return;
     try {
-      const r = await api<any>(`/api/backups/${encodeURIComponent(restoreModal.name)}/restore`, { method: 'POST', body: { target_dir: restoreModal.targetDir.trim() } as any });
+      const r = await backupsApi.restore(restoreModal.name, restoreModal.targetDir.trim());
       toast(`Restored ${r.entries ?? 0} entries into ${restoreModal.targetDir.trim()}`);
       setRestoreModal(null);
     } catch (e: unknown) { toast(errMsg(e), 'err'); }
@@ -38,7 +39,7 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
 
   const create = async (target: string, label: string) => {
     setCreating(true);
-    try { await api('/api/backups/create', { method: 'POST', body: { target, label } as any }); toast('Backup snapshot created'); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setCreating(false); }
+    try { await backupsApi.create(target, label); toast('Backup snapshot created'); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); } finally { setCreating(false); }
   };
 
   return (
@@ -73,7 +74,7 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
             />
             <Button size="sm" onClick={() => importRef.current?.click()}><Upload className="h-3.5 w-3.5" /> Import Migration</Button>
             <Button size="sm" onClick={async () => {
-              try { const r: any = await api('/api/backups/migration/export', { method: 'POST' }); toast(`Migration bundle ready: ${r.name}`); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
+              try { const r = await backupsApi.exportMigration(); toast(`Migration bundle ready: ${r.name}`); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
             }}>Export Migration</Button>
             <Button size="sm" disabled={creating} onClick={() => create('config', 'config')}>Snapshot Config</Button>
             <Button size="sm" variant="primary" disabled={creating} onClick={() => create('compose', 'stacks')}>Snapshot Compose Stacks</Button>
@@ -109,7 +110,7 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
                         title: 'Delete backup snapshot',
                         message: `Delete backup "${b.name}" permanently?`,
                         onConfirm: async () => {
-                          await api(`/api/backups/${encodeURIComponent(b.name)}`, { method: 'DELETE' });
+                          await backupsApi.remove(b.name);
                           toast('Deleted'); load();
                         },
                       })}><Trash2 className="h-3 w-3" /></Button>
@@ -138,7 +139,7 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
             <input value={policyForm.destination} onChange={(e) => setPolicyForm({ ...policyForm, destination: e.target.value })} placeholder="Remote copy (optional) user@host:/backups/ or cloud destination name" className="h-8 w-64 rounded-[6px] border border-[#ebebeb] px-2.5 font-mono text-[12px]" />
             <Button size="sm" variant="primary" onClick={async () => {
               try {
-                await api('/api/backups/policies', { method: 'POST', body: { name: policyForm.name, target: policyForm.target, interval: policyForm.interval, retention: parseInt(policyForm.retention || '7', 10), destination: policyForm.destination } as any });
+                await backupsApi.createPolicy({ name: policyForm.name, target: policyForm.target, interval: policyForm.interval, retention: parseInt(policyForm.retention || '7', 10), destination: policyForm.destination });
                 toast('Backup policy created'); setPolicyForm({ name: '', target: 'config', interval: 'daily', retention: '7', destination: '' }); loadPolicies();
               } catch (e: unknown) { toast(errMsg(e), 'err'); }
             }}>Add Policy</Button>
@@ -162,14 +163,14 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
                   <td className="px-4 py-2.5 text-right">
                     <div className="inline-flex gap-1.5">
                       <Button size="sm" onClick={async () => {
-                        try { const r = await api<any>(`/api/backups/policies/${encodeURIComponent(p.id)}/run`, { method: 'POST' }); toast(`Policy ran: ${r.name}`); load(); loadPolicies(); }
+                        try { const r = await backupsApi.runPolicy(p.id); toast(`Policy ran: ${r.name}`); load(); loadPolicies(); }
                         catch (e: unknown) { toast(errMsg(e), 'err'); }
                       }}>Run now</Button>
                       <Button size="sm" variant="danger" onClick={() => setConfirmState({
                         title: 'Delete backup policy',
                         message: `Delete policy "${p.name}"? Existing snapshots are kept.`,
                         onConfirm: async () => {
-                          try { await api(`/api/backups/policies/${encodeURIComponent(p.id)}`, { method: 'DELETE' }); toast('Policy deleted'); loadPolicies(); }
+                          try { await backupsApi.deletePolicy(p.id); toast('Policy deleted'); loadPolicies(); }
                           catch (e: unknown) { toast(errMsg(e), 'err'); }
                         },
                       })}><Trash2 className="h-3.5 w-3.5" /></Button>
@@ -221,7 +222,7 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
           <input value={cloudForm.access_key} onChange={(e) => setCloudForm({ ...cloudForm, access_key: e.target.value })} placeholder="access key / user" className="h-8 w-36 rounded-[6px] border border-[#ebebeb] px-2.5 font-mono text-[12px]" />
           <input type="password" value={cloudForm.secret_key} onChange={(e) => setCloudForm({ ...cloudForm, secret_key: e.target.value })} placeholder="secret key" className="h-8 w-36 rounded-[6px] border border-[#ebebeb] px-2.5 font-mono text-[12px]" />
           <Button size="sm" variant="primary" onClick={async () => {
-            try { await api('/api/backups/cloud', { method: 'POST', body: cloudForm as any }); toast('Cloud destination added'); setCloudForm({ name: '', provider: 'r2', bucket_or_path: '', endpoint: '', access_key: '', secret_key: '', region: '' }); loadCloud(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
+            try { await backupsApi.createCloud(cloudForm); toast('Cloud destination added'); setCloudForm({ name: '', provider: 'r2', bucket_or_path: '', endpoint: '', access_key: '', secret_key: '', region: '' }); loadCloud(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
           }}>Add Remote</Button>
         </div>
         {cloudDests.length > 0 && (
@@ -233,23 +234,23 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
                   <Button size="sm" onClick={async () => {
                     setCloudBrowser({ id: d.id, name: d.name, files: [], loading: true });
                     try {
-                      const r = await api<any>(`/api/backups/cloud/${encodeURIComponent(d.id)}/files`);
+                      const r = await backupsApi.listCloudFiles(d.id);
                       setCloudBrowser({ id: d.id, name: d.name, files: Array.isArray(r.files) ? r.files : [], loading: false });
                     } catch (e: unknown) {
                       toast(errMsg(e), 'err');
                       setCloudBrowser(null);
                     }
                   }}><FolderOpen className="h-3 w-3" /> Browse</Button>
-                  <Button size="sm" onClick={async () => { try { await api(`/api/backups/cloud/${d.id}/test`, { method: 'POST' }); toast('Connection OK'); } catch (e: unknown) { toast(errMsg(e), 'err'); } }}>Test</Button>
+                  <Button size="sm" onClick={async () => { try { await backupsApi.testCloud(d.id); toast('Connection OK'); } catch (e: unknown) { toast(errMsg(e), 'err'); } }}>Test</Button>
                   <Button size="sm" disabled={list.length === 0} title={list.length === 0 ? 'Create a local backup first' : 'Upload the most recent local backup'} onClick={async () => {
                     const latest = [...list].sort((a, b) => (b.modified_epoch || 0) - (a.modified_epoch || 0))[0];
                     if (!latest) { toast('No local backups to upload', 'err'); return; }
                     try {
-                      await api(`/api/backups/cloud/${encodeURIComponent(d.id)}/upload`, { method: 'POST', body: { name: latest.name } as any });
+                      await backupsApi.uploadToCloud(d.id, latest.name);
                       toast(`Uploaded ${latest.name} to ${d.name}`);
                     } catch (e: unknown) { toast(errMsg(e), 'err'); }
                   }}><Upload className="h-3 w-3" /> Upload latest</Button>
-                  <Button size="sm" variant="danger" onClick={async () => { await api(`/api/backups/cloud/${d.id}`, { method: 'DELETE' }); loadCloud(); }}><Trash2 className="h-3 w-3" /></Button>
+                  <Button size="sm" variant="danger" onClick={async () => { await backupsApi.deleteCloud(d.id); loadCloud(); }}><Trash2 className="h-3 w-3" /></Button>
                 </div>
               </div>
             ))}
@@ -292,7 +293,7 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
             <Button variant="primary" disabled={!passModal?.passphrase || passModal.passphrase.length < 8} onClick={async () => {
               if (!passModal) return;
               try {
-                const r = await api<any>(`/api/backups/${encodeURIComponent(passModal.name)}/${passModal.mode}`, { method: 'POST', body: { passphrase: passModal.passphrase } as any });
+                const r = await backupsApi.encryptOrDecrypt(passModal.name, passModal.mode, passModal.passphrase);
                 toast(passModal.mode === 'encrypt' ? `Encrypted backup created: ${r.name}` : `Decrypted backup ready: ${r.name}`);
                 setPassModal(null);
                 load();
@@ -333,7 +334,7 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
             <div className="py-8 text-center text-[13px] text-[#8f8f8f]">No files found in this remote path.</div>
           ) : (
             <div className="max-h-80 divide-y divide-[#ebebeb] overflow-auto rounded-[8px] border border-[#ebebeb]">
-              {cloudBrowser.files.map((f: any) => (
+              {cloudBrowser.files.map((f: CloudFile) => (
                 <div key={f.Path || f.Name} className="flex items-center justify-between gap-3 px-3 py-2 text-[12.5px]">
                   <div className="min-w-0">
                     <div className="truncate font-mono font-medium text-[#171717]">{f.Name || f.Path}</div>
@@ -344,10 +345,7 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
                     variant="primary"
                     onClick={async () => {
                       try {
-                        await api(`/api/backups/cloud/${encodeURIComponent(cloudBrowser.id)}/download`, {
-                          method: 'POST',
-                          body: { file: f.Name || f.Path } as any,
-                        });
+                        await backupsApi.downloadFromCloud(cloudBrowser.id, f.Name || f.Path || '');
                         toast(`Downloaded ${f.Name || f.Path} into local backups`);
                         load();
                       } catch (e: unknown) { toast(errMsg(e), 'err'); }
@@ -373,8 +371,4 @@ export function BackupsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =>
     </div>
   );
 }
-
-// ---- TERMINAL ----
-declare global { interface Window { Terminal: any; FitAddon: any; } }
-const QUICK_CMDS = ['docker ps', 'free -h', 'df -h', 'ip addr', 'journalctl -n 40 --no-pager'];
 

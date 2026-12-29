@@ -1,4 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react';
+
+interface XtermInstance {
+  cols: number;
+  rows: number;
+  options: { fontSize?: number };
+  loadAddon(addon: unknown): void;
+  open(el: HTMLElement): void;
+  focus(): void;
+  write(data: string | Uint8Array): void;
+  onData(cb: (data: string) => void): void;
+  dispose(): void;
+}
+interface FitAddonInstance {
+  fit(): void;
+}
+declare global {
+  interface Window {
+    Terminal?: new (opts: Record<string, unknown>) => XtermInstance;
+    FitAddon?: { FitAddon: new () => FitAddonInstance };
+  }
+}
 import { Maximize2, Minimize2, Plus, Trash2, X } from 'lucide-react';
 import { Button, PageHeader, Panel } from '../components/UI';
 
@@ -84,7 +105,7 @@ export function TerminalPage() {
   }, [fontSize, fullscreen]);
 
   const addTab = () => {
-    if (!holderRef.current || !window.Terminal) return;
+    if (!holderRef.current || !window.Terminal || !window.FitAddon) return;
     const id = 't' + Date.now();
     const label = `Shell ${tabs.length + 1}`;
     const el = document.createElement('div');
