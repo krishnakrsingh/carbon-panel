@@ -45,6 +45,36 @@ pub struct ExecRequest<'a> {
     pub cwd: &'a str,
     pub timeout: Option<Duration>,
     pub env: Option<&'a HashMap<String, String>>,
+    /// Optional per-token workspace root; when set, `cwd` (canonicalized) must
+    /// resolve inside it.
+    pub workspace_root: Option<&'a str>,
+}
+
+/// Reject a working directory outside the token's workspace root, resolving
+/// symlinks before comparing so a link cannot escape the sandbox.
+pub fn cwd_within_workspace(root: &str, cwd: &str) -> Result<(), String> {
+    let root_path = Path::new(root);
+    if !root_path.is_absolute() || !root_path.is_dir() {
+        return Err(format!(
+            "token workspace root is not an existing absolute directory: {root}"
+        ));
+    }
+    let root_canon = root_path
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve workspace root '{root}': {e}"))?;
+    let cwd_path = Path::new(cwd);
+    if !cwd_path.is_absolute() {
+        return Err(format!("working directory must be absolute: {cwd}"));
+    }
+    let cwd_canon = cwd_path
+        .canonicalize()
+        .map_err(|_| format!("working directory does not exist: {cwd}"))?;
+    if !cwd_canon.starts_with(&root_canon) {
+        return Err(format!(
+            "working directory '{cwd}' is outside this token's workspace root '{root}'"
+        ));
+    }
+    Ok(())
 }
 
 /// Run `command` through `/bin/sh -lc` in `cwd`, returning the captured result.
@@ -64,7 +94,12 @@ pub async fn run(limits: ExecLimits, req: ExecRequest<'_>) -> Result<ExecOutcome
     }
 
     let cwd = Path::new(req.cwd);
-    if !cwd.is_absolute() || !is_safe_path(cwd) {
+    if !cwd.is_absolute() {
+        return Err(format!("unsafe working directory: {}", req.cwd));
+    }
+    if let Some(root) = req.workspace_root {
+        cwd_within_workspace(root, req.cwd)?;
+    } else if !is_safe_path(cwd) {
         return Err(format!("unsafe working directory: {}", req.cwd));
     }
     if !cwd.is_dir() {
@@ -279,17 +314,44 @@ pub fn blocked_reason(command: &str) -> Option<&'static str> {
             }
         }
 
-        // Recursive permission/ownership clobbering of the whole filesystem.
-        if (first == "chmod" || first == "chown")
-            && (args.contains(&"-r") || args.contains(&"--recursive"))
-        {
-            let hits_root = args
-                .iter()
-                .skip(1)
-                .any(|a| *a == "/" || *a == "/*" || a.trim_end_matches('/').is_empty());
-            if hits_root {
-                return Some("recursive permission change on root");
+        // Recursive permission/ownership clobbering of root or system dirs.
+        if first == "chmod" || first == "chown" {
+            let recursive = args.contains(&"-r")
+                || args.contains(&"--recursive")
+                || args
+                    .iter()
+                    .skip(1)
+                    .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('r'));
+            if recursive && args.iter().skip(1).any(|a| is_system_dir_target(a)) {
+                return Some("recursive permission change on root or a system directory");
             }
+        }
+        // Setuid/setgid bits on absolute paths are a classic privilege-escalation
+        // step and are never needed for the golden path.
+        if first == "chmod" {
+            let setid_mode = args.iter().skip(1).any(|a| {
+                let m = a.trim_start_matches('-');
+                matches!(m, "u+s" | "g+s" | "o+s" | "a+s" | "ug+s" | "+s")
+                    || (m.len() == 4
+                        && m.chars().all(|c| matches!(c, '0'..='7'))
+                        && matches!(m.chars().next(), Some('2' | '4' | '6' | '7')))
+            });
+            let absolute_target = args.iter().skip(1).any(|a| a.starts_with('/'));
+            if setid_mode && absolute_target {
+                return Some("setting setuid/setgid on an absolute path");
+            }
+        }
+        // Privilege-escalation writes to sudoers / dynamic-linker preload.
+        let sensitive_write_target = seg.contains("/etc/sudoers")
+            || seg.contains("/etc/ld.so.preload")
+            || seg.contains("/etc/passwd")
+            || seg.contains("/etc/shadow");
+        if sensitive_write_target && contains_write_operator(seg) {
+            return Some("write to a sensitive system auth file");
+        }
+        // Device-node creation.
+        if first == "mknod" {
+            return Some("creating a device node");
         }
 
         // Host power-state changes.
@@ -314,14 +376,23 @@ pub fn blocked_reason(command: &str) -> Option<&'static str> {
             return Some("host power-state change");
         }
 
-        // Kill everything.
-        if first == "kill"
-            && args.contains(&"-1")
-            && args.iter().any(|a| *a == "-9" || *a == "-kill")
-        {
-            return Some("mass process kill");
+        // Kill everything / kill init.
+        if first == "kill" {
+            let last = args.last().copied().unwrap_or("");
+            let targets_init_or_all = last == "1" || last == "-1";
+            let has_signal = args.iter().skip(1).any(|a| {
+                matches!(
+                    *a,
+                    "-1" | "-9" | "-15" | "-kill" | "-sigkill" | "-term" | "-sigterm" | "-hup"
+                ) || a.starts_with("--signal")
+                    || a.starts_with("-s")
+                    || a.starts_with("-n")
+            });
+            if targets_init_or_all && (has_signal || args.len() == 2) {
+                return Some("mass process kill or kill init");
+            }
         }
-        if first == "killall5" {
+        if first == "killall5" || (first == "pkill" && args.contains(&"-1")) {
             return Some("mass process kill");
         }
     }
@@ -336,6 +407,79 @@ fn split_shell_segments(cmd: &str) -> Vec<&str> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect()
+}
+
+/// True when the argument targets `/`, `/*`, or a top-level system directory.
+fn is_system_dir_target(arg: &str) -> bool {
+    if arg == "/" || arg == "/*" {
+        return true;
+    }
+    let trimmed = arg.trim_end_matches('/');
+    if trimmed == "/*" {
+        return true;
+    }
+    matches!(
+        trimmed,
+        "/etc"
+            | "/usr"
+            | "/bin"
+            | "/sbin"
+            | "/lib"
+            | "/lib64"
+            | "/boot"
+            | "/dev"
+            | "/proc"
+            | "/sys"
+            | "/var"
+            | "/home"
+            | "/root"
+            | "/srv"
+            | "/opt"
+    )
+}
+
+/// Heuristic for a shell segment that mutates a file (redirect, tee, in-place
+/// sed, copy/move/install, truncate, editor).
+fn contains_write_operator(seg: &str) -> bool {
+    let cleaned = seg
+        .replace("2>/dev/null", "")
+        .replace("2> /dev/null", "")
+        .replace(">/dev/null", "")
+        .replace("> /dev/null", "");
+    if cleaned.contains('>') {
+        return true;
+    }
+    let tokens: Vec<&str> = seg.split_whitespace().collect();
+    for (i, tok) in tokens.iter().enumerate() {
+        let t = tok.trim_matches(|c| c == '\'' || c == '"');
+        if matches!(
+            t,
+            "tee"
+                | "cp"
+                | "mv"
+                | "install"
+                | "truncate"
+                | "chmod"
+                | "chown"
+                | "ln"
+                | "rm"
+                | "vi"
+                | "vim"
+                | "nano"
+                | "ed"
+        ) {
+            return true;
+        }
+        if t == "sed"
+            && tokens
+                .iter()
+                .skip(i + 1)
+                .any(|a| *a == "-i" || a.starts_with("-i"))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_block_device(path: &str) -> bool {
@@ -409,7 +553,17 @@ mod tests {
             "reboot",
             "systemctl poweroff",
             "chmod -R 777 /",
+            "chmod -R 777 /etc",
+            "chmod 4755 /bin/bash",
+            "chmod u+s /usr/bin/find",
             "kill -9 -1",
+            "kill -TERM -1",
+            "kill -HUP 1",
+            "kill 1",
+            "echo 'agent ALL=(ALL) NOPASSWD:ALL' >> /etc/sudoers",
+            "tee -a /etc/sudoers.d/agent",
+            "echo /tmp/evil.so > /etc/ld.so.preload",
+            "mknod /dev/evil c 1 3",
             "echo hi && rm -rf /",
         ] {
             assert!(
@@ -434,6 +588,12 @@ mod tests {
             "dd if=/dev/zero of=/tmp/test.img bs=1M count=1",
             "cat /etc/os-release",
             "systemctl restart carbon",
+            "kill -HUP 1234",
+            "kill -1 1234",
+            "chmod 4755 ./devtool",
+            "cat /etc/sudoers",
+            "grep root /etc/sudoers 2>/dev/null",
+            "sudo systemctl restart nginx",
         ] {
             assert!(
                 blocked_reason(cmd).is_none(),
@@ -452,6 +612,7 @@ mod tests {
                 cwd: "/",
                 timeout: None,
                 env: None,
+                workspace_root: None,
             },
         )
         .await;
@@ -468,6 +629,7 @@ mod tests {
                 cwd: "/",
                 timeout: None,
                 env: None,
+                workspace_root: None,
             },
         )
         .await;
@@ -483,6 +645,7 @@ mod tests {
                 cwd: "relative/path",
                 timeout: None,
                 env: None,
+                workspace_root: None,
             },
         )
         .await;
@@ -498,6 +661,7 @@ mod tests {
                 cwd: "/etc/../etc",
                 timeout: None,
                 env: None,
+                workspace_root: None,
             },
         )
         .await;
@@ -513,6 +677,7 @@ mod tests {
                 cwd: "/this/path/should/not/exist/12345",
                 timeout: None,
                 env: None,
+                workspace_root: None,
             },
         )
         .await;
@@ -529,6 +694,7 @@ mod tests {
                 cwd: "/",
                 timeout: None,
                 env: None,
+                workspace_root: None,
             },
         )
         .await
@@ -548,6 +714,7 @@ mod tests {
                 cwd: "/",
                 timeout: Some(Duration::from_millis(300)),
                 env: None,
+                workspace_root: None,
             },
         )
         .await
@@ -572,6 +739,7 @@ mod tests {
                 cwd: "/",
                 timeout: None,
                 env: None,
+                workspace_root: None,
             },
         )
         .await
@@ -581,5 +749,52 @@ mod tests {
         assert!(out.stdout.contains("500"));
         assert!(!out.stdout.contains("1\n2\n"));
         assert!(out.stdout.len() <= cap);
+    }
+
+    #[test]
+    fn workspace_root_contains_cwd_and_blocks_escape() {
+        let base = std::env::temp_dir().join(format!("carbon-ws-root-test-{}", std::process::id()));
+        let root_dir = base.join("project");
+        let inside = root_dir.join("sub");
+        let outside = base.join("other");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let root = root_dir.to_string_lossy().into_owned();
+        let inside_s = inside.to_string_lossy().into_owned();
+        let outside_s = outside.to_string_lossy().into_owned();
+        assert!(cwd_within_workspace(&root, &root).is_ok());
+        assert!(cwd_within_workspace(&root, &inside_s).is_ok());
+        assert!(cwd_within_workspace(&root, &outside_s).is_err());
+        assert!(cwd_within_workspace("/definitely/not/here/12345", &inside_s).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn run_enforces_workspace_root() {
+        let base = std::env::temp_dir().join(format!("carbon-ws-run-test-{}", std::process::id()));
+        let root_dir = base.join("inside");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root_dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let root = root_dir.to_string_lossy().into_owned();
+        let outside_s = outside.to_string_lossy().into_owned();
+        let root_ref = Some(root.as_str());
+        let denied = run(
+            limits(),
+            ExecRequest {
+                command: "echo outside",
+                cwd: &outside_s,
+                timeout: None,
+                env: None,
+                workspace_root: root_ref,
+            },
+        )
+        .await;
+        let err = denied.expect_err("outside cwd must be rejected before spawn");
+        assert!(
+            err.contains("outside this token's workspace root"),
+            "unexpected error: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

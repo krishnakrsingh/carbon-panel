@@ -64,6 +64,8 @@ export function CreateTokenModal({
   setRequireApproval,
   days,
   setDays,
+  workspaceRoot,
+  setWorkspaceRoot,
 }: {
   open: boolean;
   onClose: () => void;
@@ -83,6 +85,8 @@ export function CreateTokenModal({
   setRequireApproval: (v: boolean) => void;
   days: string;
   setDays: (v: string) => void;
+  workspaceRoot: string;
+  setWorkspaceRoot: (v: string) => void;
 }) {
   return (
     <Modal
@@ -206,6 +210,18 @@ export function CreateTokenModal({
             onChange={(e) => setDays(e.target.value)}
             placeholder="Leave empty for no expiry"
             className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13px] outline-none focus:border-[#171717]"
+          />
+        </label>
+
+        <label className="block">
+          <span className="mb-1.5 block text-[12px] font-medium text-[#4d4d4d]">
+            Workspace root <span className="font-normal text-[#8f8f8f]">(optional; confines run_command / jobs cwd)</span>
+          </span>
+          <input
+            value={workspaceRoot}
+            onChange={(e) => setWorkspaceRoot(e.target.value)}
+            placeholder="e.g. /srv/apps/my-project (absolute path, leave empty for host-wide)"
+            className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px] outline-none focus:border-[#171717]"
           />
         </label>
       </div>

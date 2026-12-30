@@ -546,6 +546,7 @@ mod tests {
             toolsets: toolsets.iter().map(|s| s.to_string()).collect(),
             override_preset: ov_preset.map(str::to_string),
             override_toolsets: ov_toolsets.iter().map(|s| s.to_string()).collect(),
+            workspace_root: None,
         }
     }
 

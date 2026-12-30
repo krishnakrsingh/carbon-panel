@@ -30,6 +30,10 @@ pub struct CreateTokenRequest {
     /// Optional explicit domain toolsets (overrides `preset` when non-empty).
     #[serde(default)]
     pub toolsets: Vec<String>,
+    /// Optional per-token workspace root; restricts `run_command` /
+    /// `batch_exec` / `start_job` working directories to this directory.
+    #[serde(default)]
+    pub workspace_root: Option<String>,
 }
 
 fn all_tool_names() -> Vec<String> {
@@ -62,6 +66,7 @@ fn token_json(t: &super::ApiToken, all_tools: &[String]) -> serde_json::Value {
         "expires_epoch": t.expires_epoch,
         "revoked": t.revoked,
         "require_approval": t.require_approval,
+        "workspace_root": t.workspace_root,
         "active": t.is_active(),
     })
 }
@@ -114,13 +119,14 @@ pub async fn create_token(
     let expires = super::TokenStore::expiry_from_days(body.expires_days);
     let require_approval =
         super::tokens::resolve_require_approval(&body.scopes, body.require_approval);
-    match state.tokens.create_with_profile(
+    match state.tokens.create_with_profile_in_workspace(
         &body.name,
         body.scopes,
         expires,
         require_approval,
         body.preset,
         body.toolsets,
+        body.workspace_root,
     ) {
         Ok((record, token)) => {
             let all_tools = all_tool_names();

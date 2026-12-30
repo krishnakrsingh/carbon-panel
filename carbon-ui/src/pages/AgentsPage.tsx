@@ -24,6 +24,7 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
   const [preset, setPreset] = useState('launchpad');
   const [pairPreset, setPairPreset] = useState('launchpad');
   const [days, setDays] = useState('');
+  const [workspaceRoot, setWorkspaceRoot] = useState('');
   const [requireApproval, setRequireApproval] = useState(true);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const [busy, setBusy] = useState(false);
@@ -111,6 +112,7 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
         expires_days: days ? Number(days) : 0,
         require_approval: requireApproval,
         preset,
+        ...(workspaceRoot.trim() ? { workspace_root: workspaceRoot.trim() } : {}),
       });
       setRevealed(res);
       setCreateOpen(false);
@@ -118,6 +120,7 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
       setScopes(['read', 'deploy', 'files']);
       setPreset('launchpad');
       setDays('');
+      setWorkspaceRoot('');
       setRequireApproval(true);
       toast(`Token "${res.record.name}" created (${res.record.preset || 'full'})`);
       await load();
@@ -514,6 +517,7 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
                             <Badge key={s}>{s}</Badge>
                           ))}
                           {t.require_approval && <Badge tone="warn">approval</Badge>}
+                          {t.workspace_root && <Badge tone="blue">cwd in {t.workspace_root}</Badge>}
                         </div>
                       </td>
                       <td className="px-4 py-2.5">
@@ -622,6 +626,8 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
         setRequireApproval={setRequireApproval}
         days={days}
         setDays={setDays}
+        workspaceRoot={workspaceRoot}
+        setWorkspaceRoot={setWorkspaceRoot}
       />
     </div>
   );

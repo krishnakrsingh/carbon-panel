@@ -14,7 +14,7 @@ Host: Windows 11, git 2.56.1, Node 26.14.0, cargo/rustc 1.100.1, Python 3.14.10.
 | --- | --- | --- |
 | Format | `cargo fmt --check` | pass |
 | Lint | `cargo clippy --locked --all-targets -- -D warnings` | pass |
-| Unit/integration tests | `cargo test --locked` | 208 passed, 0 failed |
+| Unit/integration tests | `cargo test --locked` | 212 passed, 0 failed |
 | Server build | `cargo build --locked` | pass |
 | Binary golden path (no Docker) | `python scripts/golden_path.py` | pass — 124 tools registered, observer preset exposes 18, MCP initialize/list/call `whoami`, revoked token rejected |
 | Fixture git repo over HTTPS | `git ls-remote` + `git clone` against `HttpsGitServer` (self-signed) | pass (exercised the exact repo-serving helper used by the VPS runner) |
@@ -33,7 +33,9 @@ Host: Windows 11, git 2.56.1, Node 26.14.0, cargo/rustc 1.100.1, Python 3.14.10.
 
 ### Automated tests added
 
-- `launch_plan`: `db_url_targets_container_name_and_engine_data_dir`.
+- `launch_plan`: `db_url_targets_container_name_and_engine_data_dir`, dry-run parity assertions (network, DB container/volume/host/data_dir/port, backup target/policy, steps, undo preview).
+- Catalog: `exposed_templates_are_only_the_three_golden_path_stacks`.
+- `exec`: `workspace_root_contains_cwd_and_blocks_escape`, `run_enforces_workspace_root`; expanded blocked/allowed deny-list cases; `tokens`: `workspace_root_validation`.
 - Undo/backup/launch changes are covered by the existing crate test suite; new HTTP/MCP restore paths are exercised end-to-end by `scripts/vps_golden_path.py`.
 
 ### Real-VPS nightly runner (not yet executed)

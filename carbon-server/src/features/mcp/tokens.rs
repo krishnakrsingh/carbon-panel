@@ -58,6 +58,34 @@ fn clean_scopes(scopes: Vec<String>) -> Result<Vec<String>, String> {
     Ok(clean)
 }
 
+/// Validate an optional per-token workspace root. Must be an existing
+/// absolute directory without traversal segments; returned normalized.
+fn clean_workspace_root(raw: Option<String>) -> Result<Option<String>, String> {
+    let Some(raw) = raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let path = std::path::Path::new(&raw);
+    if !path.is_absolute() {
+        return Err("workspace_root must be an absolute path".into());
+    }
+    if raw.contains('\0')
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("workspace_root must not contain '..'".into());
+    }
+    if !path.is_dir() {
+        return Err(format!("workspace_root directory does not exist: {raw}"));
+    }
+    let normalized = raw.trim_end_matches('/').to_string();
+    Ok(Some(if normalized.is_empty() {
+        "/".to_string()
+    } else {
+        normalized
+    }))
+}
+
 /// A persisted token record. The plaintext secret is never stored.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ApiToken {
@@ -87,6 +115,11 @@ pub struct ApiToken {
     /// Optional explicit domain toolsets (overrides `preset` when non-empty).
     #[serde(default)]
     pub toolsets: Vec<String>,
+    /// Optional per-token filesystem sandbox root. When set, `run_command`,
+    /// `batch_exec`, and `start_job` only accept working directories inside
+    /// this canonicalized directory.
+    #[serde(default)]
+    pub workspace_root: Option<String>,
 }
 
 impl ApiToken {
@@ -229,6 +262,29 @@ impl TokenStore {
         preset: Option<String>,
         toolsets: Vec<String>,
     ) -> Result<(ApiToken, String), String> {
+        self.create_with_profile_in_workspace(
+            name,
+            scopes,
+            expires_epoch,
+            require_approval,
+            preset,
+            toolsets,
+            None,
+        )
+    }
+
+    /// Mint a token with an optional per-token workspace root sandbox.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_with_profile_in_workspace(
+        &self,
+        name: &str,
+        scopes: Vec<String>,
+        expires_epoch: Option<u64>,
+        require_approval: bool,
+        preset: Option<String>,
+        toolsets: Vec<String>,
+        workspace_root: Option<String>,
+    ) -> Result<(ApiToken, String), String> {
         let name = name.trim();
         if name.is_empty() {
             return Err("token name is required".into());
@@ -236,6 +292,7 @@ impl TokenStore {
         let clean = clean_scopes(scopes)?;
         let clean_preset = super::toolsets::normalize_preset(preset.as_deref())?;
         let clean_ts = super::toolsets::clean_toolsets(toolsets)?;
+        let clean_root = clean_workspace_root(workspace_root)?;
 
         let id = random_hex(6);
         let secret = random_hex(32);
@@ -253,6 +310,7 @@ impl TokenStore {
             require_approval,
             preset: clean_preset,
             toolsets: clean_ts,
+            workspace_root: clean_root,
         };
 
         crate::platform::paths::with_file_lock(&tokens_path(), || {
@@ -373,6 +431,7 @@ mod tests {
                 require_approval: false,
                 preset: None,
                 toolsets: Vec::new(),
+                workspace_root: None,
             };
             store
                 .inner
@@ -412,6 +471,7 @@ mod tests {
             require_approval: false,
             preset: None,
             toolsets: Vec::new(),
+            workspace_root: None,
         };
         store
             .inner
@@ -498,6 +558,20 @@ mod tests {
     }
 
     #[test]
+    fn workspace_root_validation() {
+        assert_eq!(clean_workspace_root(None).unwrap(), None);
+        assert_eq!(clean_workspace_root(Some("   ".into())).unwrap(), None);
+        assert!(clean_workspace_root(Some("relative/dir".into())).is_err());
+        assert!(clean_workspace_root(Some("/tmp/../etc".into())).is_err());
+        assert!(clean_workspace_root(Some("/definitely/not/here/12345".into())).is_err());
+        let tmp = std::env::temp_dir();
+        let cleaned = clean_workspace_root(Some(tmp.to_string_lossy().into_owned()))
+            .unwrap()
+            .unwrap();
+        assert!(!cleaned.is_empty());
+    }
+
+    #[test]
     fn expiry_from_days_is_correct() {
         assert!(TokenStore::expiry_from_days(None).is_none());
         assert!(TokenStore::expiry_from_days(Some(0)).is_none());
@@ -520,6 +594,7 @@ mod tests {
             require_approval: false,
             preset: None,
             toolsets: Vec::new(),
+            workspace_root: None,
         };
         assert!(active.is_active());
 

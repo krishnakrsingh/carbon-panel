@@ -309,6 +309,11 @@ pub fn build_launch_plan(
     let is_gh_repo = crate::features::deploys::github::parse_github_owner_repo(&repo).is_some();
     let auto_webhook = input.auto_webhook.unwrap_or(gh_connected && is_gh_repo);
 
+    let db_container = db_spec.as_ref().map(|_| format!("carbon-db-{name}"));
+    let db_volume = db_spec
+        .as_ref()
+        .map(|s| format!("carbon_{name}_{}_data", s.engine));
+
     let mut steps = vec![format!(
         "Inspect {repo} (branch '{branch}') with detect_repo_stack{}",
         if gh_connected && is_gh_repo {
@@ -317,18 +322,27 @@ pub fn build_launch_plan(
             ""
         }
     )];
-    if let Some(ref spec) = db_spec {
+    if let (Some(spec), Some(ct_name), Some(volume)) =
+        (db_spec.as_ref(), db_container.as_ref(), db_volume.as_ref())
+    {
         steps.push(format!(
-            "Provision loopback-bound {} container ({}) and inject {} into 0600 .env",
-            spec.engine, spec.image, spec.env_key
+            "Ensure shared Docker network {}; start loopback-bound {} container '{ct_name}' ({}) with volume '{volume}:{}', attach it to {}, and inject {} pointing at '{ct_name}:{}' into the pipeline's 0600 .env",
+            crate::platform::docker_client::APP_NETWORK,
+            spec.engine,
+            spec.image,
+            spec.data_dir,
+            crate::platform::docker_client::APP_NETWORK,
+            spec.env_key,
+            spec.container_port
         ));
     }
     steps.push(format!(
-        "Create & trigger deploy pipeline '{name}'{}",
+        "Create & trigger deploy pipeline '{name}'{} (target detected from repo, else Dockerfile; app container joins {})",
         input
             .port
             .map(|p| format!(" on port {p}"))
-            .unwrap_or_else(|| " (auto-detected port)".to_string())
+            .unwrap_or_else(|| " (auto-detected port)".to_string()),
+        crate::platform::docker_client::APP_NETWORK
     ));
     if auto_webhook && is_gh_repo {
         steps
@@ -347,33 +361,82 @@ pub fn build_launch_plan(
             ));
         }
     }
-    if want_backup {
-        let target_desc = db_spec
-            .as_ref()
-            .zip(db_name.as_ref())
-            .map(|(s, dn)| format!("daily {} dump ({dn})", s.engine))
-            .unwrap_or_else(|| "daily compose stack backup".to_string());
-        steps.push(format!("Schedule {target_desc} with retention={retention}"));
+    let backup_target = if want_backup {
+        let target = match (db_spec.as_ref(), db_name.as_ref(), db_container.as_ref()) {
+            (Some(_), Some(dn), Some(ct)) => {
+                format!("db:<container_id>:{dn} (from container '{ct}')")
+            }
+            _ => "compose".to_string(),
+        };
+        let target_desc = match (db_spec.as_ref(), db_name.as_ref()) {
+            (Some(spec), Some(dn)) => format!(
+                "daily {} dump of '{dn}' (target {target}, container {})",
+                spec.engine,
+                db_container.as_deref().unwrap_or("")
+            ),
+            _ => "daily compose stack backup".to_string(),
+        };
+        steps.push(format!(
+            "Create backup policy '{name}-daily' for {target_desc} with retention={retention}"
+        ));
+        Some(target)
+    } else {
+        None
+    };
+
+    let mut undo_parts: Vec<String> = vec!["remove app container carbon-<pipeline_id>".to_string()];
+    if let (Some(ct_name), Some(volume)) = (db_container.as_ref(), db_volume.as_ref()) {
+        undo_parts.push(format!("remove DB container {ct_name} and volume {volume}"));
     }
-    steps.push("Record a single composite undo snapshot for 1-click rollback".to_string());
+    if domain.is_some() {
+        undo_parts.push("remove published nginx site / tunnel route".to_string());
+    }
+    if want_backup {
+        undo_parts.push("delete backup policy".to_string());
+    }
+    if auto_webhook && is_gh_repo {
+        undo_parts.push("delete created GitHub webhook".to_string());
+    }
+    if auto_dns && mode == "direct" && domain_in_cf {
+        undo_parts.push("delete created Cloudflare DNS record".to_string());
+    }
+    undo_parts.push("delete deploy pipeline record".to_string());
+    steps.push(format!(
+        "Record a single composite undo snapshot for 1-click rollback: {}",
+        undo_parts.join(", ")
+    ));
 
     Ok(json!({
         "dry_run": true,
+        "status": "dry_run",
         "app_name": name,
         "repo_url": repo,
         "branch": branch,
         "domain": domain,
+        "url": domain.as_ref().map(|d| {
+            if mode == "tunnel" || (want_ssl && mode == "direct") {
+                format!("https://{d}")
+            } else {
+                format!("http://{d}")
+            }
+        }),
         "mode": mode,
+        "network": db_spec.as_ref().map(|_| crate::platform::docker_client::APP_NETWORK),
         "database": db_spec.as_ref().map(|s| json!({
             "engine": s.engine,
             "image": s.image,
+            "container": db_container,
+            "volume": db_volume,
+            "data_dir": s.data_dir,
             "db_name": db_name,
             "env_key": s.env_key,
+            "host": db_container,
+            "container_port": s.container_port,
             "bound": format!("127.0.0.1:{}", s.default_host_port),
         })),
         "ssl": want_ssl && domain.is_some(),
         "ssl_challenge": effective_challenge,
-        "auto_dns": auto_dns && domain_in_cf,
+        "auto_dns": auto_dns && mode == "direct" && domain_in_cf,
         "proxied": proxied,
         "auto_webhook": auto_webhook && is_gh_repo,
         "integrations_ready": {
@@ -382,7 +445,12 @@ pub fn build_launch_plan(
             "domain_in_cf_zone": domain_in_cf,
         },
         "daily_backup": want_backup,
+        "backup_policy_name": if want_backup { Some(format!("{name}-daily")) } else { None },
+        "backup_target": backup_target,
         "backup_retention": retention,
+        "undo_preview": {
+            "steps": undo_parts,
+        },
         "steps": steps,
     }))
 }
@@ -470,6 +538,40 @@ mod tests {
         assert_eq!(plan["ssl"], true);
         assert_eq!(plan["backup_retention"], 14);
         assert!(plan["steps"].as_array().unwrap().len() >= 5);
+        // Dry-run mirrors what execute_launch actually provisions.
+        assert_eq!(plan["status"], "dry_run");
+        assert_eq!(plan["url"], "https://myapp.com");
+        assert_eq!(plan["network"], "carbon-apps");
+        assert_eq!(plan["database"]["container"], "carbon-db-saas-app");
+        assert_eq!(plan["database"]["host"], "carbon-db-saas-app");
+        assert_eq!(plan["database"]["volume"], "carbon_saas-app_postgres_data");
+        assert_eq!(plan["database"]["data_dir"], "/var/lib/postgresql/data");
+        assert_eq!(plan["database"]["container_port"], 5432);
+        assert_eq!(plan["database"]["bound"], "127.0.0.1:5432");
+        assert_eq!(
+            plan["backup_target"],
+            "db:<container_id>:saas_app (from container 'carbon-db-saas-app')"
+        );
+        assert_eq!(plan["backup_policy_name"], "saas-app-daily");
+        let steps = plan["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(steps.contains("carbon-apps"));
+        assert!(steps.contains("carbon-db-saas-app"));
+        assert!(steps.contains("carbon_saas-app_postgres_data"));
+        assert!(steps.contains("carbon-db-saas-app:5432"));
+        assert!(steps.contains(
+            "remove DB container carbon-db-saas-app and volume carbon_saas-app_postgres_data"
+        ));
+        assert!(plan["undo_preview"]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "delete deploy pipeline record"));
     }
 
     #[test]

@@ -30,6 +30,7 @@ export interface McpTokenRecord {
   expires_epoch: number | null;
   revoked: boolean;
   require_approval?: boolean;
+  workspace_root?: string | null;
   active: boolean;
 }
 
@@ -90,7 +91,7 @@ const jsonHeaders = { 'Content-Type': 'application/json' };
 export const agentsApi = {
   getInfo: () => api<McpInfo>('/api/mcp/info'),
   listTokens: () => api<McpTokenRecord[]>('/api/mcp/tokens'),
-  createToken: (body: { name: string; scopes: string[]; expires_days: number; require_approval: boolean; preset?: string }) =>
+  createToken: (body: { name: string; scopes: string[]; expires_days: number; require_approval: boolean; preset?: string; workspace_root?: string }) =>
     api<{ token: string; record: McpTokenRecord }>('/api/mcp/tokens', { method: 'POST', body: JSON.stringify(body), headers: jsonHeaders }),
   revokeToken: (id: string) => api<void>(`/api/mcp/tokens/${id}`, { method: 'DELETE' }),
   listApprovals: () => api<McpApprovalRecord[]>('/api/mcp/approvals'),

@@ -200,6 +200,17 @@ impl ApprovalStore {
             if let Some((tid, tool)) = granted {
                 self.grant_tool_15m(&tid, &tool);
             }
+            if let Some(a) = self.list_approvals().into_iter().find(|a| a.id == id) {
+                crate::features::observability::activity::record(
+                    if approve {
+                        "mcp.approval.approved"
+                    } else {
+                        "mcp.approval.denied"
+                    },
+                    &format!("[{}] {} ({id})", a.token_name, a.tool),
+                    if approve { "ok" } else { "err" },
+                );
+            }
             self.notify.notify_waiters();
             let _ = self.event_tx.send(format!(
                 "{}:{id}",

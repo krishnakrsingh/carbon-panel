@@ -203,6 +203,8 @@ pub struct McpAuth {
     /// or `X-Carbon-Preset` / `X-Carbon-Toolsets`). Cannot widen past token grants.
     pub override_preset: Option<String>,
     pub override_toolsets: Vec<String>,
+    /// Optional per-token workspace root enforced on shell exec / jobs.
+    pub workspace_root: Option<String>,
 }
 
 impl McpAuth {
@@ -282,6 +284,7 @@ pub async fn require_mcp_auth(
                 toolsets: token.toolsets,
                 override_preset,
                 override_toolsets,
+                workspace_root: token.workspace_root,
             });
             next.run(req).await
         }

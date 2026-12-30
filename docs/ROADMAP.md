@@ -26,8 +26,8 @@ Outcome: an agent deploys a repo to a fresh Ubuntu VPS with DB + TLS + backups +
   - Installer installs runtime dependencies (`docker.io`, `nginx`, `git`, `curl`, `openssl`) on fresh hosts.
 - [ ] First green nightly run – requires `HCLOUD_TOKEN` secret (or `CERT_DOMAIN` override). The runner has not run against a live VPS yet; it is untested in CI until that secret is configured.
 - [ ] Fix everything that job uncovers. No feature work until 14 consecutive green nights.
-- [ ] Restrict templates to 3 golden-path stacks (Next.js/Node + Postgres, static site + Nginx/TLS, generic Dockerfile).
-- [ ] `launch_app` dry-run output must be actionable and match what actually executes.
+- [x] Restrict templates to 3 golden-path stacks (Next.js/Node + Postgres, static site + Nginx/TLS, generic Dockerfile) with tests.
+- [x] `launch_app` dry-run output matches what actually executes (status/url/network/DB container+volume+host+data_dir/backup policy+target/ordered steps/undo preview), with parity test.
 - [ ] Real Let's Encrypt HTTP-01 issued on a real domain (not Pebble) during the nightly run.
 - [ ] Backup → destroy → restore proven in the nightly run.
 - [ ] Rollback proven in the nightly run (container + DB + config).
@@ -40,10 +40,16 @@ Outcome: an agent deploys a repo to a fresh Ubuntu VPS with DB + TLS + backups +
 Outcome: a compromised or hallucinating agent cannot trivially destroy the host, and an operator can undo what it does.
 
 - [ ] **Privilege separation:** unprivileged `carbon` service + narrow privileged helper (or systemd-run/polkit-style operations) for Docker/systemd/nginx/apt actions. Remove `User=root` from the default unit where possible.
-- [ ] **Exec sandboxing:** per-token workspace root enforced on `run_command`; deny-list extended with tests (redirects to block devices, `chmod -R 777 /`, `kill -9 -1`, privilege escalation patterns); optional container/namespace sandbox mode (`CARBON_MCP_EXEC_SANDBOX=container`).
+- [ ] **Exec sandboxing:**
+  - [x] Per-token workspace root (`workspace_root`) enforced on `run_command`, `batch_exec`, `start_job` with symlink-canonicalized containment and tests.
+  - [x] Extended deny-list with tests (device-node writes, recursive chmod/chown on system dirs, setuid/setgid on absolute paths, sudoers/ld.so.preload/auth-file writes, mass-kill variants).
+  - [ ] Optional container/namespace sandbox mode (`CARBON_MCP_EXEC_SANDBOX=container`).
 - [ ] **Real undo:** snapshot container definition + named volumes + DB dump + nginx config before mutating deploy/DB/site operations; restore verified by an automated test.
 - [ ] **Secrets at rest:** encrypt stored deploy/DB/Cloudflare/OAuth credentials with a key derived from an operator passphrase or key file; document rotation.
-- [ ] **Approval hardening:** approvals bound to token + tool + payload digest + expiry (already partly in place); audit trail exportable; failed/denied attempts logged.
+- [ ] **Approval hardening:**
+  - [x] Approvals bound to token + tool + payload digest + expiry; single-use 10-minute pass.
+  - [x] Denied/failed attempts logged to activity (`mcp.denied`, `mcp.approval.denied`) and approval decisions logged.
+  - [ ] Exportable audit trail (signed/streamable download).
 - [ ] **Security review:** checklist covering every MCP tool, shell interpolation, path handling, and SSRF in outbound fetch tools; publish results in `docs/SECURITY.md`.
 - [ ] Rate limits and body-size caps verified on all public routes.
 

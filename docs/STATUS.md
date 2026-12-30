@@ -15,14 +15,14 @@ The wedge is **agent safety on a real server**, not hosting-panel breadth. Codin
 | Phase | Outcome | State | Rough progress |
 | --- | --- | --- | --- |
 | **0 — Reset** | Fresh focus, honest docs, real smoke test, no metric ratchets | **Done** | 100% |
-| **1 — Prove the golden path** | Agent deploys repo + DB + TLS + backups + rollback on a fresh Ubuntu VPS, reliably, nightly | **In progress — blocked on first live run** | ~60% |
+| **1 — Prove the golden path** | Agent deploys repo + DB + TLS + backups + rollback on a fresh Ubuntu VPS, reliably, nightly | **In progress — blocked on first live run** | ~75% |
 | **2 — Safety moat** | A compromised/hallucinating agent cannot trivially destroy the host; operator can undo it | **Ahead — mostly not started** | ~15% |
 | **3 — Agent UX** | Pairing and golden path feel effortless from any coding agent | **Ahead** | ~20% |
 | **4 — Distribution** | Signed releases, real users, demo, launch | **Ahead** | ~10% |
 
 Overall: roughly **30–35% of roadmap items**, but the core wedge (MCP control plane + approvals + audit + launch/undo) exists and the golden-path blockers found by inspection are fixed. The next gate is real-world proof, not more code.
 
-## What is done (commits `c85cd03`, `84c437c` on `main`)
+## What is done (commits `c85cd03`, `84c437c`, plus local safety commit)
 
 ### Phase 0 — Reset
 - Deleted old trackers/planning/ceremony docs and architecture-metric CI ratchets; wrote fresh `README.md`, `docs/{PRODUCT,ROADMAP,ARCHITECTURE,SECURITY,OPERATIONS,DEVELOPMENT,VERIFICATION,STATUS}.md`, root `SECURITY.md`, server/UI READMEs.
@@ -45,10 +45,19 @@ Overall: roughly **30–35% of roadmap items**, but the core wedge (MCP control 
 - `.github/workflows/nightly-vps.yml`: nightly (`17 3 * * *`) + manual. When repo secret `HCLOUD_TOKEN` is set, provisions a disposable Hetzner Ubuntu 24.04 server, builds the Linux binary with embedded UI, uploads binary + scripts, runs the validator, dumps the server log on failure, and always destroys server + SSH key. Skips cleanly without the secret. Optional vars: `HCLOUD_SERVER_TYPE` (default `cx22`), `HCLOUD_LOCATION` (default `fsn1`), `CERT_DOMAIN`.
 - `scripts/golden_path.py` extended with a reusable `McpClient` and structured tool-payload parsing, shared by the VPS runner.
 
+### Phase 1 - template surface + dry-run parity (local)
+- `GET /api/docker/templates` / `list_templates` now exposes only the three golden-path stacks (`node-postgres`, `static-nginx`, `dockerfile-app`), all loopback-bound; the historical catalog remains internal for DB admin-UI lookups. Test asserts exact IDs and loopback binding.
+- `launch_app` dry-run (`mcp/launch_plan.rs`) now mirrors `execute_launch`: reports `status: dry_run`, final `url`, shared `network` (`carbon-apps`), DB `container`/`volume`/`data_dir`/`host`/`container_port`/`bound`, `backup_policy_name`, `backup_target` (`db:<container_id>:<db>: ...`), ordered steps naming the shared network, DB volume mount and app-network join, and an `undo_preview.steps` list. Test asserts parity fields.
+
+### Phase 2 - safety moat started (local)
+- **Per-token workspace root:** tokens accept optional `workspace_root` (CLI `carbon mcp-token create --workspace-root /abs/path`, API `POST /api/mcp/tokens`, Agents UI **New Token** modal field). Must be an existing absolute dir without `..`. `run_command`, `batch_exec`, and `start_job` reject any working directory (after symlink-canonicalization) outside the root; enforced in `exec::run` before spawn and in `start_job` before the job starts. Tests cover containment, escape denial, and validation.
+- **Extended hard deny-list** (`mcp/exec.rs::blocked_reason`): recursive `chmod`/`chown` targeting root or top-level system dirs (`-R`/`-r`/`--recursive`), setuid/setgid modes on absolute paths, writes to `/etc/sudoers*`, `/etc/ld.so.preload`, `/etc/passwd`, `/etc/shadow` (redirect, `tee`, `cp`/`mv`/`sed -i` etc., ignoring `2>/dev/null`), `mknod`, mass-kill variants (`kill -TERM/-HUP 1`, `pkill -1`), with expanded blocked/allowed test cases.
+- **Denied/failed attempts logged:** `call_tool` records activity `mcp.denied` (status `err`) when a tool is outside the token's active toolset/preset or the token lacks the required scope; approval blocks (denied/timeout/expired/pass failure) record `mcp.denied`; `run_command` refusals by deny-list/workspace root record `mcp.denied`; operator approval decisions record `mcp.approval.approved` / `mcp.approval.denied`.
+
 ### Verified locally (not on a VPS)
-- `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (208 passed), `cargo build --locked`.
+- `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (212 passed), `cargo build --locked`.
 - `python scripts/golden_path.py` green; fixture HTTPS git server `git ls-remote`/`git clone` verified; UI 7 tests + build green; workflow YAML parses.
-- **Not run locally:** Docker-dependent paths (no daemon), `bash -n` on installer (no bash; covered by CI), and — most importantly — **any live VPS run**.
+- **Not run locally:** Docker-dependent paths (no daemon), `bash -n` on installer (no bash; covered by CI), and - most importantly - **any live VPS run**.
 
 ## What's left
 
@@ -58,8 +67,8 @@ Overall: roughly **30–35% of roadmap items**, but the core wedge (MCP control 
 - [ ] **Fix whatever the live run exposes** (build/registry timing, sslip.io/ACME rate limits, permissions, health-check timing, pipeline status semantics, etc.).
 - [ ] **14 consecutive green nights** on the nightly workflow. No feature work before that holds.
 - [ ] **Real Let's Encrypt TLS, backup → mutate → restore, and rollback proven on a real domain/host** (not just written in the script).
-- [ ] **Restrict templates to the 3 golden-path stacks:** Node/Next.js + Postgres, static site/SPA behind Nginx + TLS, generic Dockerfile. Everything else "supported if it works".
-- [ ] **`launch_app` dry-run output matches what actually executes** (same ordered steps, network/volume/URL changes, warnings, side effects).
+- [x] **Restrict templates to the 3 golden-path stacks:** Node/Next.js + Postgres, static site/SPA behind Nginx + TLS, generic Dockerfile. Everything else "supported if it works".
+- [x] **`launch_app` dry-run output mostly matches what actually executes** (same ordered steps, network/volume/URL changes, side effects; warnings list still only produced at execute time).
 - [ ] **60-second demo video** from a real VPS with zero manual steps outside install + pairing.
 - [ ] Record each release in `docs/VERIFICATION.md` with date, host details, and command output summary.
 
@@ -70,10 +79,10 @@ Overall: roughly **30–35% of roadmap items**, but the core wedge (MCP control 
 This is what makes Carbon hard to copy and safe to hand a real server.
 
 - [ ] **Privilege separation:** unprivileged `carbon` service user + narrow privileged helper (or systemd-run/polkit-style helper) for Docker/systemd/nginx/apt actions. Remove `User=root` from the default unit where feasible.
-- [ ] **Exec sandboxing:** per-token workspace root enforced on `run_command`; extend deny-list with tests for redirects to block devices, `chmod -R 777 /`, `kill -9 -1`, privilege-escalation patterns; optional container/namespace sandbox mode (`CARBON_MCP_EXEC_SANDBOX=container`).
+- [ ] **Exec sandboxing:** per-token workspace root enforced on `run_command`/`batch_exec`/`start_job` (done); extended deny-list + tests (done); optional container/namespace sandbox mode (`CARBON_MCP_EXEC_SANDBOX=container`) still open.
 - [ ] **Real undo:** snapshot container definitions + named volumes + DB dump + nginx config before mutating deploy/DB/site operations; restore verified by automated test (beyond today's structural undo).
 - [ ] **Secrets at rest:** encrypt stored deploy/DB/Cloudflare/OAuth credentials with a key derived from operator passphrase or key file; document rotation.
-- [ ] **Approval hardening:** bind approvals to token + tool + payload digest + expiry (currently partly in place); exportable audit trail; log denied/failed attempts.
+- [ ] **Approval hardening:** approvals bound to token + tool + payload digest + expiry (done); denied/failed attempts logged (done); exportable audit trail still open.
 - [ ] **Full security review:** checklist across all 124 MCP tools — shell interpolation, path handling, SSRF in outbound fetch tools, token scoping edge cases; publish results in `docs/SECURITY.md`.
 - [ ] **Rate limits and body-size caps** verified on all public routes.
 
@@ -114,7 +123,7 @@ This is what makes Carbon hard to copy and safe to hand a real server.
 
 1. Add **`HCLOUD_TOKEN`** repo secret (and optionally `CERT_DOMAIN`) and trigger `.github/workflows/nightly-vps.yml` manually; alternatively run `scripts/vps_golden_path.py` once on any disposable Ubuntu 24.04 box.
 2. Fix whatever the first live run exposes; log it in `docs/VERIFICATION.md` and `docs/STATUS.md`.
-3. Hold Phase 1 until 14 consecutive green nights, then start Phase 2 in this order: privilege separation → real undo snapshots → secrets at rest → exec sandboxing/deny-list expansion → approval hardening/audit export → security review + rate limits.
+3. Phase 2 next items: real undo snapshots, secrets at rest, privilege separation, audit export, then full security review + rate limits. (Exec sandboxing/workspace root, deny-list expansion, and denial logging are done.)
 4. Then Phase 3 pairing/UX and Phase 4 signed releases + design partners + demo.
 
 ## Open risks / questions

@@ -91,6 +91,16 @@ macro_rules! approval_gate {
             .wait_or_return(&$auth, $tool, $detail)
             .await
         {
+            crate::features::observability::activity::record(
+                "mcp.denied",
+                &format!(
+                    "[{}] {} blocked: {}",
+                    $auth.token_name,
+                    $tool,
+                    crate::features::mcp::tools::truncate(&msg, 160)
+                ),
+                "err",
+            );
             return Ok(crate::features::mcp::tools_support::tool_error(msg));
         }
     };

@@ -117,6 +117,7 @@ impl CarbonMcp {
             "total_tool_count": all_names.len(),
             "require_approval": auth.require_approval,
             "workspace": self.state.workspace,
+            "workspace_root": auth.workspace_root,
             "exec_timeout_secs": self.state.exec.timeout.as_secs(),
             "exec_max_timeout_secs": self.state.exec.max_timeout.as_secs(),
             "exec_max_output_bytes": self.state.exec.max_output_bytes,
@@ -1810,6 +1811,7 @@ impl CarbonMcp {
                 cwd: &cwd,
                 timeout,
                 env: input.env.as_ref(),
+                workspace_root: auth.workspace_root.as_deref(),
             },
         )
         .await;
@@ -1830,7 +1832,20 @@ impl CarbonMcp {
                 }
                 Ok(result)
             }
-            Err(e) => Ok(tool_error(e)),
+            Err(e) => {
+                if e.contains("safety deny-list") || e.contains("workspace root") {
+                    crate::features::observability::activity::record(
+                        "mcp.denied",
+                        &format!(
+                            "[{}] run_command blocked: {}",
+                            auth.token_name,
+                            truncate(&e, 160)
+                        ),
+                        "err",
+                    );
+                }
+                Ok(tool_error(e))
+            }
         }
     }
 
@@ -2422,6 +2437,11 @@ impl CarbonMcp {
         approval_gate!(self.state, auth, "start_job", &detail);
         audit(&self.state, &auth, "start_job", &detail);
         let cwd = input.cwd.unwrap_or_else(|| self.state.workspace.clone());
+        if let Some(root) = auth.workspace_root.as_deref() {
+            if let Err(e) = exec::cwd_within_workspace(root, &cwd) {
+                return Ok(tool_error(e));
+            }
+        }
         match self.state.jobs.start_job(input.command, cwd) {
             Ok(snap) => Ok(CallToolResult::structured(serde_json::json!(snap))),
             Err(e) => Ok(tool_error(e)),
@@ -2494,6 +2514,7 @@ impl CarbonMcp {
                 cwd: &cwd,
                 timeout: Some(Duration::from_secs(60)),
                 env: None,
+                workspace_root: auth.workspace_root.as_deref(),
             };
             match exec::run(self.state.exec, req).await {
                 Ok(out) => {
@@ -2707,7 +2728,7 @@ where
     }
 }
 
-fn truncate(s: &str, max: usize) -> String {
+pub(super) fn truncate(s: &str, max: usize) -> String {
     if s.len() <= max {
         s.to_string()
     } else {
@@ -2781,10 +2802,34 @@ impl ServerHandler for CarbonMcp {
         let name = request.name.as_ref();
         if let Some(ref a) = auth {
             if !super::toolsets::tool_allowed_for_auth(name, a) {
+                crate::features::observability::activity::record(
+                    "mcp.denied",
+                    &format!("[{}] {name} not in active toolset/preset", a.token_name),
+                    "err",
+                );
                 return Ok(tool_error(format!(
                     "tool '{name}' is not enabled in this token's active toolset/preset profile (call list_toolsets to inspect)"
                 ))
                 .into());
+            }
+            if let Some(scope) = required_scope(name) {
+                if !a.has_scope(scope) {
+                    crate::features::observability::activity::record(
+                        "mcp.denied",
+                        &format!("[{}] {name} missing scope '{scope}'", a.token_name),
+                        "err",
+                    );
+                    return Ok(tool_error(format!(
+                        "permission denied: token '{}' requires the '{scope}' scope (granted: {})",
+                        a.token_name,
+                        if a.scopes.is_empty() {
+                            "none".to_string()
+                        } else {
+                            a.scopes.join(", ")
+                        }
+                    ))
+                    .into());
+                }
             }
         }
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);

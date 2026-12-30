@@ -132,6 +132,7 @@ fn run_mcp_token_cli(args: &[String]) -> i32 {
             let mut explicit_approval: Option<bool> = None;
             let mut preset: Option<String> = None;
             let mut toolsets: Vec<String> = Vec::new();
+            let mut workspace_root: Option<String> = None;
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_str() {
@@ -145,6 +146,10 @@ fn run_mcp_token_cli(args: &[String]) -> i32 {
                             .map(|s| s.trim().to_string())
                             .filter(|s| !s.is_empty())
                             .collect();
+                        i += 2;
+                    }
+                    "--workspace-root" if i + 1 < args.len() => {
+                        workspace_root = Some(args[i + 1].clone());
                         i += 2;
                     }
                     "--preset" if i + 1 < args.len() => {
@@ -185,13 +190,14 @@ fn run_mcp_token_cli(args: &[String]) -> i32 {
                 );
             }
             let expires = mcp::TokenStore::expiry_from_days(days);
-            match store.create_with_profile(
+            match store.create_with_profile_in_workspace(
                 &name,
                 scopes,
                 expires,
                 require_approval,
                 preset,
                 toolsets,
+                workspace_root,
             ) {
                 Ok((record, token)) => {
                     activity::record(
@@ -214,6 +220,9 @@ fn run_mcp_token_cli(args: &[String]) -> i32 {
                         println!("  toolsets:         {}", record.toolsets.join(", "));
                     }
                     println!("  require_approval: {}", record.require_approval);
+                    if let Some(root) = &record.workspace_root {
+                        println!("  workspace_root:   {root}");
+                    }
                     match record.expires_epoch {
                         Some(exp) => println!("  expires: {exp} (epoch)"),
                         None => println!("  expires: never"),
@@ -291,7 +300,7 @@ fn run_mcp_token_cli(args: &[String]) -> i32 {
         _ => {
             eprintln!("Usage: carbon mcp-token <create|list|revoke>");
             eprintln!(
-                "  create --name NAME [--scopes read,deploy] [--preset launchpad|observer|deployer|files|operator|full] [--toolsets a,b] [--days N] [--require-approval | --no-approval]"
+                "  create --name NAME [--scopes read,deploy] [--preset launchpad|observer|deployer|files|operator|full] [--toolsets a,b] [--workspace-root /abs/path] [--days N] [--require-approval | --no-approval]"
             );
             eprintln!("  list");
             eprintln!("  revoke --id ID");

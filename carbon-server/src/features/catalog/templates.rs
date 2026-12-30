@@ -118,10 +118,59 @@ pub(super) fn tpl(
     }
 }
 
+/// Internal catalog (all historical engines/admin UIs). Kept for lookup helpers
+/// such as `recommended_admin_ui`; not exposed in the template picker.
 pub use super::data::all_templates;
 
+/// The only app-store templates exposed to operators and agents. The product
+/// bet is the golden path, so breadth templates are frozen out of the picker.
+pub fn golden_path_templates() -> Vec<StackTemplate> {
+    vec![
+        tpl(
+            "node-postgres",
+            "Node / Next.js + Postgres",
+            "Golden Path",
+            "#336791",
+            "Golden-path stack 1: Node 20 app wired to Postgres 16 on a private Compose network.",
+            "3000",
+            "services:\n  app:\n    image: node:20-alpine\n    container_name: golden-node-app\n    restart: unless-stopped\n    environment:\n      DATABASE_URL: postgresql://postgres:${CARBON_POSTGRES_PASSWORD:?set CARBON_POSTGRES_PASSWORD in .env}@db:5432/app\n      PORT: \"3000\"\n    command:\n      - sh\n      - -c\n      - |\n        node -e \"const http=require('http');http.createServer((q,r)=>{r.writeHead(200,{'content-type':'text/plain'});r.end('Carbon Node+Postgres golden path\\n')}).listen(3000,'0.0.0.0')\"\n    ports:\n      - \"127.0.0.1:3000:3000\"\n    depends_on:\n      db:\n        condition: service_healthy\n  db:\n    image: postgres:16-alpine\n    restart: unless-stopped\n    environment:\n      POSTGRES_PASSWORD: ${CARBON_POSTGRES_PASSWORD:?set CARBON_POSTGRES_PASSWORD in .env}\n      POSTGRES_DB: app\n    volumes:\n      - pg_data:/var/lib/postgresql/data\n    healthcheck:\n      test: [\"CMD-SHELL\", \"pg_isready -U postgres\"]\n      interval: 5s\n      timeout: 5s\n      retries: 10\nvolumes:\n  pg_data:\n",
+            vec![secret(
+                "CARBON_POSTGRES_PASSWORD",
+                "Postgres Password",
+                "Stored write-only in the stack's 0600 .env file.",
+            )],
+        ),
+        tpl(
+            "static-nginx",
+            "Static Site + Nginx",
+            "Golden Path",
+            "#009639",
+            "Golden-path stack 2: static HTML/SPA served by Nginx (publish with Let's Encrypt via the edge module).",
+            "8080",
+            "services:\n  web:\n    image: nginx:1.27-alpine\n    container_name: golden-static\n    restart: unless-stopped\n    command:\n      - sh\n      - -c\n      - |\n        printf '%s\\n' '<!doctype html><html><head><title>Carbon static site</title></head><body><h1>Carbon static site golden path</h1></body></html>' > /usr/share/nginx/html/index.html\n        exec nginx -g 'daemon off;'\n    ports:\n      - \"127.0.0.1:8080:80\"\n",
+            vec![],
+        ),
+        tpl(
+            "dockerfile-app",
+            "Dockerfile App",
+            "Golden Path",
+            "#4d4d4d",
+            "Golden-path stack 3: generic app built from a Dockerfile in the stack directory (or deploy a repo with launch_app).",
+            "3000",
+            "services:\n  app:\n    build:\n      context: .\n      dockerfile: Dockerfile\n    container_name: golden-dockerfile-app\n    restart: unless-stopped\n    ports:\n      - \"127.0.0.1:3000:3000\"\n",
+            vec![text_field(
+                "PORT",
+                "App Port",
+                "3000",
+                false,
+                "Port the app listens on inside its container.",
+            )],
+        ),
+    ]
+}
+
 pub async fn list_templates() -> Json<Vec<serde_json::Value>> {
-    let mut out: Vec<serde_json::Value> = all_templates()
+    let mut out: Vec<serde_json::Value> = golden_path_templates()
         .into_iter()
         .filter_map(|t| serde_json::to_value(t).ok())
         .collect();
@@ -313,6 +362,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn exposed_templates_are_only_the_three_golden_path_stacks() {
+        let curated = golden_path_templates();
+        let ids: Vec<&str> = curated.iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec!["node-postgres", "static-nginx", "dockerfile-app"]);
+        for t in &curated {
+            assert!(
+                t.yaml.contains("services:"),
+                "template {} missing services:",
+                t.id
+            );
+            assert_eq!(t.category, "Golden Path");
+        }
+        // All three bind published ports to loopback only.
+        for t in &curated {
+            for line in t.yaml.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("- \"") && trimmed.contains(':') {
+                    assert!(
+                        trimmed.contains("127.0.0.1:"),
+                        "template {} must bind loopback, saw: {trimmed}",
+                        t.id
+                    );
+                }
+            }
+        }
+        // Historical catalog still exists for internal lookups (DB admin UIs).
+        assert!(all_templates().len() >= 40);
     }
 
     #[test]
