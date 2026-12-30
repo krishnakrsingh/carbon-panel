@@ -1,12 +1,12 @@
 # Label scheme
 
-Source of truth for Carbon Panel's GitHub labels. Applied to the repository with `gh label create`.
+Source of truth for Carbon's GitHub labels. Applied to the repository with `gh label create`.
 
 | Group | Labels |
 |---|---|
-| Type | `type:bug`, `type:feature`, `type:enhancement`, `type:docs`, `type:chore`, `type:refactor`, `type:performance`, `type:security`, `type:test`, `type:ci` |
+| Type | `type:bug`, `type:feature`, `type:docs`, `type:chore`, `type:refactor`, `type:security`, `type:test`, `type:ci` |
 | Priority | `priority:p0`, `priority:p1`, `priority:p2`, `priority:p3` |
-| Area | `area:backend`, `area:frontend`, `area:mcp`, `area:docker`, `area:auth`, `area:network`, `area:arm-edge` |
+| Area | `area:backend`, `area:frontend`, `area:mcp`, `area:safety`, `area:golden-path`, `area:docker`, `area:auth`, `area:installer` |
 | Status | `status:needs-triage`, `status:in-progress`, `status:blocked`, `status:needs-review`, `status:wontfix`, `status:duplicate` |
 | Community | `good first issue`, `help wanted` |
 
@@ -14,4 +14,4 @@ Conventions:
 
 - Every issue gets exactly one `type:*` and one `priority:*` after triage.
 - `area:*` is optional but encouraged; add several when an issue spans layers.
-- Feature Tracker IDs (for example `NET-02`, `AI-03`) belong in the issue title or body.
+- Scope rule: features outside the golden path or safety model are closed as `status:wontfix` unless they have a dated rationale in docs/PRODUCT.md.

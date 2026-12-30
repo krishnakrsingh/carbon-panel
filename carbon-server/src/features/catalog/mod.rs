@@ -1,4 +1,4 @@
-//! Feature `catalog` (Phase-1 move; layering split in Phase 3 — see docs/planning/FILE_MAP.md).
+//! Feature `catalog`: app templates for one-click installs.
 
 pub mod data;
 pub mod templates;

@@ -1,4 +1,4 @@
-//! Feature `deploys` (Phase-1 move; layering split in Phase 3 — see docs/planning/FILE_MAP.md).
+//! Feature `deploys`: Git deploy pipelines, detection, previews, rollback, GitHub.
 
 pub mod detect;
 pub mod github;

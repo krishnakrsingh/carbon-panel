@@ -1,4 +1,4 @@
-//! Feature `backups` (Phase-1 move; layering split in Phase 3 — see docs/planning/FILE_MAP.md).
+//! Feature `backups`: local and cloud backups, policies, encryption, restore.
 
 pub mod cloud_backup;
 pub mod local;

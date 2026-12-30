@@ -1,4 +1,4 @@
-//! Feature `sites` (Phase-1 move; layering split in Phase 3 — see docs/planning/FILE_MAP.md).
+//! Feature `sites`: website management, Nginx rendering, certificates, WordPress.
 
 mod nginx_render;
 pub mod site_analytics;

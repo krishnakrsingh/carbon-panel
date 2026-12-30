@@ -1,13 +1,15 @@
 name: Feature request
-description: Suggest a capability for Carbon Panel
+description: Suggest a capability for Carbon
 title: "[feature] "
 labels: ["type:feature", "status:needs-triage"]
 body:
   - type: markdown
     attributes:
       value: |
-        Carbon is a single-operator panel for one host. Features that add multi-tenancy,
-        reseller billing or client portals are out of scope by design.
+        Carbon is a guardrailed control plane for AI agents on a single Linux server.
+        Read docs/PRODUCT.md first: we are deliberately **not** competing with full
+        hosting panels on feature breadth. Requests must serve the golden path
+        (deploy app + DB + TLS + backup + rollback) or the safety model.
   - type: textarea
     id: problem
     attributes:
@@ -32,41 +34,23 @@ body:
       label: Area
       multiple: true
       options:
-        - Dashboard / telemetry
+        - Agent pairing / MCP tokens
+        - MCP tools / approvals / exec safety
+        - Deployments / golden path
         - Containers / Docker
-        - App Store
-        - Sites / TLS / certificates
-        - Domains / Cloudflare Tunnels
         - Databases
-        - Deployments
-        - Files
-        - Backups
-        - Terminal
-        - Processes / services / logs
-        - Network / firewall
-        - Packages / power
-        - Cron / SSH keys
+        - Sites / TLS / DNS / Tunnels
+        - Backups / undo
         - Auth / 2FA / access
-        - AI Agents (MCP)
-        - Hardware / ARM / UNO Q
         - UI
+        - Installer / packaging
         - Docs
-        - Installer / updates
     validations:
       required: true
-  - type: dropdown
-    id: agent-ready
-    attributes:
-      label: Should this also be an MCP tool?
-      description: Every feature is expected to expose an MCP tool or resource.
-      options:
-        - "Yes"
-        - "No"
-        - "Not sure"
   - type: checkboxes
     id: checks
     attributes:
       label: Checks
       options:
-        - label: I searched existing issues and the Feature Tracker first
+        - label: I searched existing issues and read docs/PRODUCT.md
           required: true

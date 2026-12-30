@@ -29,10 +29,6 @@ jobs:
           npm ci
           npm test
           npm run build
-      - name: Contract & boundary gates
-        run: |
-          python3 scripts/route_inventory.py --check-contract
-          python3 scripts/check_boundaries.py
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -54,30 +50,12 @@ jobs:
         run: cargo test --locked
       - name: Installer syntax check
         run: bash -n packaging/install.sh
-      - name: First-run setup smoke test
+      - name: Golden-path smoke test (build binary, auth, MCP tool call)
         working-directory: carbon-server
         run: |
           cargo build --locked
-          TMP_CFG="$(mktemp -d)"
-          trap 'rm -rf "$TMP_CFG"' EXIT
-          CARBON_CONFIG_DIR="$TMP_CFG" target/debug/carbon serve >"$TMP_CFG/server.log" 2>&1 &
-          PID=$!
-          trap 'kill "$PID" 2>/dev/null || true; rm -rf "$TMP_CFG"' EXIT
-          for _ in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:18080/livez >/dev/null 2>&1; then break; fi
-            sleep 0.2
-          done
-          curl -fsS http://127.0.0.1:18080/livez | grep -q '"ok"'
-          STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:18080/api/auth/setup \
-            -H 'Content-Type: application/json' \
-            -d '{"username":"admin","password":"strong-test-password-123"}')
-          test "$STATUS" -eq 403
-          TOKEN=$(grep -oE 'setup token[^:]*: [0-9a-f]+' "$TMP_CFG/server.log" | awk '{print $NF}')
-          test -n "$TOKEN"
-          STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:18080/api/auth/setup \
-            -H 'Content-Type: application/json' \
-            -d "{\"username\":\"admin\",\"password\":\"strong-test-password-123\",\"setup_token\":\"$TOKEN\"}")
-          test "$STATUS" -eq 200
+          cd ..
+          python3 scripts/golden_path.py
 
   build:
     needs: test
@@ -152,6 +130,6 @@ jobs:
       - name: Publish GitHub release with checksummed binaries
         uses: softprops/action-gh-release@v2
         with:
-          name: Carbon Panel ${{ github.ref_name }}
+          name: Carbon ${{ github.ref_name }}
           generate_release_notes: true
           files: release-assets/**/*

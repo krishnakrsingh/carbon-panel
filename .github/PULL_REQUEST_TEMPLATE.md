@@ -1,33 +1,27 @@
 ## Summary
 
-<!-- What does this PR do, and why? -->
+<!-- What does this PR do, and why? Link the roadmap item it serves. -->
 
-## Related issue
+## Roadmap / issue
 
-<!-- e.g. Closes #12, or a Feature Tracker ID like NET-02 -->
+<!-- e.g. Closes #12, or "Phase 2 — exec sandboxing". Features outside the golden path or safety model need an explicit justification. -->
 
 ## Type of change
 
 - [ ] Bug fix
-- [ ] New feature
-- [ ] Enhancement
-- [ ] Refactor
-- [ ] Performance
-- [ ] Documentation
+- [ ] Safety / security hardening
+- [ ] Golden-path improvement
+- [ ] Docs
 - [ ] CI / build
-- [ ] Security hardening
+- [ ] Refactor (no behavior change)
+- [ ] New feature (explain why it belongs in scope)
 
 ## Checklist
 
-- [ ] `cargo test` passes in `carbon-server/`
-- [ ] `npm run build` passes in `carbon-ui/` (if the UI changed)
-- [ ] New API endpoint documented in `docs/API.md`
-- [ ] MCP tool/resource added for the feature (agent-ready rule)
-- [ ] Mutating actions written to the activity log
-- [ ] Feature Tracker row updated
+- [ ] `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` pass in `carbon-server/`
+- [ ] `npm test` and `npm run build` pass in `carbon-ui/` (if the UI changed)
+- [ ] `python3 scripts/golden_path.py` passes
+- [ ] Mutating actions are written to the activity log
+- [ ] New MCP tools declare a scope, are in the right toolsets, and use approval gates where destructive
 - [ ] No secrets, tokens or local config committed
-- [ ] Tested on a real host (and ARM64 where relevant)
-
-## Screenshots / logs
-
-<!-- Before/after, or relevant output. -->
+- [ ] Verified on a real host where relevant (note OS/arch)

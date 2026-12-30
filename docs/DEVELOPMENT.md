@@ -1,55 +1,54 @@
-# Development Guide
+# Development
 
-## Layout
+## Prerequisites
 
-- `carbon-server/` — Rust/Axum binary (`carbon`). `src/main.rs` is bootstrap-only; assembly lives in `src/app/`, shared kernel in `src/core/`, OS adapters in `src/platform/`, embedded `redb` store in `src/store/`, and vertical slices in `src/features/<x>/`.
-- `carbon-ui/` — React 19 + TypeScript SPA (Vite, Tailwind CSS v4). `dist/` is gitignored and embedded into the binary via `rust-embed` at compile time, so build the UI **before** building Rust.
-- `scripts/` — `route_inventory.py` (frozen `CONTRACT.md` + live `STRUCTURE.md`) and `check_boundaries.py` (architectural debt ratchet).
-- `packaging/` — systemd unit and installer (`build_from_source` builds `carbon-ui` before `cargo build`).
-- `.github/workflows/build.yml` — CI (frontend tests + build, contract & boundary gates, fmt, clippy, RustSec audit, unit tests, installer syntax check, first-run smoke test, cross-arch static musl builds, tagged releases).
+- Rust stable (`cargo`, `clippy`, `rustfmt`)
+- Node 20+ and npm (UI build is embedded into the binary at compile time)
+- Python 3.10+ (golden-path script and CI gates)
+- Linux for anything that touches real Docker/Nginx/systemd; unit tests and UI build work on any OS.
 
-## Local setup
+## Build and test
 
 ```bash
-cd carbon-ui
+# server
+cd carbon-server
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+
+# UI (build before cargo build so rust-embed picks up dist/)
+cd ../carbon-ui
 npm ci
-npm run build        # produces dist/ used by rust-embed
+npm test
+npm run build
 
-cd ../carbon-server
-export CARBON_CONFIG_DIR="$PWD/.dev-config"
-export CARBON_DATA_DIR="$PWD/.dev-data"
-cargo build
-cargo run -- init --user admin --password 'dev-password-123' --bind 127.0.0.1:18080
-cargo run -- serve
+# end-to-end binary smoke (from repo root)
+python3 scripts/golden_path.py
 ```
 
-Open `http://127.0.0.1:18080/`. For frontend hot reload, run `npm run dev` in `carbon-ui` (Vite proxies `/api` including WebSockets, `/mcp`, `/livez`, `/healthz`, `/readyz`, and `/status` to `127.0.0.1:18080`).
+CI (`.github/workflows/build.yml`) runs: UI build/tests, Rust fmt/clippy/tests, `rustsec/audit-check`, installer syntax, golden-path script, then static musl builds for amd64/arm64.
 
-## Verification
+## Project layout
 
-Run all checks from the repository root:
-
-```bash
-cargo fmt --manifest-path carbon-server/Cargo.toml --check
-cargo clippy --manifest-path carbon-server/Cargo.toml --locked --all-targets -- -D warnings
-cargo test --manifest-path carbon-server/Cargo.toml --locked
-npm --prefix carbon-ui test
-npm --prefix carbon-ui run build
-python3 scripts/route_inventory.py --check-contract
-python3 scripts/check_boundaries.py
-bash -n packaging/install.sh
+```
+carbon-server/   Rust backend (Axum) — see docs/ARCHITECTURE.md
+carbon-ui/       React 19 + Vite + Tailwind SPA (embedded into binary)
+packaging/       install.sh and systemd unit
+scripts/         golden_path.py end-to-end smoke
+docs/            product, roadmap, architecture, security, ops, dev
 ```
 
-## Releasing
+## Change rules
 
-Create and push a `v*` tag (e.g. `v2.0.1`). CI builds static `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` binaries named `carbon-linux-amd64` and `carbon-linux-arm64`, emits `<asset>.sha256` checksums, optionally signs with minisign when `MINISIGN_SECRET_KEY` is configured, and publishes a GitHub Release.
+1. **Keep the product narrow.** Work must serve the golden path or the safety model (see `docs/ROADMAP.md`). Do not add breadth features from the non-goals list.
+2. **Domain logic first.** New capabilities go in a feature module handler; the UI and MCP call the same code path. Mutating actions are written to the activity log.
+3. **Agent safety is part of the feature.** New MCP tools declare a scope, are included in the relevant toolsets, and use approval gates where destructive. Shell commands go through `core::exec::run_bounded` or `mcp::exec` (never raw `Command::new` in handlers).
+4. **Errors are structured.** Server errors use `core::error::CarbonError`; UI errors go through `errMsg`.
+5. **Truth in docs.** If a behavior is not tested on a real host, say so in the PR/release notes.
 
-## Environment variables
+## Adding an MCP tool
 
-| Variable | Purpose |
-|---|---|
-| `CARBON_CONFIG_DIR` | State directory (`state.redb` + JSON mirrors; default `/etc/carbon-panel`) |
-| `CARBON_DATA_DIR` | Bulk data directory (default `$HOME/server-data`, legacy `/home/arduino/server-data`) |
-| `CARBON_BIND` | Override listen address |
-| `CARBON_COOKIE_SECURE` | Mark session cookie `Secure` behind TLS |
-| `CARBON_ALLOW_INSECURE_DEFAULT_ADMIN` | Throwaway dev only; permits `admin/admin` |
+1. Add the input struct in `features/mcp/tools_inputs.rs`.
+2. Add the `#[tool]` handler in the appropriate tools file; use `guard!` (scope) and `approval_gate!` for destructive tools.
+3. Add the tool name to `required_scope` in `tools_support.rs` and to the relevant sets in `toolsets.rs`.
+4. Add unit tests for validation/business logic; update the activity audit.

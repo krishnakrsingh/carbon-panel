@@ -1,4 +1,4 @@
-//! Feature `host` (Phase-1 move; layering split in Phase 3 — see docs/planning/FILE_MAP.md).
+//! Feature `host`: files, processes, services, packages, cron, terminal, hardware.
 
 pub mod cron;
 pub mod files;

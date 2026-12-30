@@ -1,46 +1,60 @@
 # Architecture
 
-## Process model
+## Shape
 
-`carbon` is one Tokio/Axum process. `src/main.rs` is bootstrap-only: it runs CLI subcommands (`app::cli`), loads `AuthState`, resolves the bind address (loopback `127.0.0.1:18080` in first-run setup mode), spawns background tasks (`app::tasks::spawn_all`), constructs `McpState` and `app::state::AppState`, and serves `app::router::build(state)` with `ConnectInfo`.
+One Rust binary (`carbon`) serves:
 
-Background tasks: cron scheduler, metrics sampler, notification rule checker, backup policy scheduler, ACME renewer, and uptime monitor loop.
+- the REST API under `/api/*` (cookie-authenticated),
+- the Streamable-HTTP MCP endpoint at `/mcp` (bearer-token authenticated),
+- the embedded React SPA and static assets,
+- health probes (`/livez`, `/readyz`, `/healthz`).
 
-## Backend layout (`carbon-server/src/`)
+State lives in a `0600` directory (`/etc/carbon-panel` by default, override `CARBON_CONFIG_DIR`): `redb` (`state.redb`) is authoritative for JSON-shaped config, with best-effort JSON mirrors for migration/rollback. Activity/metrics logs are append-only. Separate `0600` JSON files hold MCP tokens (hashed), approvals, and pause settings.
 
-- `app/` — composition & lifecycle: `cli`, `health`, `middleware`, `router`, `state` (`AppState`), `static_ui`, `tasks`.
-- `core/` — feature-agnostic kernel: `error` (`CarbonError`), `exec` (bounded runner + UTF-8-safe truncation), `log` (structured JSON stderr), `time` (single `now_secs`/`now_millis`), `validate`.
-- `platform/` — OS adapters: `paths` (env-overridable dirs, atomic `0600` writes, `flock`), `distro` (apt/dnf/yum/apk + firewall detection), `docker_client` (raw Unix socket HTTP + stream framing).
-- `store/` — persistence: `state_db` (ACID embedded `redb` store with JSON mirrors, `update()` write lock + `Repository<T>`).
-- `features/` — vertical slices, each owning its own `router()`: `backups`, `catalog`, `containers`, `databases`, `deploys`, `edge`, `host`, `identity`, `mcp`, `observability`, `security`, `sites`.
+## Source layout (`carbon-server/src`)
 
-All legacy `main.rs` re-export shims have been removed; cross-module imports use canonical `crate::core::`, `crate::platform::`, `crate::store::`, and `crate::features::` paths.
+| Path | Role |
+| --- | --- |
+| `main.rs` | Bootstrap only: CLI, load auth, bind, spawn tasks, build router, serve. |
+| `app/` | Router assembly, `AppState`, middleware (security headers), health, startup tasks, CLI. |
+| `core/` | `error` (`CarbonError`), `exec` (bounded command runner), `time`, `validate`, `log`. |
+| `platform/` | `paths` (env-overridable dirs, file locks, atomic writes), `distro`, `docker_client` (raw Unix-socket HTTP client). |
+| `store/` | `state_db` repository over `redb` + JSON mirrors. |
+| `features/` | Domain modules; each owns its routes and handlers. |
+
+Feature modules:
+
+- `identity` — admin auth (Argon2id), sessions, TOTP, IP allowlist, SSH keys, CSRF/origin checks.
+- `mcp` — the agent control plane: bearer tokens, OAuth 2.1 + PKCE, pairing, presets/toolsets, approvals, pause switch, async jobs, guarded `exec`, undo snapshots, tool handlers + resources.
+- `deploys` — Git deploy pipelines (detect, build, stream logs, webhooks), GitHub integration, rollback.
+- `containers` — Docker lifecycle, Compose stacks, images, networks, volumes, registries.
+- `databases` — engine provisioning, users/grants, dumps/restores (loopback-bound by default).
+- `sites` / `edge` — Nginx vhosts, Let's Encrypt (HTTP-01 + DNS-01), Cloudflare DNS/zone/tunnel helpers.
+- `backups` — local + rclone cloud backups, policies, encryption, host migration.
+- `security` — WAF snippets, Fail2ban, tamper flags, firewall editors, SSH hardening, audit.
+- `observability` — telemetry metrics, monitors, notifications, journal viewer, activity log, doctor.
+- `host` — files, processes, services, packages, cron, PTY terminal, hardware/network info.
+- `catalog` — app templates.
+
+The UI (`carbon-ui/src`) is React 19 + Vite + Tailwind + CodeMirror/xterm, built to `carbon-ui/dist` and embedded with `rust-embed` at compile time.
 
 ## Request flow
 
-1. `app::middleware::security_headers` applies CSP, HSTS (when secure), and frame/sniffing protections.
-2. Public routes (`/livez`, `/healthz`, `/readyz`, `/status`, `/api/auth/setup`, `/api/auth/login`, deploy webhook, MCP/OAuth discovery) mount on the outer router.
-3. Protected routes from every feature `router()` + `mcp::rest_router` mount behind `identity::auth::require_auth` (CSRF origin check, optional IP/CIDR allowlist, `HttpOnly` HMAC-signed `carbon_session` cookie).
-4. Unmatched paths fall through to `app::static_ui::static_handler`: unknown `/api`, `/mcp`, and `/ws/*` paths return JSON `404`; content-hashed `assets/*` return `public, max-age=31536000, immutable`; unhashed static files revalidate; `index.html` returns `no-store` for SPA History API routing.
+1. `app/router.rs` merges public routes, the protected router, CLI/REST MCP management, and the MCP endpoint.
+2. Protected routes pass through `identity::auth::require_auth`: origin/CSRF check, optional IP allowlist, cookie session verification.
+3. `/mcp` passes through `mcp::require_mcp_auth`: global pause check, bearer verification (SHA-256 hash + revocation/expiry), per-token rate limit, session tracking, and attaches an `McpAuth` principal to request extensions.
+4. Tool calls run through `guard!` / `guard_tool!` (scope + preset/toolset check), optional `approval_gate!`, then the same domain logic the UI uses; mutating calls are recorded in the activity log.
 
-## Frontend (`carbon-ui/src/`)
+## MCP tools and presets
 
-React 19 + TypeScript SPA built with Vite and Tailwind CSS v4. `carbon-ui/dist/` is **untracked** and built fresh in CI and source installs before `cargo build` embeds it via `rust-embed`.
+Tools are defined with `rmcp` `#[tool]` handlers. `toolsets.rs` maps tools to domains and defines presets (`launchpad` default ~20 tools, `observer`, `deployer`, `files`, `operator`, `full`). A token's preset/toolsets filter `tools/list`; connection query parameters can only narrow further. Each tool declares its required scope in `tools_support::required_scope`.
 
-- `app/` — `nav.ts`, `router.ts` (History API URL routing), `useTelemetryStream.ts` (SSE), `ErrorBoundary.tsx`.
-- `shared/api/errors.ts` — typed `ApiError`.
-- `lib/api.ts` — JSON/text fetch wrapper with CSRF header and 401 session-expiry hook.
-- `components/` — shared UI primitives, auth screens, CodeMirror editor, app logos.
-- `pages/` — lazy-loaded per-page chunks (including split `ProcessesPage`, `SystemLogsPage`, `FirewallPage`, `ServicesPage`, `PackagesPage`, and `TerminalPage` with `ResizeObserver`, closeable tabs, and vendored xterm.js).
-- `index.css` — semantic CSS custom properties for light/dark theming (no `!important` overrides).
+## Execution safety
 
-## State & security boundaries
+`mcp/exec.rs` runs `run_command` through `/bin/sh -lc` with: absolute traversal-free cwd validation, wall-clock timeout with process-group kill, stdout/stderr byte caps, global concurrency semaphore, and a hard deny-list checked before spawn for catastrophic commands.
 
-- **Primary store:** `<CARBON_CONFIG_DIR>/state.redb` (pre-created `0600` on Unix) with best-effort `0600` JSON mirrors for rollback and migration tooling.
-- **Secrets:** Argon2id password hashes, HMAC session secret, TOTP secret, hashed single-use recovery codes, write-only Compose `.env` (`0600`).
-- **Sandboxing:** path traversal and protected-root checks (including root `/` and `CARBON_CONFIG_DIR`), UTF-8-safe bounded subprocess output, `wp-cli.phar` SHA-512/SHA-256 verification before execution, positional shell args in `db_ops`, PID/daemon signal guards, MCP concurrency/timeout/rate limits, firewall dry-run + SSH lockout guard.
-- **Contract & boundary gates:** `scripts/route_inventory.py --check-contract` enforces the frozen API/MCP contract (`docs/planning/baseline/CONTRACT.md`), and `scripts/check_boundaries.py` ratchets structural debt (`docs/planning/baseline/boundaries.json`).
+## Build
 
-## External integrations
-
-Docker Engine (`/var/run/docker.sock`), systemd/journald, Nginx, `apt`/`dnf`/`yum`/`apk`, `iptables`/`nft`/`ufw`/`firewalld`, `fail2ban-client`, `rclone`, `cloudflared`/Cloudflare API, Let's Encrypt ACME v2 (HTTP-01 / DNS-01), and GitHub Releases.
+- Server: Rust 2021, Axum 0.8, Tokio, `rmcp`, `redb`, `argon2`.
+- Release profile: `opt-level = "z"`, LTO, panic abort, stripped.
+- CI builds static musl binaries for `x86_64` and `aarch64`.

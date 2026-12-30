@@ -1746,7 +1746,7 @@ impl CarbonMcp {
     // ----- exec ------------------------------------------------------------
 
     #[tool(
-        description = "Run a shell command on the managed host. Bounded by a timeout, output cap and a global concurrency limit; the working directory must be an absolute, traversal-free path.",
+        description = "Run a shell command on the managed host. Bounded by a timeout, output cap and a global concurrency limit; the working directory must be an absolute, traversal-free path. Catastrophic commands (root/system deletion, disk formatting/raw writes, fork bombs, host power changes, recursive root permission clobbering) are refused by a hard deny-list regardless of approval.",
         annotations(destructive_hint = true, open_world_hint = true)
     )]
     async fn run_command(

@@ -1,4 +1,4 @@
-//! Feature `observability` (Phase-1 move; layering split in Phase 3 — see docs/planning/FILE_MAP.md).
+//! Feature `observability`: telemetry, monitors, notifications, logs, activity, diagnostics.
 
 pub mod activity;
 pub mod doctor;

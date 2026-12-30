@@ -1,4 +1,4 @@
-//! Feature `databases` (Phase-1 move; layering split in Phase 3 — see docs/planning/FILE_MAP.md).
+//! Feature `databases`: engine provisioning, users/grants, dumps, restores.
 
 pub mod db_ops;
 mod db_ops_users;

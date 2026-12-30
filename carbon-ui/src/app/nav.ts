@@ -36,36 +36,33 @@ export interface NavGroup {
 
 export const NAV_GROUPS: NavGroup[] = [
   {
-    label: 'Core',
+    label: 'Agent control',
     items: [
+      { id: 'agents', label: 'Agents & MCP', icon: Bot },
       { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-      { id: 'sites', label: 'Websites', icon: LayoutTemplate },
-      { id: 'apps', label: 'App Store', icon: Store },
-      { id: 'containers', label: 'Containers', icon: Box },
-      { id: 'databases', label: 'Databases', icon: Database },
+      { id: 'activity', label: 'Activity', icon: Activity },
     ],
   },
   {
-    label: 'Deploy & Edge',
+    label: 'Deploy & runtime',
     items: [
       { id: 'deploys', label: 'Deployments', icon: GitBranch },
+      { id: 'sites', label: 'Websites', icon: LayoutTemplate },
+      { id: 'containers', label: 'Containers', icon: Box },
+      { id: 'databases', label: 'Databases', icon: Database },
+      { id: 'apps', label: 'App Store', icon: Store },
+    ],
+  },
+  {
+    label: 'Edge & monitoring',
+    items: [
       { id: 'tunnels', label: 'Domains & Tunnels', icon: Globe },
       { id: 'monitors', label: 'Uptime Monitors', icon: Activity },
-    ],
-  },
-  {
-    label: 'System',
-    items: [
-      { id: 'security', label: 'Security Center', icon: ShieldCheck },
-      { id: 'processes', label: 'Processes', icon: Cpu },
       { id: 'logs', label: 'System Logs', icon: ScrollText },
-      { id: 'firewall', label: 'Firewall & Ports', icon: ShieldCheck },
-      { id: 'services', label: 'Services', icon: Server },
-      { id: 'packages', label: 'Packages & Power', icon: Package },
     ],
   },
   {
-    label: 'Storage & Tools',
+    label: 'Tools & data',
     items: [
       { id: 'files', label: 'Files', icon: FolderOpen },
       { id: 'backups', label: 'Backups', icon: Archive },
@@ -74,11 +71,14 @@ export const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    label: 'Admin',
+    label: 'System',
     items: [
+      { id: 'security', label: 'Security Center', icon: ShieldCheck },
+      { id: 'processes', label: 'Processes', icon: Cpu },
+      { id: 'firewall', label: 'Firewall & Ports', icon: ShieldCheck },
+      { id: 'services', label: 'Services', icon: Server },
+      { id: 'packages', label: 'Packages & Power', icon: Package },
       { id: 'hardware', label: 'Hardware & Wi-Fi', icon: Wifi },
-      { id: 'agents', label: 'AI Agents', icon: Bot },
-      { id: 'activity', label: 'Activity', icon: Activity },
       { id: 'settings', label: 'Settings', icon: Settings },
     ],
   },

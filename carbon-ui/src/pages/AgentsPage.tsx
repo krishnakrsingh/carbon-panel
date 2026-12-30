@@ -45,7 +45,7 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
   const totalToolCount = info?.total_tool_count ?? 0;
   const tok = revealed?.token || '<YOUR_TOKEN>';
   const starterPrompt =
-    'Use the carbon MCP server to deploy my private repo owner/app to myapp.com with Postgres, Cloudflare DNS + DNS-01 SSL, GitHub push webhook, and daily backups using launch_app (preview with dry_run=true first).';
+    'Use the carbon MCP server to deploy my repo owner/app to myapp.com with Postgres, SSL, and daily backups using launch_app (preview with dry_run=true first).';
 
   const load = async () => {
     setLoading(true);

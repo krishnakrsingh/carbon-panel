@@ -1,4 +1,4 @@
-//! Feature `security` (Phase-1 move; layering split in Phase 3 — see docs/planning/FILE_MAP.md).
+//! Feature `security`: WAF, Fail2ban, tamper protection, firewall, SSH hardening, audit.
 
 pub mod fail2ban;
 pub mod security_audit;

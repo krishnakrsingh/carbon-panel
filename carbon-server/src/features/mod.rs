@@ -1,6 +1,6 @@
-//! Feature modules (Phase 1 moves land here feature-by-feature).
-//! Each feature owns its routes/service/domain/store/tests — see
-//! docs/planning/FILE_MAP.md for the destination of every file.
+//! Domain feature modules. Each feature owns its routes and handlers;
+//! cross-feature services live in `core`, `platform`, and `store`.
+
 pub mod backups;
 pub mod catalog;
 pub mod containers;

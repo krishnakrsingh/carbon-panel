@@ -1,0 +1,39 @@
+# Security model
+
+## Scope and trust assumptions
+
+Carbon is a **single-operator** control plane for a host you own. The operator is trusted. AI agents are treated as **untrusted, potentially compromised** principals.
+
+Today the service runs with root-equivalent host access (Docker socket, systemd, nginx, apt). That is a known limitation, not a design goal — privilege separation is the top item of Phase 2 in `docs/ROADMAP.md`.
+
+## Threat model
+
+| Threat | Mitigation today | Gap / roadmap |
+| --- | --- | --- |
+| Unauthenticated access to the panel | Loopback-first setup token, Argon2id, revocable server-side sessions, IP/CIDR allowlist, security headers/CSP, origin check on mutating requests | — |
+| Stolen/leaked agent token | Scoped tokens, hashed at rest (SHA-256 of 256-bit random secret), display-only prefix, expiry, revocation, per-token rate limit, global pause switch | Token file is `0600` plaintext-hashed; no key rotation ceremony |
+| Agent runs destructive commands | `exec`/`admin` scopes default to requiring approval; in-turn approval gate with payload-digest-bound single-use pass; hard deny-list for catastrophic commands; bounded timeout/output/concurrency | `run_command` is still a root shell after approval; no OS-level sandbox yet |
+| Prompt injection via repo/tool output drives bad calls | Toolset narrowing, approvals, activity audit, deny-list | No content-level defense; approval detail text should be reviewed by operator |
+| Agent touches sensitive files | Path traversal checks and protected-path guards in file handlers; write-only `.env` semantics | Verify every file-handling tool in the Phase 2 security review |
+| Secrets at rest leaked | State dir/files `0600`; passwords hashed; MCP tokens hashed | Deploy/DB/cloud credentials are not encrypted at rest yet |
+| Runaway process / resource exhaustion | Exec timeout, process-group kill, output cap, concurrency semaphore, per-token rate limit | No cgroup/memory limits; no container sandbox for exec |
+| Compromised panel process | systemd hardening flags (`NoNewPrivileges`, `PrivateTmp`, `Protect*`) | Service runs as root; needs privilege separation |
+| Lost/corrupt state | Atomic writes + fsync, `redb` authoritative store, best-effort JSON mirrors, config backups on install | Undo snapshots are partial; backup/restore of panel state not automated |
+
+## MCP authorization pipeline
+
+1. **Global pause**: `mcp::require_mcp_auth` rejects everything when the operator pause switch is set.
+2. **Token verification**: bearer token must match an active (not revoked, not expired) token's hash; per-token sliding-window rate limit (default 120 req/min).
+3. **Principal**: `McpAuth` carries scopes, `require_approval`, preset/toolsets, and identity into the tool call.
+4. **Scope check**: `guard!`/`guard_tool!` verify the required scope (or `admin`) and that the tool is enabled by the token's preset/toolsets. Connection overrides can only narrow.
+5. **Approval**: gated tools call `approval_gate!` when the token requires approval — creates a pending record, waits up to the configured window for an operator decision, and issues a single-use pass bound to token + tool + payload digest (10-minute TTL). Denials/expiry fail closed.
+6. **Execution**: tool calls the same domain handlers as the UI; `run_command` additionally goes through the bounded runner and deny-list.
+7. **Audit**: mutating calls are appended to the activity log with token name and detail.
+
+## Hard deny-listed commands (MCP `run_command`)
+
+Refused before spawn, regardless of approval state. The list targets unrecoverable operations: deleting the filesystem root or critical system directories, formatting/raw-writing block devices, fork bombs, `dd` to block devices, recursive `chmod`/`chown` on `/`, mass-killing all processes, and host power-state commands. See `mcp/exec.rs::blocked_reason` and its unit tests. This is defense-in-depth, not a sandbox.
+
+## Reporting
+
+Do not open public issues for vulnerabilities. Email the maintainer listed in the repository profile or use GitHub private vulnerability reporting. Include reproduction steps and impact; expect an acknowledgement within 72 hours.

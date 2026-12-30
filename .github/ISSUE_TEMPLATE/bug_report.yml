@@ -1,5 +1,5 @@
 name: Bug report
-description: Something in Carbon Panel isn't working as expected
+description: Something in Carbon isn't working as expected
 title: "[bug] "
 labels: ["type:bug", "status:needs-triage"]
 body:
@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         Thanks for reporting a bug. Please include enough detail to reproduce it.
-        If this is a security issue, do **not** open a public issue.
+        If this is a security issue, do **not** open a public issue — see SECURITY.md.
   - type: textarea
     id: what-happened
     attributes:
@@ -26,8 +26,8 @@ body:
     attributes:
       label: Steps to reproduce
       placeholder: |
-        1. Go to ...
-        2. Click ...
+        1. Install / command run
+        2. Click / tool call
         3. See error
     validations:
       required: true
@@ -37,24 +37,16 @@ body:
       label: Area
       multiple: true
       options:
-        - Dashboard / telemetry
+        - Agent pairing / MCP tokens
+        - MCP tools / approvals / exec safety
+        - Deployments / golden path
         - Containers / Docker
-        - App Store
-        - Sites / TLS / certificates
-        - Domains / Cloudflare Tunnels
         - Databases
-        - Deployments
-        - Files
-        - Backups
-        - Terminal
-        - Processes / services / logs
-        - Network / firewall
-        - Packages / power
-        - Cron / SSH keys
+        - Sites / TLS / DNS / Tunnels
+        - Backups / undo
         - Auth / 2FA / access
-        - AI Agents (MCP)
-        - Hardware / ARM / UNO Q
         - UI
+        - Installer / packaging
         - Docs
     validations:
       required: true
@@ -63,19 +55,18 @@ body:
     attributes:
       label: Platform
       options:
-        - Linux x86_64 (AMD64)
-        - Linux aarch64 (ARM64)
-        - Arduino UNO Q
-        - Other ARM board
+        - Ubuntu 24.04 x86_64
+        - Ubuntu 24.04 arm64
+        - Ubuntu 22.04 x86_64
+        - Ubuntu 22.04 arm64
         - Other
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: Carbon Panel version
-      description: Output of `carbon --version`, or the commit SHA.
-      placeholder: "carbon 2.0.0"
+      label: Carbon version
+      description: Output of `carbon version`, or the commit SHA.
   - type: textarea
     id: logs
     attributes:

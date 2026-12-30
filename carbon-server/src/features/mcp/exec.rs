@@ -59,6 +59,9 @@ pub async fn run(limits: ExecLimits, req: ExecRequest<'_>) -> Result<ExecOutcome
     if command.len() > MAX_COMMAND_LEN {
         return Err("command is too long".into());
     }
+    if let Some(reason) = blocked_reason(command) {
+        return Err(format!("command refused by safety deny-list: {reason}"));
+    }
 
     let cwd = Path::new(req.cwd);
     if !cwd.is_absolute() || !is_safe_path(cwd) {
@@ -171,6 +174,200 @@ async fn join_capped(task: tokio::task::JoinHandle<(String, bool)>) -> (String, 
     }
 }
 
+/// Hard deny-list for unrecoverable shell commands. Checked before spawn and
+/// independent of operator approval: some mistakes must never be executable
+/// by an automated agent, no matter what token it holds.
+///
+/// This is defense-in-depth, not a sandbox. It deliberately targets only
+/// clearly catastrophic operations and avoids broad patterns that would block
+/// ordinary development work.
+pub fn blocked_reason(command: &str) -> Option<&'static str> {
+    let lower = command.to_ascii_lowercase();
+    // Collapse runs of whitespace so trivial spacing changes cannot slip past.
+    let norm: String = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    // Fork bomb variants: strip spaces entirely and look for the classic shape.
+    let compact: String = norm.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.contains(":(){:|:&};:") || compact.contains("(){:|:&};:") {
+        return Some("fork bomb pattern");
+    }
+
+    for segment in split_shell_segments(&norm) {
+        let seg = segment.strip_prefix("sudo ").unwrap_or(segment).trim();
+        if seg.is_empty() {
+            continue;
+        }
+        let first = seg.split_whitespace().next().unwrap_or("");
+        let args: Vec<&str> = seg.split_whitespace().collect();
+
+        // Filesystem formatting / partition table destruction.
+        if first.starts_with("mkfs")
+            || first == "wipefs"
+            || first == "blkdiscard"
+            || ((first == "fdisk" || first == "parted" || first == "sgdisk" || first == "sfdisk")
+                && args.iter().any(|a| a.starts_with("/dev/")))
+        {
+            return Some("formatting or repartitioning a block device");
+        }
+        if first == "shred" && args.iter().any(|a| a.starts_with("/dev/")) {
+            return Some("shredding a device");
+        }
+
+        // Raw writes to block devices via dd.
+        if first == "dd" {
+            if let Some(target) = args.iter().find_map(|a| a.strip_prefix("of=")) {
+                if is_block_device(target) {
+                    return Some("raw write to a block device");
+                }
+            }
+        }
+
+        // Shell redirect into a block device (e.g. `cat x > /dev/sda`).
+        if contains_block_device_redirect(seg) {
+            return Some("shell redirect to a block device");
+        }
+
+        // Destructive recursive rm against root or system directories.
+        if first == "rm" {
+            let long_recursive = args.contains(&"--recursive");
+            let long_force = args.contains(&"--force");
+            let mut short_recursive = false;
+            let mut short_force = false;
+            for a in args.iter().skip(1) {
+                if a.starts_with("--") {
+                    continue;
+                }
+                if let Some(flags) = a.strip_prefix('-') {
+                    if flags.contains('r') {
+                        short_recursive = true;
+                    }
+                    if flags.contains('f') {
+                        short_force = true;
+                    }
+                }
+            }
+            let recursive = long_recursive || short_recursive;
+            let force = long_force || short_force;
+            if recursive && force {
+                let targets_root = args.iter().skip(1).any(|a| {
+                    let t = a.trim_end_matches('/');
+                    t.is_empty()
+                        || t == "*"
+                        || t == "/*"
+                        || matches!(
+                            t,
+                            "/etc"
+                                | "/usr"
+                                | "/bin"
+                                | "/sbin"
+                                | "/lib"
+                                | "/lib64"
+                                | "/boot"
+                                | "/dev"
+                                | "/proc"
+                                | "/sys"
+                                | "/var"
+                                | "/home"
+                                | "/root"
+                                | "/srv"
+                                | "/opt"
+                        ) && a.starts_with('/')
+                });
+                if targets_root || args.contains(&"--no-preserve-root") {
+                    return Some("recursive force-delete of root or a system directory");
+                }
+            }
+        }
+
+        // Recursive permission/ownership clobbering of the whole filesystem.
+        if (first == "chmod" || first == "chown")
+            && (args.contains(&"-r") || args.contains(&"--recursive"))
+        {
+            let hits_root = args
+                .iter()
+                .skip(1)
+                .any(|a| *a == "/" || *a == "/*" || a.trim_end_matches('/').is_empty());
+            if hits_root {
+                return Some("recursive permission change on root");
+            }
+        }
+
+        // Host power-state changes.
+        if matches!(
+            first,
+            "shutdown" | "reboot" | "poweroff" | "halt" | "telinit"
+        ) {
+            return Some("host power-state change");
+        }
+        if first == "init"
+            && args
+                .get(1)
+                .is_some_and(|a| *a == "0" || *a == "6" || *a == "1")
+        {
+            return Some("host power-state change");
+        }
+        if first == "systemctl"
+            && args.get(1).is_some_and(|a| {
+                matches!(*a, "reboot" | "poweroff" | "halt" | "kexec" | "soft-reboot")
+            })
+        {
+            return Some("host power-state change");
+        }
+
+        // Kill everything.
+        if first == "kill"
+            && args.contains(&"-1")
+            && args.iter().any(|a| *a == "-9" || *a == "-kill")
+        {
+            return Some("mass process kill");
+        }
+        if first == "killall5" {
+            return Some("mass process kill");
+        }
+    }
+
+    None
+}
+
+/// Split a shell command on control operators so each simple command can be
+/// inspected on its own.
+fn split_shell_segments(cmd: &str) -> Vec<&str> {
+    cmd.split([';', '\n', '&', '|'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn is_block_device(path: &str) -> bool {
+    path.starts_with("/dev/sd")
+        || path.starts_with("/dev/nvme")
+        || path.starts_with("/dev/vd")
+        || path.starts_with("/dev/hd")
+        || path.starts_with("/dev/xvd")
+        || path.starts_with("/dev/mmcblk")
+        || path.starts_with("/dev/disk/")
+        || path.starts_with("/dev/mapper/")
+        || path == "/dev/mem"
+        || path == "/dev/kmem"
+}
+
+fn contains_block_device_redirect(seg: &str) -> bool {
+    // Look for `>` or `of=` followed by a block-device path.
+    let bytes = seg.as_bytes();
+    for (i, _) in bytes.iter().enumerate() {
+        if bytes[i] == b'>' {
+            let rest = seg[i + 1..].trim_start_matches(['>', '&', '|', ' ']);
+            let target = rest.split_whitespace().next().unwrap_or("");
+            if is_block_device(target) {
+                return true;
+            }
+        }
+    }
+    seg.split_whitespace()
+        .filter_map(|a| a.strip_prefix("of="))
+        .any(is_block_device)
+}
+
 #[cfg(unix)]
 fn kill_group(pid: Option<u32>) {
     if let Some(pid) = pid {
@@ -193,6 +390,56 @@ mod tests {
             timeout: Duration::from_secs(5),
             max_timeout: Duration::from_secs(30),
             max_output_bytes: 4096,
+        }
+    }
+
+    #[test]
+    fn deny_list_blocks_catastrophic_commands() {
+        for cmd in [
+            "rm -rf /",
+            "rm -rf /*",
+            "rm -fr /etc",
+            "sudo rm -r -f --no-preserve-root /",
+            "mkfs.ext4 /dev/sda1",
+            "wipefs -a /dev/sdb",
+            "dd if=/dev/zero of=/dev/sda bs=1M",
+            "cat /dev/zero > /dev/nvme0n1",
+            ":(){ :|:& };:",
+            "shutdown -h now",
+            "reboot",
+            "systemctl poweroff",
+            "chmod -R 777 /",
+            "kill -9 -1",
+            "echo hi && rm -rf /",
+        ] {
+            assert!(
+                blocked_reason(cmd).is_some(),
+                "expected command to be blocked: {cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn deny_list_allows_normal_dev_commands() {
+        for cmd in [
+            "ls -la",
+            "echo hello",
+            "rm -rf ./node_modules",
+            "rm -rf /tmp/build-output",
+            "rm -f /tmp/x",
+            "docker compose up -d",
+            "git status && git pull",
+            "chmod 755 ./deploy.sh",
+            "git commit -m 'fix reboot handling'",
+            "dd if=/dev/zero of=/tmp/test.img bs=1M count=1",
+            "cat /etc/os-release",
+            "systemctl restart carbon",
+        ] {
+            assert!(
+                blocked_reason(cmd).is_none(),
+                "expected command to be allowed: {cmd} (got {:?})",
+                blocked_reason(cmd)
+            );
         }
     }
 

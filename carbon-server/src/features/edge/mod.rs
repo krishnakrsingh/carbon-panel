@@ -1,4 +1,4 @@
-//! Feature `edge` (Phase-1 move; layering split in Phase 3 — see docs/planning/FILE_MAP.md).
+//! Feature `edge`: Nginx vhosts, ACME/TLS, DNS, Cloudflare, tunnels.
 
 pub mod acme;
 mod acme_handlers;
