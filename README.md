@@ -92,6 +92,7 @@ What we are **explicitly not** doing anymore: chasing feature parity with full h
 ## Docs
 
 - [Product & positioning](docs/PRODUCT.md)
+- [Status: goal, path, what's left](docs/STATUS.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Security model](docs/SECURITY.md)

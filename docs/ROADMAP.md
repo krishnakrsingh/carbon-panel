@@ -1,6 +1,8 @@
 # Roadmap
 
-Principle: **validation beats features.** Every phase ends with an observable, testable outcome — not a LOC metric.
+Principle: **validation beats features.** Every phase ends with an observable, testable outcome - not a LOC metric.
+
+_See `docs/STATUS.md` for the current snapshot (what is done, what is left, the safety-moat target, decisions, and next steps) and `docs/VERIFICATION.md` for dated evidence._
 
 ## Phase 0 — Reset (done in v3.0)
 

@@ -34,6 +34,14 @@ Today the service runs with root-equivalent host access (Docker socket, systemd,
 
 Refused before spawn, regardless of approval state. The list targets unrecoverable operations: deleting the filesystem root or critical system directories, formatting/raw-writing block devices, fork bombs, `dd` to block devices, recursive `chmod`/`chown` on `/`, mass-killing all processes, and host power-state commands. See `mcp/exec.rs::blocked_reason` and its unit tests. This is defense-in-depth, not a sandbox.
 
+## Target safety moat (Phase 2)
+
+What we are building toward, in three concentric controls (see `docs/STATUS.md` and `docs/ROADMAP.md`):
+
+- **Prevent** - privilege separation (unprivileged `carbon` service + narrow privileged helper for Docker/systemd/nginx/apt), per-token workspace root on `run_command`, extended hard deny-list (block-device redirects, `chmod -R 777 /`, `kill -9 -1`, privilege escalation), optional container/namespace exec sandbox.
+- **Pause** - in-turn operator approvals bound to token + tool + payload digest + expiry, exportable audit trail, logged denied/failed attempts, global kill switch.
+- **Recover** - real undo: snapshot container definitions, named volumes, DB dumps, and nginx config before mutating deploy/DB/site operations; restore verified by an automated test in the nightly run. Today's structural undo (`launch_app` removes containers/volume/site/policy/pipeline) and `restore_db_backup` are the first pieces of this, not the whole thing.
+
 ## Reporting
 
 Do not open public issues for vulnerabilities. Email the maintainer listed in the repository profile or use GitHub private vulnerability reporting. Include reproduction steps and impact; expect an acknowledgement within 72 hours.

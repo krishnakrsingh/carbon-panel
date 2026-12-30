@@ -1,0 +1,125 @@
+# Status — goal, path, and what's left
+
+_Last updated: 2026-12-31. This is the working snapshot; `docs/ROADMAP.md` is the checklist and `docs/VERIFICATION.md` is the dated evidence log._
+
+## Goal
+
+**Carbon Panel is the safe MCP control plane that lets a coding agent operate a real Ubuntu VPS** — deploy a repo with its database, TLS, and backups, then roll it back — without being able to wreck the host, with an operator who can see, approve, and undo everything.
+
+The wedge is **agent safety on a real server**, not hosting-panel breadth. Coding agents (Claude Code, Codex, OpenCode, Cursor) can write an app in minutes and then destroy a VPS in seconds. Carbon's bet: the hard problem is letting an agent act on real infrastructure while keeping the operator in control and every change reversible.
+
+**What we are not doing:** competing with Coolify/Dokploy/Portainer/CasaOS on feature breadth, WordPress/site builders, long-tail integrations, multi-tenant hosting, Kubernetes. See `docs/PRODUCT.md` non-goals.
+
+## The path (validation beats features)
+
+| Phase | Outcome | State | Rough progress |
+| --- | --- | --- | --- |
+| **0 — Reset** | Fresh focus, honest docs, real smoke test, no metric ratchets | **Done** | 100% |
+| **1 — Prove the golden path** | Agent deploys repo + DB + TLS + backups + rollback on a fresh Ubuntu VPS, reliably, nightly | **In progress — blocked on first live run** | ~60% |
+| **2 — Safety moat** | A compromised/hallucinating agent cannot trivially destroy the host; operator can undo it | **Ahead — mostly not started** | ~15% |
+| **3 — Agent UX** | Pairing and golden path feel effortless from any coding agent | **Ahead** | ~20% |
+| **4 — Distribution** | Signed releases, real users, demo, launch | **Ahead** | ~10% |
+
+Overall: roughly **30–35% of roadmap items**, but the core wedge (MCP control plane + approvals + audit + launch/undo) exists and the golden-path blockers found by inspection are fixed. The next gate is real-world proof, not more code.
+
+## What is done (commits `c85cd03`, `84c437c` on `main`)
+
+### Phase 0 — Reset
+- Deleted old trackers/planning/ceremony docs and architecture-metric CI ratchets; wrote fresh `README.md`, `docs/{PRODUCT,ROADMAP,ARCHITECTURE,SECURITY,OPERATIONS,DEVELOPMENT,VERIFICATION,STATUS}.md`, root `SECURITY.md`, server/UI READMEs.
+- Hard deny-list for catastrophic MCP `run_command` commands (checked before spawn, tested: 15 blocked cases, 12 allowed cases).
+- Removed dead `TokenPolicy` + never-wired CIDR helper.
+- Agent console first in UI nav; UI title + starter prompt aligned with the wedge.
+- Version 3.0.0 everywhere.
+- Repeatable binary end-to-end smoke `scripts/golden_path.py` in CI (124 tools registered, observer preset 18 tools, MCP handshake/tool call, token revoke → 401).
+
+### Phase 1 — Golden-path blockers found by code inspection and fixed
+1. **App could not reach its database:** `launch_app` injected `DATABASE_URL=...@127.0.0.1:<port>/<db>`, which inside an app container is the app itself. Fix: shared user-defined Docker network `carbon-apps`; DB containers attached; Dockerfile targets run with `--network carbon-apps`; compose targets get a generated override placing the project's `default` network on `carbon-apps`; injected URL uses the DB container hostname (`carbon-db-<app>`).
+2. **DB volume mounted at wrong path:** always `/data`. Fix: `DbSpec.data_dir` per engine — Postgres `/var/lib/postgresql/data`, MariaDB/MySQL `/var/lib/mysql`, Redis `/data`, MongoDB `/data/db`.
+3. **`undo_change` left infrastructure running:** added `UndoStep::RemoveContainer` and `UndoStep::RemoveVolume`. Launch undo (reverse replay) now removes the app container (`carbon-<pipeline_id>`), DB container, DB named volume, nginx site, backup policy, DNS/webhook/tunnel entries, and pipeline record.
+4. **No way to restore a DB backup:** refactored a shared `restore_database_from_bytes`, added `POST /api/backups/{name}/restore-db`, and MCP tool `restore_db_backup` (scope `deploy`, approval-gated, added to `backups` toolset and `launchpad` preset; still snapshots the current DB first).
+5. **Fresh hosts lacked runtime deps:** `packaging/install.sh` now installs `docker.io nginx git curl openssl ca-certificates` when missing and enables `docker`/`nginx`.
+
+### Phase 1 — Real-VPS nightly runner (written, not yet executed)
+- `scripts/vps_golden_path.py`: on a disposable Ubuntu host as root, installs/ensures deps, serves a fixture Node app from a bare git repo over HTTPS (self-signed), runs `carbon init` + `serve`, logs in, mints a `launchpad` token, and via MCP runs:
+  `launch_app` (clone → build → Postgres on `carbon-apps` → Nginx direct publish → real Let's Encrypt HTTP-01 on `<ip-dashed>.sslip.io` or `--domain` → daily DB backup policy → composite undo) → verify HTTPS response → verify DB resolves and accepts connections from `carbon-apps` → seed a row → `create_backup` → mutate row → `restore_db_backup` → verify original row → `undo_change` → assert app/DB containers, DB volume, site, backup policy, and deploy pipeline are gone.
+- `.github/workflows/nightly-vps.yml`: nightly (`17 3 * * *`) + manual. When repo secret `HCLOUD_TOKEN` is set, provisions a disposable Hetzner Ubuntu 24.04 server, builds the Linux binary with embedded UI, uploads binary + scripts, runs the validator, dumps the server log on failure, and always destroys server + SSH key. Skips cleanly without the secret. Optional vars: `HCLOUD_SERVER_TYPE` (default `cx22`), `HCLOUD_LOCATION` (default `fsn1`), `CERT_DOMAIN`.
+- `scripts/golden_path.py` extended with a reusable `McpClient` and structured tool-payload parsing, shared by the VPS runner.
+
+### Verified locally (not on a VPS)
+- `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (208 passed), `cargo build --locked`.
+- `python scripts/golden_path.py` green; fixture HTTPS git server `git ls-remote`/`git clone` verified; UI 7 tests + build green; workflow YAML parses.
+- **Not run locally:** Docker-dependent paths (no daemon), `bash -n` on installer (no bash; covered by CI), and — most importantly — **any live VPS run**.
+
+## What's left
+
+### Phase 1 — the only thing that matters right now
+
+- [ ] **Run on a live VPS — immediate gate.** Needs repo secret `HCLOUD_TOKEN` (or run `scripts/vps_golden_path.py` once on a disposable Ubuntu box). Everything below in Phase 1 is blocked on the first run.
+- [ ] **Fix whatever the live run exposes** (build/registry timing, sslip.io/ACME rate limits, permissions, health-check timing, pipeline status semantics, etc.).
+- [ ] **14 consecutive green nights** on the nightly workflow. No feature work before that holds.
+- [ ] **Real Let's Encrypt TLS, backup → mutate → restore, and rollback proven on a real domain/host** (not just written in the script).
+- [ ] **Restrict templates to the 3 golden-path stacks:** Node/Next.js + Postgres, static site/SPA behind Nginx + TLS, generic Dockerfile. Everything else "supported if it works".
+- [ ] **`launch_app` dry-run output matches what actually executes** (same ordered steps, network/volume/URL changes, warnings, side effects).
+- [ ] **60-second demo video** from a real VPS with zero manual steps outside install + pairing.
+- [ ] Record each release in `docs/VERIFICATION.md` with date, host details, and command output summary.
+
+**Exit criteria:** live demo from a fresh VPS; an agent deploys repo + DB + TLS + backups, restores, and rolls back with only install + pairing done by a human.
+
+### Phase 2 — safety moat (the real differentiator, barely started)
+
+This is what makes Carbon hard to copy and safe to hand a real server.
+
+- [ ] **Privilege separation:** unprivileged `carbon` service user + narrow privileged helper (or systemd-run/polkit-style helper) for Docker/systemd/nginx/apt actions. Remove `User=root` from the default unit where feasible.
+- [ ] **Exec sandboxing:** per-token workspace root enforced on `run_command`; extend deny-list with tests for redirects to block devices, `chmod -R 777 /`, `kill -9 -1`, privilege-escalation patterns; optional container/namespace sandbox mode (`CARBON_MCP_EXEC_SANDBOX=container`).
+- [ ] **Real undo:** snapshot container definitions + named volumes + DB dump + nginx config before mutating deploy/DB/site operations; restore verified by automated test (beyond today's structural undo).
+- [ ] **Secrets at rest:** encrypt stored deploy/DB/Cloudflare/OAuth credentials with a key derived from operator passphrase or key file; document rotation.
+- [ ] **Approval hardening:** bind approvals to token + tool + payload digest + expiry (currently partly in place); exportable audit trail; log denied/failed attempts.
+- [ ] **Full security review:** checklist across all 124 MCP tools — shell interpolation, path handling, SSRF in outbound fetch tools, token scoping edge cases; publish results in `docs/SECURITY.md`.
+- [ ] **Rate limits and body-size caps** verified on all public routes.
+
+**Exit criteria:** external/self-audit with no unresolved high/critical issues; undo/restore test green in nightly.
+
+**Moat model (target end state):** three concentric controls — *prevent* (scopes, presets, privilege separation, deny-list, sandboxed exec), *pause* (in-turn operator approval bound to exact payload, global kill switch, audit), *recover* (forensic snapshots of containers/volumes/DB/nginx, restore proven in CI). No competing panel builds its API around an untrusted agent; that is the defensible position.
+
+### Phase 3 — agent UX
+
+- [ ] **`carbon pair` one-liner tested against Claude Code, Codex, OpenCode, and Cursor** (mint scoped token, merge MCP config, verify connection).
+- [ ] **`launchpad` preset polish** (currently 23 tools, limit ≤25): clear descriptions, consistent error messages, every golden-path step covered.
+- [ ] **`dry_run` on every mutating tool where meaningful.**
+- [ ] **Golden-path runbook injected as an MCP prompt/resource** with the exact recipe.
+- [ ] **Mobile-usable approval UI** (push/notification when approval is pending).
+- [ ] **Hide/remove frozen features from navigation** so the product reads as one coherent thing.
+
+**Exit criteria:** a developer with no Carbon knowledge pairs an agent and ships the demo in under 10 minutes.
+
+### Phase 4 — distribution (ongoing)
+
+- [ ] **Signed GitHub release binaries (x86_64 + arm64)** with checksums; installer fetches releases without source fallback by default.
+- [ ] **Design partner program:** onboard 5 real users, publish anonymized learnings.
+- [ ] **Demo video + launch post** ("give your agent a server").
+- [ ] **Public issue templates** scoped to the golden path and safety.
+
+## Decisions made (carry these forward)
+
+- **Wedge:** safe sandbox/control plane for coding agents on a real VPS. MCP + approvals/undo/guardrails is the product; the UI is the operator/audit console.
+- **Validation beats features:** no feature work until 14 consecutive green nightly runs on the golden path.
+- **Golden path** = `launch_app` (repo + Postgres + domain/SSL + daily backups) → backup → restore → `undo_change` rollback on real Ubuntu 22.04/24.04.
+- **Primary stacks:** Node/Next + Postgres, static/SPA + Nginx/TLS, generic Dockerfile.
+- **DB networking:** apps and DBs join `carbon-apps`; app env uses DB container hostname; host tooling still uses loopback-binding port.
+- **DB backup restore is explicit** via `create_backup` (`db:<container_id>:<db_name>`) + `restore_db_backup`; launch undo removes infrastructure but does not snapshot DB contents (real data undo is Phase 2).
+- **Frozen features get no new work** and are not part of the pitch.
+- **Do not push without asking.**
+
+## Immediate next steps
+
+1. Add **`HCLOUD_TOKEN`** repo secret (and optionally `CERT_DOMAIN`) and trigger `.github/workflows/nightly-vps.yml` manually; alternatively run `scripts/vps_golden_path.py` once on any disposable Ubuntu 24.04 box.
+2. Fix whatever the first live run exposes; log it in `docs/VERIFICATION.md` and `docs/STATUS.md`.
+3. Hold Phase 1 until 14 consecutive green nights, then start Phase 2 in this order: privilege separation → real undo snapshots → secrets at rest → exec sandboxing/deny-list expansion → approval hardening/audit export → security review + rate limits.
+4. Then Phase 3 pairing/UX and Phase 4 signed releases + design partners + demo.
+
+## Open risks / questions
+
+- The nightly runner and the five fixes above are **untested on a live host**; expect the first run to surface real-world issues (image pulls, ACME reachability/rate limits, Nginx/SSL wiring, pipeline status timing).
+- `sslip.io` may be unreliable or blocked; a controlled `CERT_DOMAIN` is the fallback.
+- Docker daemon is unavailable locally, so Docker-path integration tests only run on CI/VPS.
+- Whether unprivileged service + helper is feasible for every Docker/nginx/systemd action without widening the privileged helper too much — to be designed in Phase 2.
