@@ -205,6 +205,16 @@ def main() -> int:
     ap.add_argument("--domain", default=os.environ.get("CERT_DOMAIN", ""))
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--keep-log", action="store_true")
+    ap.add_argument(
+        "--keep-resources",
+        action="store_true",
+        help="debugging: on exit skip undo/container cleanup and leave nginx site intact",
+    )
+    ap.add_argument(
+        "--local",
+        action="store_true",
+        help="local/WSL mode: no public IP assumption, HTTP-only publish (no Let's Encrypt)",
+    )
     args = ap.parse_args()
 
     if os.name != "posix" or os.geteuid() != 0:
@@ -216,10 +226,15 @@ def main() -> int:
 
     ensure_prerequisites()
     domain = args.domain.strip().lower()
-    if not domain:
-        ip = public_ipv4()
-        domain = ip.replace(".", "-") + ".sslip.io"
-    print(f"domain: {domain}")
+    if args.local:
+        if not domain:
+            domain = "golden.carbon.test"
+        print(f"domain: {domain} (local mode: HTTP-only, no ACME)")
+    else:
+        if not domain:
+            ip = public_ipv4()
+            domain = ip.replace(".", "-") + ".sslip.io"
+        print(f"domain: {domain}")
     cert_ok = False
 
     root = Path(tempfile.mkdtemp(prefix="carbon-vps-golden-"))
@@ -371,8 +386,8 @@ def main() -> int:
                     "name": APP,
                     "domain": domain,
                     "database": "postgres",
-                    "ssl": True,
-                    "ssl_challenge": "http-01",
+                    "ssl": not args.local,
+                    **({"ssl_challenge": "http-01"} if not args.local else {}),
                     "daily_backup": True,
                     "backup_retention": 3,
                     "port": 3000,
@@ -391,19 +406,50 @@ def main() -> int:
         for line in launch.get("warnings", []) or []:
             print(f"  warn: {line}")
         check(launch.get("deploy_status") == "success", f"deploy status = {launch.get('deploy_status')}")
-        check(launch.get("ssl_status") == "active", f"Let's Encrypt TLS issued ({launch.get('ssl_status')})")
-        cert_ok = launch.get("ssl_status") == "active"
-        check(not launch.get("warnings"), "launch completed without warnings")
+        if args.local:
+            check(
+                launch.get("ssl_status") == "skipped",
+                f"local launch skipped TLS ({launch.get('ssl_status')})",
+            )
+            cert_ok = False
+        else:
+            check(launch.get("ssl_status") == "active", f"Let's Encrypt TLS issued ({launch.get('ssl_status')})")
+            cert_ok = launch.get("ssl_status") == "active"
+        warnings = launch.get("warnings") or []
+        if args.local:
+            # A dev machine may already have Postgres/Redis on the default port;
+            # launch_app falls back to a free loopback port and warns about it.
+            warnings = [w for w in warnings if "was busy; binding" not in str(w)]
+        check(not warnings, "launch completed without warnings")
         db = launch.get("database") or {}
         check(db.get("container") == f"carbon-db-{APP}", f"database container = {db.get('container')}")
         check(launch.get("backup_policy_id"), "daily backup policy scheduled")
         check(undo_id, "composite undo snapshot recorded")
 
-        print("[5/7] verify app over HTTPS + DB reachable on shared network")
-        body = sh(
-            ["curl", "-fsS", "--max-time", "30", f"https://{domain}/"], timeout=60
-        ).stdout
-        check("carbon-golden-ok" in body, "app answers over HTTPS with a trusted cert")
+        print("[5/7] verify app over nginx + DB reachable on shared network")
+        # nginx reload is asynchronous; retry briefly so a worker swap cannot
+        # race the first request (especially in local HTTP-only mode).
+        body = ""
+        for _ in range(20):
+            try:
+                if args.local:
+                    body = sh(
+                        ["curl", "-fsS", "--max-time", "10", "-H", f"Host: {domain}", "http://127.0.0.1/"],
+                        timeout=30,
+                    ).stdout
+                else:
+                    body = sh(
+                        ["curl", "-fsS", "--max-time", "10", f"https://{domain}/"], timeout=30
+                    ).stdout
+            except CheckError:
+                body = ""
+            if "carbon-golden-ok" in body:
+                break
+            time.sleep(0.5)
+        if args.local:
+            check("carbon-golden-ok" in body, "app answers over nginx with Host header (local mode)")
+        else:
+            check("carbon-golden-ok" in body, "app answers over HTTPS with a trusted cert")
         app_ct = f"carbon-{pipeline_id}"
         state = sh(["docker", "inspect", "-f", "{{.State.Running}}", app_ct], timeout=30).stdout.strip()
         check(state == "true", f"app container {app_ct} is running")
@@ -498,27 +544,42 @@ def main() -> int:
         pipelines = tool_payload(mcp.call_tool("list_deploy_pipelines", {}))
         pip_list = pipelines.get("pipelines", pipelines) if isinstance(pipelines, dict) else pipelines
         check(not pip_list, "deploy pipelines list is empty after rollback")
-        try:
-            with urllib.request.urlopen(f"https://{domain}/", timeout=15) as r:
-                still = r.read().decode(errors="replace")
-        except Exception:
-            still = ""
+        still = ""
+        for _ in range(10):
+            try:
+                if args.local:
+                    still = sh(
+                        ["curl", "-fsS", "--max-time", "5", "-H", f"Host: {domain}", "http://127.0.0.1/"],
+                        timeout=15,
+                    ).stdout
+                else:
+                    with urllib.request.urlopen(f"https://{domain}/", timeout=10) as r:
+                        still = r.read().decode(errors="replace")
+            except Exception:
+                still = ""
+            if "carbon-golden-ok" not in still:
+                break
+            time.sleep(0.5)
         check("carbon-golden-ok" not in still, "site no longer serves the app")
 
-        print("\nVPS GOLDEN PATH OK")
-        print(f"  app: {APP} | domain: {domain} | tls: {'verified' if cert_ok else 'not verified'}")
+        print("\nVPS GOLDEN PATH OK" + (" (local mode)" if args.local else ""))
+        print(
+            f"  app: {APP} | domain: {domain} | tls: "
+            f"{'verified' if cert_ok else ('skipped (local)' if args.local else 'not verified')}"
+        )
         return 0
     finally:
         if proc is not None and proc.poll() is None:
-            if mcp is not None and undo_id and not rolled_back:
-                try:
-                    mcp.call_tool("undo_change", {"id": undo_id}, timeout=180)
-                except Exception as e:
-                    print(f"cleanup: undo failed: {e}", file=sys.stderr)
-            # Best-effort force cleanup of anything the launch left behind.
-            for cname in [f"carbon-db-{APP}"] + ([f"carbon-{pipeline_id}"] if pipeline_id else []):
-                run_cmd(["docker", "rm", "-f", cname])
-            run_cmd(["docker", "volume", "rm", f"carbon_{APP}_postgres_data"])
+            if not args.keep_resources:
+                if mcp is not None and undo_id and not rolled_back:
+                    try:
+                        mcp.call_tool("undo_change", {"id": undo_id}, timeout=180)
+                    except Exception as e:
+                        print(f"cleanup: undo failed: {e}", file=sys.stderr)
+                # Best-effort force cleanup of anything the launch left behind.
+                for cname in [f"carbon-db-{APP}"] + ([f"carbon-{pipeline_id}"] if pipeline_id else []):
+                    run_cmd(["docker", "rm", "-f", cname])
+                run_cmd(["docker", "volume", "rm", f"carbon_{APP}_postgres_data"])
             proc.terminate()
             try:
                 proc.wait(timeout=10)

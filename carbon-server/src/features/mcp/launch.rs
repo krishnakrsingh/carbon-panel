@@ -9,7 +9,7 @@ use axum::{body::to_bytes, response::IntoResponse, Json as AxumJson};
 use serde_json::{json, Value};
 
 pub use super::launch_plan::{approval_summary, build_launch_plan, LaunchAppInput};
-use super::launch_plan::{db_env_and_url, db_name_for_app, resolve_db_spec};
+use super::launch_plan::{choose_host_port, db_env_and_url, db_name_for_app, resolve_db_spec};
 use super::undo::{record_composite, UndoStep};
 use super::McpState;
 use crate::features::identity::auth::{random_hex, ExposureMode};
@@ -119,13 +119,20 @@ pub async fn execute_launch(state: &McpState, input: LaunchAppInput) -> Result<V
         }
         let (ct_env, conn_url) = db_env_and_url(&spec, &db_name, &password, &ct_name);
         let db_volume = format!("carbon_{app_name}_{}_data", spec.engine);
+        let host_port = choose_host_port(spec.default_host_port);
+        if host_port != spec.default_host_port {
+            warnings.push(format!(
+                "host port {} was busy; binding {} to 127.0.0.1:{} instead",
+                spec.default_host_port, ct_name, host_port
+            ));
+        }
         let (ok, ct_resp) = response_json(crate::features::containers::create_container(AxumJson(
             crate::features::containers::CreateContainerRequest {
                 name: ct_name.clone(),
                 image: spec.image.to_string(),
                 ports: Some(vec![format!(
                     "127.0.0.1:{}:{}",
-                    spec.default_host_port, spec.container_port
+                    host_port, spec.container_port
                 )]),
                 env: Some(ct_env),
                 volumes: Some(vec![format!("{db_volume}:{}", spec.data_dir)]),
@@ -183,7 +190,7 @@ pub async fn execute_launch(state: &McpState, input: LaunchAppInput) -> Result<V
                 "container_id": ct_id,
                 "database": db_name,
                 "env_key_injected": spec.env_key,
-                "bound": format!("127.0.0.1:{}", spec.default_host_port),
+                "bound": format!("127.0.0.1:{host_port}"),
             });
         } else {
             warnings.push(format!(

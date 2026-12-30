@@ -54,10 +54,12 @@ Overall: roughly **30–35% of roadmap items**, but the core wedge (MCP control 
 - **Extended hard deny-list** (`mcp/exec.rs::blocked_reason`): recursive `chmod`/`chown` targeting root or top-level system dirs (`-R`/`-r`/`--recursive`), setuid/setgid modes on absolute paths, writes to `/etc/sudoers*`, `/etc/ld.so.preload`, `/etc/passwd`, `/etc/shadow` (redirect, `tee`, `cp`/`mv`/`sed -i` etc., ignoring `2>/dev/null`), `mknod`, mass-kill variants (`kill -TERM/-HUP 1`, `pkill -1`), with expanded blocked/allowed test cases.
 - **Denied/failed attempts logged:** `call_tool` records activity `mcp.denied` (status `err`) when a tool is outside the token's active toolset/preset or the token lacks the required scope; approval blocks (denied/timeout/expired/pass failure) record `mcp.denied`; `run_command` refusals by deny-list/workspace root record `mcp.denied`; operator approval decisions record `mcp.approval.approved` / `mcp.approval.denied`.
 
-### Verified locally (not on a VPS)
-- `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (212 passed), `cargo build --locked`.
-- `python scripts/golden_path.py` green; fixture HTTPS git server `git ls-remote`/`git clone` verified; UI 7 tests + build green; workflow YAML parses.
-- **Not run locally:** Docker-dependent paths (no daemon), `bash -n` on installer (no bash; covered by CI), and - most importantly - **any live VPS run**.
+### Verified locally (not on a public VPS)
+- `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (213 passed on Windows, 216 passed on Linux), `cargo build --locked`.
+- `python scripts/golden_path.py` green; UI 7 tests + build green; workflow YAML parses.
+- **Full golden path passed on Ubuntu 24.04 in WSL2 with real Docker + Nginx in `--local` mode** (HTTP-only, TLS/ACME skipped): fixture HTTPS git -> `launch_app` (clone, build, Postgres on `carbon-apps`, Nginx site, daily backup policy, composite undo) -> Nginx fetch -> DB connectivity from `carbon-apps` -> seed -> `create_backup` -> mutate -> `restore_db_backup` -> original row restored -> `undo_change` removed containers, volume, site, policy, and pipeline. `bash -n packaging/install.sh` passes on Linux.
+- **Bugs this surfaced and fixed:** PostgreSQL restore now drops/recreates the target database first (previously failed with `relation already exists` on populated DBs); DB host port binding falls back to a free loopback port when the default (e.g. 5432) is busy; `.gitattributes` enforces LF for `*.sh`/`*.py` because Windows CRLF broke `bash -n packaging/install.sh`; validator retries briefly after Nginx reload.
+- **Not yet verified:** real public VPS run, Let's Encrypt HTTP-01/TLS issuance, Hetzner provisioning, and 14 consecutive green nights. No Docker-less caveats remain for the golden path itself.
 
 ## What's left
 

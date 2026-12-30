@@ -24,7 +24,8 @@ Outcome: an agent deploys a repo to a fresh Ubuntu VPS with DB + TLS + backups +
   - `undo_change` on a launch now removes the running app container, the DB container, and the DB named volume (previously left running/orphaned).
   - DB backup restore endpoint (`POST /api/backups/{name}/restore-db`) and MCP tool `restore_db_backup` so an agent can prove restore.
   - Installer installs runtime dependencies (`docker.io`, `nginx`, `git`, `curl`, `openssl`) on fresh hosts.
-- [ ] First green nightly run – requires `HCLOUD_TOKEN` secret (or `CERT_DOMAIN` override). The runner has not run against a live VPS yet; it is untested in CI until that secret is configured.
+- [x] Golden path proven end-to-end on Ubuntu 24.04 (WSL2, `--local` HTTP-only mode) with real Docker + Nginx: launch -> Nginx fetch -> DB network -> backup -> mutate -> restore -> `undo_change`; surfaced and fixed PostgreSQL restore into populated DB, busy default DB host port fallback, and CRLF installer script (`docs/VERIFICATION.md`).
+- [ ] First green nightly run - requires `HCLOUD_TOKEN` secret (or `CERT_DOMAIN` override). The runner has not run against a live public VPS yet; it is untested in CI until that secret is configured.
 - [ ] Fix everything that job uncovers. No feature work until 14 consecutive green nights.
 - [x] Restrict templates to 3 golden-path stacks (Next.js/Node + Postgres, static site + Nginx/TLS, generic Dockerfile) with tests.
 - [x] `launch_app` dry-run output matches what actually executes (status/url/network/DB container+volume+host+data_dir/backup policy+target/ordered steps/undo preview), with parity test.

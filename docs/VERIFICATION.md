@@ -2,6 +2,32 @@
 
 Honest, dated record of what has actually been run and what has not. Update this file with every release and every nightly run.
 
+## 2026-12-31 - Golden path proven end-to-end on Ubuntu 24.04 (WSL2, local mode)
+
+Environment: Windows 11 host running WSL2 `Ubuntu-24.04` (Ubuntu 24.04.5 LTS, systemd, root) with native `docker.io` 29.1.3 and `nginx` 1.24.0. No public IP/domain, so TLS/ACME was skipped (`--local`); everything else ran against the real Linux binary (`rust:1-bookworm` build, embedded UI), Docker daemon, and Nginx.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Server tests on Linux | `cargo test --locked` in `rust:1-bookworm` container | 216 passed, 0 failed |
+| Full VPS golden path (local mode) | `python3 scripts/vps_golden_path.py --binary ... --local` | **pass** |
+| Installer syntax on Linux | `bash -n packaging/install.sh` | pass (after LF fix below) |
+| Local binary smoke | `python scripts/golden_path.py` | pass |
+| Windows checks | fmt, clippy `-D warnings`, `cargo test --locked`, build, UI tests/build | pass (213 tests, UI 7 tests) |
+
+End-to-end steps that passed on Ubuntu 24.04 with real Docker and Nginx: fixture repo over HTTPS git -> `carbon init` + `serve` -> operator login + launchpad token -> MCP `launch_app` (clone, `docker build`, Postgres 16 container on `carbon-apps`, Nginx direct site, daily backup policy, composite undo snapshot) -> app fetched through Nginx with `Host` header -> DB resolves and accepts connections from `carbon-apps` -> seed row -> `create_backup` -> mutate -> `restore_db_backup` -> original row restored -> `undo_change` -> app container, DB container, DB volume, Nginx site, backup policy, and deploy pipeline all removed, site no longer serves the app.
+
+### Real bugs found by the WSL run and fixed
+
+1. **DB restore failed on a populated database:** `restore_db_backup` piped the dump straight into `psql`; `pg_dump` output has no `DROP` statements, so tables already existed (`ERROR: relation "golden_check" already exists`). Fix in `databases/engines_dump.rs`: for PostgreSQL, terminate sessions and drop/recreate the target database before loading (or reset the `public` schema when restoring into `postgres` itself). Verified by the backup -> mutate -> restore step.
+2. **Default DB host port already in use:** WSL had a system PostgreSQL on 5432, so binding `127.0.0.1:5432` failed and the DB container was torn down. Fix: `launch_plan::choose_host_port` uses the default port when free, otherwise an OS-assigned loopback port, adds a warning, and reports the chosen `bound` address. Test added (`choose_host_port_falls_back_when_preferred_is_busy`).
+3. **Installer had CRLF under Windows checkouts:** `bash -n packaging/install.sh` failed with `$'in\r'` syntax error. Blobs were already LF, but `core.autocrlf=true` checked them out CRLF. Fix: `.gitattributes` enforces `eol=lf` for `*.sh` and `*.py`.
+4. **Nginx reload race in validator:** first request after publish could hit an old worker; validator now retries briefly in both local and HTTPS modes.
+
+### Still not verified
+
+- **No live public VPS run yet:** Let's Encrypt HTTP-01/TLS issuance, public DNS (`sslip.io`/custom domain), Hetzner provisioning, and the 14-consecutive-night gate remain unverified. `--local` deliberately asserts `ssl_status == "skipped"` and does not exercise ACME.
+- `scripts/vps_golden_path.py` default (non-local) mode still requires a public IP/domain and port 80 reachable from the internet.
+
 ## 2026-12-31 — v3.0.0 golden-path hardening (local verification)
 
 **Not yet verified on a live VPS.** No cloud/Hetzner credentials were available in this session, so the real-host nightly runner was added but has not executed on real infrastructure. The first live run will be recorded below.

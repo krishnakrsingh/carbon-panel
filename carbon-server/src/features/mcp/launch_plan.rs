@@ -70,6 +70,21 @@ pub struct DbSpec {
     pub data_dir: &'static str,
 }
 
+/// Choose the loopback host port for a DB container. Uses `preferred` when it
+/// is free on 127.0.0.1, otherwise falls back to an OS-assigned free port so a
+/// host service already on the default port (e.g. PostgreSQL 5432) does not
+/// break app launches.
+pub fn choose_host_port(preferred: u16) -> u16 {
+    if std::net::TcpListener::bind(("127.0.0.1", preferred)).is_ok() {
+        return preferred;
+    }
+    std::net::TcpListener::bind(("127.0.0.1", 0))
+        .ok()
+        .and_then(|l| l.local_addr().ok())
+        .map(|a| a.port())
+        .unwrap_or(preferred)
+}
+
 /// Derive a clean URL-safe app slug from an explicit name or git repository URL.
 pub fn derive_app_name(explicit: Option<&str>, repo_url: &str) -> String {
     let raw = explicit
@@ -572,6 +587,23 @@ mod tests {
             .unwrap()
             .iter()
             .any(|v| v == "delete deploy pipeline record"));
+    }
+
+    #[test]
+    fn choose_host_port_falls_back_when_preferred_is_busy() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let busy = listener.local_addr().unwrap().port();
+        let picked = choose_host_port(busy);
+        assert_ne!(picked, busy);
+        assert!(picked > 0);
+        drop(listener);
+        // A freshly released port should be usable as preferred again.
+        let free = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        assert_eq!(choose_host_port(free), free);
     }
 
     #[test]

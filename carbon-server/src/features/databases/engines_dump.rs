@@ -215,26 +215,33 @@ pub async fn restore_database_from_bytes(
     let user = pg_user(&info);
     let owned: Vec<String>;
     let args: Vec<&str> = if info.engine == "PostgreSQL" {
-        if is_gzip {
-            owned = vec![
-                "sh".into(),
-                "-c".into(),
-                "gzip -dc | psql -U \"$1\" -d \"$2\" -v ON_ERROR_STOP=1".into(),
-                "sh".into(),
-                user.clone(),
-                name.to_string(),
-            ];
+        // Plain `pg_dump` output does not include DROP statements, so restoring
+        // into a database that still has the tables fails with "relation
+        // already exists". Terminate sessions and recreate the target database
+        // (or reset the public schema for `postgres` itself) before loading so
+        // restore replaces state exactly.
+        let restore = if is_gzip {
+            "gzip -dc | psql -U \"$1\" -d \"$2\" -v ON_ERROR_STOP=1"
         } else {
-            owned = vec![
-                "psql".into(),
-                "-U".into(),
-                user.clone(),
-                "-d".into(),
-                name.to_string(),
-                "-v".into(),
-                "ON_ERROR_STOP=1".into(),
-            ];
-        }
+            "psql -U \"$1\" -d \"$2\" -v ON_ERROR_STOP=1"
+        };
+        let script = if name == "postgres" {
+            format!(
+                "set -e\npsql -U \"$1\" -d \"$2\" -v ON_ERROR_STOP=1 -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;' >/dev/null\n{restore}"
+            )
+        } else {
+            format!(
+                "set -e\npsql -U \"$1\" -d postgres -tAc \"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$2' AND pid <> pg_backend_pid()\" >/dev/null || true\npsql -U \"$1\" -d postgres -v ON_ERROR_STOP=1 -c \"DROP DATABASE IF EXISTS \\\"$2\\\"\" >/dev/null\npsql -U \"$1\" -d postgres -v ON_ERROR_STOP=1 -c \"CREATE DATABASE \\\"$2\\\"\" >/dev/null\n{restore}"
+            )
+        };
+        owned = vec![
+            "sh".into(),
+            "-c".into(),
+            script,
+            "sh".into(),
+            user.clone(),
+            name.to_string(),
+        ];
         owned.iter().map(|s| s.as_str()).collect()
     } else {
         let prefix = if is_gzip { "gzip -dc | " } else { "" };
