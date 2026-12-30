@@ -66,6 +66,8 @@ pub struct DbSpec {
     pub container_port: u16,
     pub default_host_port: u16,
     pub env_key: &'static str,
+    /// Where the engine image keeps its data inside the container.
+    pub data_dir: &'static str,
 }
 
 /// Derive a clean URL-safe app slug from an explicit name or git repository URL.
@@ -115,6 +117,7 @@ pub fn resolve_db_spec(raw: Option<&str>) -> Result<Option<DbSpec>, String> {
             container_port: 5432,
             default_host_port: 5432,
             env_key: "DATABASE_URL",
+            data_dir: "/var/lib/postgresql/data",
         })),
         "mariadb" => Ok(Some(DbSpec {
             engine: "mariadb",
@@ -122,6 +125,7 @@ pub fn resolve_db_spec(raw: Option<&str>) -> Result<Option<DbSpec>, String> {
             container_port: 3306,
             default_host_port: 3306,
             env_key: "DATABASE_URL",
+            data_dir: "/var/lib/mysql",
         })),
         "mysql" => Ok(Some(DbSpec {
             engine: "mysql",
@@ -129,6 +133,7 @@ pub fn resolve_db_spec(raw: Option<&str>) -> Result<Option<DbSpec>, String> {
             container_port: 3306,
             default_host_port: 3307,
             env_key: "DATABASE_URL",
+            data_dir: "/var/lib/mysql",
         })),
         "redis" | "valkey" => Ok(Some(DbSpec {
             engine: "redis",
@@ -136,6 +141,7 @@ pub fn resolve_db_spec(raw: Option<&str>) -> Result<Option<DbSpec>, String> {
             container_port: 6379,
             default_host_port: 6379,
             env_key: "REDIS_URL",
+            data_dir: "/data",
         })),
         "mongo" | "mongodb" => Ok(Some(DbSpec {
             engine: "mongodb",
@@ -143,6 +149,7 @@ pub fn resolve_db_spec(raw: Option<&str>) -> Result<Option<DbSpec>, String> {
             container_port: 27017,
             default_host_port: 27017,
             env_key: "MONGODB_URL",
+            data_dir: "/data/db",
         })),
         other => Err(format!(
             "unsupported database '{other}' (supported: postgres, mariadb, mysql, redis, mongodb, none)"
@@ -169,7 +176,17 @@ pub fn db_name_for_app(app_name: &str) -> String {
     }
 }
 
-pub fn db_env_and_url(spec: &DbSpec, db_name: &str, password: &str) -> (Vec<String>, String) {
+/// Build the DB container environment and the connection URL injected into
+/// the app's `.env`. `host` is the address the *app container* uses: the DB
+/// container name on the shared Docker network (not `127.0.0.1`, which inside
+/// an app container points at the app itself). The DB port stays published on
+/// host loopback for operator tooling.
+pub fn db_env_and_url(
+    spec: &DbSpec,
+    db_name: &str,
+    password: &str,
+    host: &str,
+) -> (Vec<String>, String) {
     match spec.engine {
         "postgres" => (
             vec![
@@ -177,8 +194,8 @@ pub fn db_env_and_url(spec: &DbSpec, db_name: &str, password: &str) -> (Vec<Stri
                 format!("POSTGRES_DB={db_name}"),
             ],
             format!(
-                "postgresql://postgres:{password}@127.0.0.1:{}/{db_name}",
-                spec.default_host_port
+                "postgresql://postgres:{password}@{host}:{}/{db_name}",
+                spec.container_port
             ),
         ),
         "mariadb" => (
@@ -187,8 +204,8 @@ pub fn db_env_and_url(spec: &DbSpec, db_name: &str, password: &str) -> (Vec<Stri
                 format!("MARIADB_DATABASE={db_name}"),
             ],
             format!(
-                "mysql://root:{password}@127.0.0.1:{}/{db_name}",
-                spec.default_host_port
+                "mysql://root:{password}@{host}:{}/{db_name}",
+                spec.container_port
             ),
         ),
         "mysql" => (
@@ -197,22 +214,19 @@ pub fn db_env_and_url(spec: &DbSpec, db_name: &str, password: &str) -> (Vec<Stri
                 format!("MYSQL_DATABASE={db_name}"),
             ],
             format!(
-                "mysql://root:{password}@127.0.0.1:{}/{db_name}",
-                spec.default_host_port
+                "mysql://root:{password}@{host}:{}/{db_name}",
+                spec.container_port
             ),
         ),
-        "redis" => (
-            vec![],
-            format!("redis://127.0.0.1:{}", spec.default_host_port),
-        ),
+        "redis" => (vec![], format!("redis://{host}:{}", spec.container_port)),
         "mongodb" => (
             vec![
                 "MONGO_INITDB_ROOT_USERNAME=root".to_string(),
                 format!("MONGO_INITDB_ROOT_PASSWORD={password}"),
             ],
             format!(
-                "mongodb://root:{password}@127.0.0.1:{}/{db_name}?authSource=admin",
-                spec.default_host_port
+                "mongodb://root:{password}@{host}:{}/{db_name}?authSource=admin",
+                spec.container_port
             ),
         ),
         _ => (vec![], String::new()),
@@ -410,6 +424,22 @@ mod tests {
             "REDIS_URL"
         );
         assert!(resolve_db_spec(Some("oracle")).is_err());
+    }
+
+    #[test]
+    fn db_url_targets_container_name_and_engine_data_dir() {
+        let pg = resolve_db_spec(Some("postgres")).unwrap().unwrap();
+        assert_eq!(pg.data_dir, "/var/lib/postgresql/data");
+        let (env, url) = db_env_and_url(&pg, "app_db", "secret", "carbon-db-app");
+        assert!(env.iter().any(|e| e == "POSTGRES_PASSWORD=secret"));
+        assert_eq!(
+            url,
+            "postgresql://postgres:secret@carbon-db-app:5432/app_db"
+        );
+        let my = resolve_db_spec(Some("mysql")).unwrap().unwrap();
+        assert_eq!(my.data_dir, "/var/lib/mysql");
+        let (_, my_url) = db_env_and_url(&my, "app_db", "secret", "carbon-db-app");
+        assert!(my_url.contains("@carbon-db-app:3306/"));
     }
 
     #[test]

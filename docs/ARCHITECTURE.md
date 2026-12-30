@@ -53,6 +53,15 @@ Tools are defined with `rmcp` `#[tool]` handlers. `toolsets.rs` maps tools to do
 
 `mcp/exec.rs` runs `run_command` through `/bin/sh -lc` with: absolute traversal-free cwd validation, wall-clock timeout with process-group kill, stdout/stderr byte caps, global concurrency semaphore, and a hard deny-list checked before spawn for catastrophic commands.
 
+## Launch orchestration (`launch_app`)
+
+`launch_app` sequences existing domain handlers and records one composite undo entry:
+
+1. `detect_repo_url` inspects the repo (clone, stack detect, port).
+2. If a database is requested: `docker network create carbon-apps` (shared user-defined network), one DB container bound on host loopback with its engine-specific data volume path, connected to `carbon-apps`, and a connection URL using the DB **container hostname** injected into the pipeline's `0600` `.env`. App containers join `carbon-apps` (`docker run --network` for Dockerfiles; generated compose override setting `default` to external `carbon-apps`), so the hostname resolves while host tooling still reaches the DB via `127.0.0.1:<port>`.
+3. Deploy pipeline is created and triggered; publish/SSL/backup-policy steps run through the same handlers the UI uses.
+4. Composite undo (replayed in reverse) removes the app container, DB container, DB volume, nginx site, backup policy, DNS record/webhook/tunnel route, and pipeline record. It does not snapshot database *contents* – use `create_backup` (`db:<container_id>:<db_name>`) + `restore_db_backup` for data restores.
+
 ## Build
 
 - Server: Rust 2021, Axum 0.8, Tokio, `rmcp`, `redb`, `argon2`.

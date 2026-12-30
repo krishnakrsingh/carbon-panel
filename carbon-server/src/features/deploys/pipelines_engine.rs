@@ -5,8 +5,8 @@ use std::{fs, path::Path};
 
 use super::pipelines::{
     alternate_port, container_is_running, container_published_port, deploy_base_dir,
-    pipeline_env_path, publish_pipeline_upstream, push_history, site_slug, ssh_prefix_for,
-    target_of, DeployPipeline, DeployRun, LiveBuildStore,
+    pipeline_compose_override_path, pipeline_env_path, publish_pipeline_upstream, push_history,
+    site_slug, ssh_prefix_for, target_of, DeployPipeline, DeployRun, LiveBuildStore,
 };
 use super::pipelines_handlers::valid_relative_deploy_path;
 use crate::core::time::now_secs;
@@ -421,6 +421,14 @@ pub(super) async fn run_pipeline(live: &LiveBuildStore, p: &mut DeployPipeline) 
             "dockerfile" => {
                 let image = format!("carbon-deploy-{}:latest", p.id);
                 let prev_image = format!("carbon-deploy-{}:prev", p.id);
+                // Join the shared app network so a provisioned DB container is
+                // reachable by name (127.0.0.1 inside a container is itself).
+                let shared_net = crate::platform::docker_client::ensure_app_network()
+                    .await
+                    .is_ok();
+                if !shared_net {
+                    note!("\n--- warning: could not create shared app network; DB hostname resolution may fail\n");
+                }
                 // `create_deploy` defaults dockerfile to "Dockerfile" when the
                 // wizard sends none, so "requested file exists" — not
                 // "requested is non-empty" — decides. Previously a detected
@@ -527,6 +535,10 @@ pub(super) async fn run_pipeline(live: &LiveBuildStore, p: &mut DeployPipeline) 
                         "-p".to_string(),
                         format!("127.0.0.1:{new_port}:{port}"),
                     ];
+                    if shared_net {
+                        bg_args.push("--network".to_string());
+                        bg_args.push(crate::platform::docker_client::APP_NETWORK.to_string());
+                    }
                     if env_file.exists() {
                         bg_args.push("--env-file".to_string());
                         bg_args.push(env_file.to_string_lossy().into_owned());
@@ -634,6 +646,10 @@ pub(super) async fn run_pipeline(live: &LiveBuildStore, p: &mut DeployPipeline) 
                         "-p".to_string(),
                         format!("127.0.0.1:{port}:{port}"),
                     ];
+                    if shared_net {
+                        run_args.push("--network".to_string());
+                        run_args.push(crate::platform::docker_client::APP_NETWORK.to_string());
+                    }
                     if env_file.exists() {
                         run_args.push("--env-file".to_string());
                         run_args.push(env_file.to_string_lossy().into_owned());
@@ -710,6 +726,25 @@ pub(super) async fn run_pipeline(live: &LiveBuildStore, p: &mut DeployPipeline) 
                         "-f".to_string(),
                         compose.to_string_lossy().into_owned(),
                     ];
+                    // Put the compose project's default network onto the
+                    // shared app network so services resolve provisioned DB
+                    // containers by name.
+                    if crate::platform::docker_client::ensure_app_network()
+                        .await
+                        .is_ok()
+                    {
+                        let override_path = pipeline_compose_override_path(&p.id);
+                        let override_yaml = format!(
+                            "networks:\n  default:\n    external: true\n    name: {}\n",
+                            crate::platform::docker_client::APP_NETWORK
+                        );
+                        if crate::platform::paths::atomic_write(&override_path, override_yaml)
+                            .is_ok()
+                        {
+                            args.push("-f".to_string());
+                            args.push(override_path.to_string_lossy().into_owned());
+                        }
+                    }
                     if env_file.exists() {
                         args.push("--env-file".to_string());
                         args.push(env_file.to_string_lossy().into_owned());

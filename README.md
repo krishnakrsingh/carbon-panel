@@ -97,6 +97,7 @@ What we are **explicitly not** doing anymore: chasing feature parity with full h
 - [Security model](docs/SECURITY.md)
 - [Operations & configuration](docs/OPERATIONS.md)
 - [Development](docs/DEVELOPMENT.md)
+- [Verification log](docs/VERIFICATION.md)
 
 ## Development
 

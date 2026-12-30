@@ -28,6 +28,8 @@ python3 scripts/golden_path.py
 
 CI (`.github/workflows/build.yml`) runs: UI build/tests, Rust fmt/clippy/tests, `rustsec/audit-check`, installer syntax, golden-path script, then static musl builds for amd64/arm64.
 
+The nightly real-VPS validation lives in `.github/workflows/nightly-vps.yml` (see `docs/OPERATIONS.md` and `docs/ROADMAP.md` Phase 1). It requires the `HCLOUD_TOKEN` secret; without it the workflow exits after a notice.
+
 ## Project layout
 
 ```

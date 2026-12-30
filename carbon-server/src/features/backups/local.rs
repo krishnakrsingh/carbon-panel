@@ -405,6 +405,46 @@ pub struct RestoreBody {
     pub target_dir: String,
 }
 
+#[derive(Deserialize)]
+pub struct RestoreDbBackupBody {
+    pub container_id: String,
+    pub database: String,
+}
+
+/// Restore a `.sql.gz` database backup archive from the backup directory into
+/// a running SQL database container. Used by the REST API and MCP tool.
+pub async fn restore_database_backup(
+    backup_name: &str,
+    container_id: &str,
+    database: &str,
+) -> Result<serde_json::Value, (StatusCode, String)> {
+    if !is_valid_backup_name(backup_name) || !backup_name.ends_with(".sql.gz") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "backup must be a .sql.gz database archive".into(),
+        ));
+    }
+    let path = backup_dir().join(backup_name);
+    let bytes = tokio::fs::read(&path).await.map_err(|e| {
+        (
+            StatusCode::NOT_FOUND,
+            format!("backup '{backup_name}' not readable: {e}"),
+        )
+    })?;
+    crate::features::databases::engines::restore_database_from_bytes(container_id, database, &bytes)
+        .await
+}
+
+pub async fn restore_db_backup_handler(
+    AxumPath(name): AxumPath<String>,
+    Json(body): Json<RestoreDbBackupBody>,
+) -> impl IntoResponse {
+    match restore_database_backup(&name, &body.container_id, &body.database).await {
+        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
+        Err((code, msg)) => crate::core::error::CarbonError::new(code, msg).into_response(),
+    }
+}
+
 pub async fn restore_backup(
     AxumPath(name): AxumPath<String>,
     Json(body): Json<RestoreBody>,

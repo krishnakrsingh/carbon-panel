@@ -57,6 +57,23 @@ pub enum UndoStep {
         repo: String,
         hook_id: u64,
     },
+    /// Force-remove a container by id or name (missing container is a no-op).
+    RemoveContainer {
+        id: String,
+    },
+    /// Remove a named Docker volume (missing volume is a no-op).
+    RemoveVolume {
+        name: String,
+    },
+}
+
+/// Docker object references interpolated into API paths must be simple
+/// names/ids; reject anything that could alter the request path.
+fn safe_docker_ref(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -256,6 +273,50 @@ pub async fn restore_snapshot_async(id: &str) -> Result<(String, Vec<String>), S
                         "removed GitHub webhook #{hook_id} on {owner}/{repo}"
                     )),
                     Err(e) => actions.push(format!("skipped GitHub webhook #{hook_id}: {e}")),
+                }
+            }
+            UndoStep::RemoveContainer { id } => {
+                if !safe_docker_ref(&id) {
+                    actions.push(format!("skipped container {id}: invalid reference"));
+                } else {
+                    match crate::platform::docker_client::docker_http_raw(
+                        "DELETE",
+                        &format!("/containers/{id}?force=1&v=1"),
+                    )
+                    .await
+                    {
+                        Ok((code, _)) if (200..300).contains(&code) => {
+                            actions.push(format!("removed container {id}"))
+                        }
+                        Ok((404, _)) => actions.push(format!("container {id} already absent")),
+                        Ok((code, body)) => actions.push(format!(
+                            "skipped container {id}: HTTP {code} {}",
+                            body.trim()
+                        )),
+                        Err(e) => actions.push(format!("skipped container {id}: {e}")),
+                    }
+                }
+            }
+            UndoStep::RemoveVolume { name } => {
+                if !safe_docker_ref(&name) {
+                    actions.push(format!("skipped volume {name}: invalid reference"));
+                } else {
+                    match crate::platform::docker_client::docker_http_raw(
+                        "DELETE",
+                        &format!("/volumes/{name}"),
+                    )
+                    .await
+                    {
+                        Ok((code, _)) if (200..300).contains(&code) => {
+                            actions.push(format!("removed volume {name}"))
+                        }
+                        Ok((404, _)) => actions.push(format!("volume {name} already absent")),
+                        Ok((code, body)) => actions.push(format!(
+                            "skipped volume {name}: HTTP {code} {}",
+                            body.trim()
+                        )),
+                        Err(e) => actions.push(format!("skipped volume {name}: {e}")),
+                    }
                 }
             }
         }

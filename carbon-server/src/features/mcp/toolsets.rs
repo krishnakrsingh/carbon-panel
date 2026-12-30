@@ -64,6 +64,7 @@ pub const LAUNCHPAD_TOOLS: &[&str] = &[
     "container_logs",
     "list_backups",
     "create_backup",
+    "restore_db_backup",
     "list_backup_policies",
     "create_backup_policy",
     "list_undo_snapshots",
@@ -143,6 +144,7 @@ pub fn tool_toolset(tool: &str) -> Option<&'static str> {
         // Backups, policies & migration bundles
         "list_backups"
         | "create_backup"
+        | "restore_db_backup"
         | "delete_backup"
         | "list_backup_policies"
         | "create_backup_policy"

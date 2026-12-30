@@ -1259,6 +1259,43 @@ impl CarbonMcp {
     }
 
     #[tool(
+        description = "Restore a `.sql.gz` database backup archive (created by create_backup with target `db:<container_id>:<db_name>`) into a running SQL database container. Snapshots the current database first.",
+        annotations(destructive_hint = true)
+    )]
+    async fn restore_db_backup(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<RestoreDbBackupInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard_tool!(ctx, "deploy", "restore_db_backup");
+        approval_gate!(
+            self.state,
+            auth,
+            "restore_db_backup",
+            &format!(
+                "{} -> {}/{}",
+                input.backup_name, input.container_id, input.database
+            )
+        );
+        audit(
+            &self.state,
+            &auth,
+            "restore_db_backup",
+            &format!("{} -> {}", input.backup_name, input.database),
+        );
+        Ok(
+            respond(crate::features::backups::local::restore_db_backup_handler(
+                AxumPath(input.backup_name),
+                AxumJson(crate::features::backups::local::RestoreDbBackupBody {
+                    container_id: input.container_id,
+                    database: input.database,
+                }),
+            ))
+            .await,
+        )
+    }
+
+    #[tool(
         description = "Delete a backup archive.",
         annotations(destructive_hint = true)
     )]

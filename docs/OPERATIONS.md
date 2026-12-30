@@ -63,14 +63,25 @@ Manual fallback: mint a token via CLI/UI and point the client at `https://<your-
 
 ## Golden-path verification
 
-`scripts/golden_path.py` boots the compiled binary against a temp config dir, runs init, logs in, lists MCP info/tokens, mints a token, and calls the MCP endpoint — a fast no-Docker check suitable for any machine and CI.
+Two levels of end-to-end checks:
+
+**1. Any machine / CI (`scripts/golden_path.py`, no Docker):** boots the compiled binary against a temp config dir, runs init, logs in, mints a scoped token, speaks MCP (`initialize` → `tools/list` → `tools/call whoami`), revokes the token and asserts 401.
 
 ```bash
 cd carbon-server && cargo build --locked && cd ..
 python3 scripts/golden_path.py
 ```
 
-The real-VPS nightly validation (fresh Ubuntu → install → deploy stack → TLS → backup/restore → rollback) is Phase 1 of the roadmap.
+**2. Disposable real Ubuntu VPS (`scripts/vps_golden_path.py`, root, Docker + Nginx):** boots the binary, mints a `launchpad` token, serves a fixture Node app over HTTPS, calls `launch_app` (build → Postgres on the shared `carbon-apps` network → Nginx → real Let's Encrypt HTTP-01 → daily backup policy → undo snapshot), verifies HTTPS + DB reachability, creates a DB backup, mutates the DB, restores from the backup, verifies the data, then runs `undo_change` and asserts containers/volume/site/policy/pipeline are gone.
+
+```bash
+# on a fresh Ubuntu 22.04/24.04 host as root
+sudo python3 scripts/vps_golden_path.py --binary /opt/carbon/carbon
+# or point at an existing DNS name instead of <ip-dashed>.sslip.io:
+sudo python3 scripts/vps_golden_path.py --binary /opt/carbon/carbon --domain app.example.com
+```
+
+The GitHub workflow `.github/workflows/nightly-vps.yml` runs this nightly on a disposable Hetzner Ubuntu 24.04 server when the repository secret `HCLOUD_TOKEN` is configured (optional vars: `HCLOUD_SERVER_TYPE`, `HCLOUD_LOCATION`, `CERT_DOMAIN`). Without the secret it skips cleanly. See `docs/VERIFICATION.md` for the dated verification log.
 
 ## Troubleshooting
 

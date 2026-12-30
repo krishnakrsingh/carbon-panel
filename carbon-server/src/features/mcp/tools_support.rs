@@ -293,6 +293,7 @@ pub(super) fn required_scope(tool: &str) -> Option<&'static str> {
         | "run_cron_job"
         | "delete_cron_job"
         | "create_backup"
+        | "restore_db_backup"
         | "delete_backup"
         | "create_backup_policy"
         | "delete_backup_policy"

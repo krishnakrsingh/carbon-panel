@@ -110,7 +110,15 @@ def parse_mcp_response(resp) -> dict:
     return msg
 
 
-def mcp_post(opener, base: str, token: str, payload: dict, session_id: str | None = None, expect=200):
+def mcp_post(
+    opener,
+    base: str,
+    token: str,
+    payload: dict,
+    session_id: str | None = None,
+    expect=200,
+    timeout: int = 20,
+):
     hdrs = {
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
@@ -122,7 +130,7 @@ def mcp_post(opener, base: str, token: str, payload: dict, session_id: str | Non
         f"{base}/mcp", data=json.dumps(payload).encode(), headers=hdrs, method="POST"
     )
     try:
-        resp = opener.open(req, timeout=20)
+        resp = opener.open(req, timeout=timeout)
     except urllib.error.HTTPError as e:
         if expect and e.code == expect:
             return e.code, None, None
@@ -138,6 +146,89 @@ def mcp_post(opener, base: str, token: str, payload: dict, session_id: str | Non
         resp.read()
         return status, None, sid
     return status, parse_mcp_response(resp), sid
+
+
+def tool_text(result: dict) -> str:
+    parts = []
+    for block in result.get("content", []) or []:
+        if isinstance(block, dict) and block.get("type") == "text":
+            parts.append(block.get("text", ""))
+    return "\n".join(parts)
+
+
+def tool_payload(result: dict):
+    """Extract a CallToolResult's structured payload (dict) or raise on isError."""
+    if result.get("isError"):
+        raise CheckError(f"tool error: {tool_text(result)}")
+    for key in ("structuredContent", "structured_content"):
+        val = result.get(key)
+        if val is not None:
+            return val
+    text = tool_text(result).strip()
+    if not text:
+        return None
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        return text
+
+
+class McpClient:
+    """Minimal MCP Streamable-HTTP client over one initialized session."""
+
+    def __init__(self, opener, base: str, token: str):
+        self.opener = opener
+        self.base = base
+        self.token = token
+        self.session_id: str | None = None
+        self.next_id = 1
+
+    def initialize(self) -> None:
+        msg = {
+            "jsonrpc": "2.0",
+            "id": self.next_id,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "carbon-golden-path", "version": "1.0"},
+            },
+        }
+        self.next_id += 1
+        _, res, sid = mcp_post(self.opener, self.base, self.token, msg)
+        if "result" not in res:
+            raise CheckError(f"MCP initialize failed: {res}")
+        self.session_id = sid
+        mcp_post(
+            self.opener,
+            self.base,
+            self.token,
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            session_id=sid,
+            expect=202,
+        )
+
+    def request(self, method: str, params: dict | None = None, timeout: int = 60) -> dict:
+        msg = {"jsonrpc": "2.0", "id": self.next_id, "method": method}
+        if params is not None:
+            msg["params"] = params
+        self.next_id += 1
+        _, res, _ = mcp_post(
+            self.opener,
+            self.base,
+            self.token,
+            msg,
+            session_id=self.session_id,
+            timeout=timeout,
+        )
+        if "error" in res:
+            raise CheckError(f"MCP {method} error: {res['error']}")
+        return res["result"]
+
+    def call_tool(self, name: str, arguments: dict, timeout: int = 120) -> dict:
+        return self.request(
+            "tools/call", {"name": name, "arguments": arguments}, timeout=timeout
+        )
 
 
 def run(binary: Path, port: int) -> None:

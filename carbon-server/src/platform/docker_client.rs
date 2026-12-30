@@ -93,6 +93,43 @@ pub(crate) async fn docker_http_bytes(method: &str, path: &str) -> Result<(u16, 
     }
 }
 
+/// Shared user-defined Docker network that agent-launched apps and their
+/// provisioned databases join so containers can resolve each other by name
+/// (containers cannot reach the host's `127.0.0.1` loopback).
+pub const APP_NETWORK: &str = "carbon-apps";
+
+/// Create the shared app network if it does not already exist.
+pub async fn ensure_app_network() -> Result<(), String> {
+    let inspect = crate::core::exec::run_bounded(
+        "docker",
+        &[
+            "network".to_string(),
+            "inspect".to_string(),
+            APP_NETWORK.to_string(),
+        ],
+        30,
+    )
+    .await?;
+    if inspect.0 {
+        return Ok(());
+    }
+    let created = crate::core::exec::run_bounded(
+        "docker",
+        &[
+            "network".to_string(),
+            "create".to_string(),
+            APP_NETWORK.to_string(),
+        ],
+        30,
+    )
+    .await?;
+    if created.0 {
+        Ok(())
+    } else {
+        Err(created.2.trim().to_string())
+    }
+}
+
 /// Redact secret-looking values from a container env list before it leaves
 /// the server (`inspect` responses go to the UI and MCP read scope).
 /// Pure — unit-tested.

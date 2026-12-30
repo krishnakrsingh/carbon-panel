@@ -297,6 +297,18 @@ input!(
 );
 
 input!(
+    /// Restore a `.sql.gz` database backup archive into a SQL database.
+    RestoreDbBackupInput {
+        /// Backup archive file name (e.g. `carbon-myapp-db-1700000000.sql.gz`).
+        pub backup_name: String,
+        /// Database container id or name (e.g. `carbon-db-myapp`).
+        pub container_id: String,
+        /// Target database name inside the container.
+        pub database: String,
+    }
+);
+
+input!(
     /// Publish a Cloudflare Tunnel route for a local service.
     PublishRouteInput {
         pub subdomain: String,

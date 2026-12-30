@@ -1,0 +1,143 @@
+name: Nightly real-VPS golden path
+
+# Phase 1 validation: every night, provision a disposable Ubuntu 24.04 VPS,
+# install Carbon, and run the full agent golden path on real infrastructure:
+# launch_app -> clone/build -> Postgres -> Nginx -> Let's Encrypt TLS ->
+# backup -> mutate -> restore -> undo_change rollback.
+#
+# Requires a repository secret HCLOUD_TOKEN (Hetzner Cloud API token with
+# read/write). The workflow skips cleanly when the secret is absent.
+# Optional repository variables: HCLOUD_SERVER_TYPE (default cx22),
+# HCLOUD_LOCATION (default fsn1), CERT_DOMAIN (use a real domain instead of
+# the sslip.io wildcard DNS derived from the server IP).
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  vps-golden-path:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check for provisioning secret
+        id: gate
+        env:
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+        run: |
+          if [ -n "$HCLOUD_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::HCLOUD_TOKEN secret is not set - skipping real-VPS nightly run"
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.gate.outputs.enabled == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.gate.outputs.enabled == 'true'
+        with:
+          workspaces: carbon-server
+
+      - name: Build embedded UI + Linux binary
+        if: steps.gate.outputs.enabled == 'true'
+        run: |
+          npm --prefix carbon-ui ci
+          npm --prefix carbon-ui run build
+          cd carbon-server
+          cargo build --release --locked
+          cp target/release/carbon ../carbon-linux-amd64
+
+      - name: Install hcloud CLI
+        if: steps.gate.outputs.enabled == 'true'
+        run: |
+          curl -fsSL https://github.com/hetznercloud/cli/releases/latest/download/hcloud-linux-amd64.tar.gz \
+            | tar -xz -C /usr/local/bin hcloud
+          hcloud version
+
+      - name: Create disposable Ubuntu 24.04 VPS
+        id: vps
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+          HCLOUD_SERVER_TYPE: ${{ vars.HCLOUD_SERVER_TYPE || 'cx22' }}
+          HCLOUD_LOCATION: ${{ vars.HCLOUD_LOCATION || 'fsn1' }}
+        run: |
+          NAME="carbon-nightly-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          ssh-keygen -t ed25519 -N "" -f /tmp/carbon_nightly -q
+          hcloud ssh-key create --name "$NAME" --public-key-from-file /tmp/carbon_nightly.pub
+          hcloud server create \
+            --name "$NAME" \
+            --type "$HCLOUD_SERVER_TYPE" \
+            --image ubuntu-24.04 \
+            --location "$HCLOUD_LOCATION" \
+            --ssh-key "$NAME" \
+            --wait
+          IP="$(hcloud server ip "$NAME")"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "ip=$IP" >> "$GITHUB_OUTPUT"
+          echo "Created $NAME at $IP"
+
+      - name: Wait for SSH
+        if: steps.vps.outputs.ip != ''
+        run: |
+          IP="${{ steps.vps.outputs.ip }}"
+          for _ in $(seq 1 60); do
+            if ssh -i /tmp/carbon_nightly \
+                 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+                 -o ConnectTimeout=5 "root@$IP" true 2>/dev/null; then
+              echo "SSH ready on $IP"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "SSH did not become ready on $IP" >&2
+          exit 1
+
+      - name: Upload binary and validator
+        if: steps.vps.outputs.ip != ''
+        run: |
+          IP="${{ steps.vps.outputs.ip }}"
+          SSH_OPTS="-i /tmp/carbon_nightly -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+          ssh $SSH_OPTS "root@$IP" "mkdir -p /opt/carbon-nightly"
+          scp $SSH_OPTS carbon-linux-amd64 "root@$IP:/opt/carbon-nightly/carbon"
+          scp $SSH_OPTS scripts/golden_path.py scripts/vps_golden_path.py "root@$IP:/opt/carbon-nightly/"
+          ssh $SSH_OPTS "root@$IP" "chmod +x /opt/carbon-nightly/carbon"
+
+      - name: Run real-VPS golden path
+        if: steps.vps.outputs.ip != ''
+        env:
+          CERT_DOMAIN: ${{ vars.CERT_DOMAIN || '' }}
+        run: |
+          IP="${{ steps.vps.outputs.ip }}"
+          SSH_OPTS="-i /tmp/carbon_nightly -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+          ssh $SSH_OPTS "root@$IP" \
+            "CERT_DOMAIN='$CERT_DOMAIN' python3 /opt/carbon-nightly/vps_golden_path.py \
+               --binary /opt/carbon-nightly/carbon --keep-log"
+
+      - name: Dump Carbon server log on failure
+        if: failure() && steps.vps.outputs.ip != ''
+        run: |
+          IP="${{ steps.vps.outputs.ip }}"
+          ssh -i /tmp/carbon_nightly \
+            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            "root@$IP" \
+            "LOG=\$(ls -dt /tmp/carbon-vps-golden-*/server.log 2>/dev/null | head -n1); \
+             if [ -n \"\$LOG\" ]; then echo \"--- \$LOG ---\"; tail -n 300 \"\$LOG\"; fi" || true
+
+      - name: Destroy VPS and SSH key
+        if: always() && steps.vps.outputs.name != ''
+        env:
+          HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN }}
+        run: |
+          NAME="${{ steps.vps.outputs.name }}"
+          hcloud server delete "$NAME" || true
+          hcloud ssh-key delete "$NAME" || true

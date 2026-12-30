@@ -177,6 +177,97 @@ async fn collect_capped(body: Body, cap: usize) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+const MAX_RESTORE_BYTES: usize = 32 * 1024 * 1024;
+
+/// Restore a SQL dump (plain or gzipped) into `name` on the database
+/// container `id`. Shared by the HTTP restore endpoint and restoring a
+/// `.sql.gz` backup archive from disk.
+pub async fn restore_database_from_bytes(
+    id: &str,
+    name: &str,
+    sql: &[u8],
+) -> Result<serde_json::Value, (StatusCode, String)> {
+    if !valid_db_name(name) {
+        return Err((StatusCode::BAD_REQUEST, "invalid database name".into()));
+    }
+    let info = container_info(id).await?;
+    if !sql_engine(&info.engine) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "engine does not support SQL restore".into(),
+        ));
+    }
+    if sql.len() > MAX_RESTORE_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "restore payload exceeds {} MiB cap",
+                MAX_RESTORE_BYTES / (1024 * 1024)
+            ),
+        ));
+    }
+    let is_gzip = sql.len() >= 2 && sql[0] == 0x1f && sql[1] == 0x8b;
+    // BKP-02: snapshot the database as it exists *before* the restore
+    // overwrites it, so a bad dump is itself recoverable. Best-effort - a
+    // failed pre-restore dump is logged loudly but does not block the
+    // operator's explicitly requested restore.
+    let pre_snapshot = crate::features::backups::local::pre_action_db_backup(id, name).await;
+    let user = pg_user(&info);
+    let owned: Vec<String>;
+    let args: Vec<&str> = if info.engine == "PostgreSQL" {
+        if is_gzip {
+            owned = vec![
+                "sh".into(),
+                "-c".into(),
+                "gzip -dc | psql -U \"$1\" -d \"$2\" -v ON_ERROR_STOP=1".into(),
+                "sh".into(),
+                user.clone(),
+                name.to_string(),
+            ];
+        } else {
+            owned = vec![
+                "psql".into(),
+                "-U".into(),
+                user.clone(),
+                "-d".into(),
+                name.to_string(),
+                "-v".into(),
+                "ON_ERROR_STOP=1".into(),
+            ];
+        }
+        owned.iter().map(|s| s.as_str()).collect()
+    } else {
+        let prefix = if is_gzip { "gzip -dc | " } else { "" };
+        owned = vec![
+            "sh".into(),
+            "-c".into(),
+            format!("{prefix}{MYSQL_PW_SNIPPET} \"$1\""),
+            "sh".into(),
+            name.to_string(),
+        ];
+        owned.iter().map(|s| s.as_str()).collect()
+    };
+    match exec_in_container(id, &args, Some(sql), 300).await {
+        Ok((true, _, _)) => {
+            crate::features::observability::activity::record(
+                "database",
+                &format!("restored dump into {name} ({} bytes)", sql.len()),
+                "ok",
+            );
+            Ok(serde_json::json!({
+                "status": "restored",
+                "database": name,
+                "bytes": sql.len(),
+                "pre_restore_snapshot": pre_snapshot,
+            }))
+        }
+        Ok((false, _, stderr)) => {
+            Err((StatusCode::INTERNAL_SERVER_ERROR, stderr.trim().to_string()))
+        }
+        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e)),
+    }
+}
+
 pub async fn restore_database(
     AxumPath(id): AxumPath<String>,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
@@ -190,82 +281,15 @@ pub async fn restore_database(
         return crate::core::error::CarbonError::bad_request("valid ?database= name required")
             .into_response();
     };
-    let info = match container_info(&id).await {
-        Ok(i) => i,
-        Err((code, e)) => return crate::core::error::CarbonError::new(code, e).into_response(),
-    };
-    if !sql_engine(&info.engine) {
-        return crate::core::error::CarbonError::bad_request("engine does not support SQL restore")
-            .into_response();
-    }
-    let sql = match collect_capped(body, 32 * 1024 * 1024).await {
+    let sql = match collect_capped(body, MAX_RESTORE_BYTES).await {
         Ok(s) => s,
         Err(e) => {
             return crate::core::error::CarbonError::new(StatusCode::PAYLOAD_TOO_LARGE, e)
                 .into_response()
         }
     };
-    let is_gzip = sql.len() >= 2 && sql[0] == 0x1f && sql[1] == 0x8b;
-    // BKP-02: snapshot the database as it exists *before* the restore
-    // overwrites it, so a bad dump is itself recoverable. Best-effort — a
-    // failed pre-restore dump is logged loudly but does not block the
-    // operator's explicitly requested restore.
-    let pre_snapshot = crate::features::backups::local::pre_action_db_backup(&id, &name).await;
-    let user = pg_user(&info);
-    let owned: Vec<String>;
-    let args: Vec<&str> = if info.engine == "PostgreSQL" {
-        if is_gzip {
-            owned = vec![
-                "sh".into(),
-                "-c".into(),
-                "gzip -dc | psql -U \"$1\" -d \"$2\" -v ON_ERROR_STOP=1".into(),
-                "sh".into(),
-                user.clone(),
-                name.clone(),
-            ];
-        } else {
-            owned = vec![
-                "psql".into(),
-                "-U".into(),
-                user.clone(),
-                "-d".into(),
-                name.clone(),
-                "-v".into(),
-                "ON_ERROR_STOP=1".into(),
-            ];
-        }
-        owned.iter().map(|s| s.as_str()).collect()
-    } else {
-        let prefix = if is_gzip { "gzip -dc | " } else { "" };
-        owned = vec![
-            "sh".into(),
-            "-c".into(),
-            format!("{prefix}{MYSQL_PW_SNIPPET} \"$1\""),
-            "sh".into(),
-            name.clone(),
-        ];
-        owned.iter().map(|s| s.as_str()).collect()
-    };
-    match exec_in_container(&id, &args, Some(&sql), 300).await {
-        Ok((true, _, _)) => {
-            crate::features::observability::activity::record(
-                "database",
-                &format!("restored dump into {name} ({} bytes)", sql.len()),
-                "ok",
-            );
-            (
-                StatusCode::OK,
-                Json(serde_json::json!({
-                    "status": "restored",
-                    "database": name,
-                    "pre_restore_snapshot": pre_snapshot,
-                })),
-            )
-                .into_response()
-        }
-        Ok((false, _, stderr)) => {
-            crate::core::error::CarbonError::internal(stderr.trim().to_string()).into_response()
-        }
-        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
+    match restore_database_from_bytes(&id, &name, &sql).await {
+        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
+        Err((code, msg)) => crate::core::error::CarbonError::new(code, msg).into_response(),
     }
 }

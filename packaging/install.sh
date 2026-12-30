@@ -159,6 +159,22 @@ if [ -f "$BIN" ]; then
 fi
 install -m 0755 "$TMP/$ART" "$BIN"
 
+ensure_runtime_deps() {
+  echo "==> Ensuring runtime dependencies (docker, nginx, git, curl, openssl)"
+  local missing=""
+  for tool in docker nginx git curl openssl; do
+    command -v "$tool" >/dev/null 2>&1 || missing="${missing:+$missing }$tool"
+  done
+  if [ -n "$missing" ] && command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+      docker.io nginx git curl openssl ca-certificates
+  fi
+  systemctl enable --now docker >/dev/null 2>&1 || true
+  systemctl enable --now nginx >/dev/null 2>&1 || true
+}
+ensure_runtime_deps
+
 echo "==> Installing systemd unit"
 UNIT_SRC="$(dirname "$0")/carbon.service"
 if [ -f "$UNIT_SRC" ]; then

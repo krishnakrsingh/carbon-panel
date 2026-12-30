@@ -489,7 +489,9 @@ pub async fn drop_database(AxumPath((id, name)): AxumPath<(String, String)>) -> 
     }
 }
 
-pub use super::engines_dump::{dump_database, dump_database_to_file, restore_database};
+pub use super::engines_dump::{
+    dump_database, dump_database_to_file, restore_database, restore_database_from_bytes,
+};
 
 #[cfg(test)]
 mod tests {

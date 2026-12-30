@@ -107,7 +107,18 @@ pub async fn execute_launch(state: &McpState, input: LaunchAppInput) -> Result<V
         let ct_name = format!("carbon-db-{app_name}");
         let db_name = db_name_for_app(&app_name);
         let password = random_hex(16);
-        let (ct_env, conn_url) = db_env_and_url(&spec, &db_name, &password);
+        // Apps and their DB join a shared user-defined Docker network so the
+        // app can resolve the DB container by name (127.0.0.1 inside a
+        // container is the app itself, not the host).
+        let net_ok = crate::platform::docker_client::ensure_app_network().await;
+        if let Err(e) = &net_ok {
+            warnings.push(format!(
+                "could not create shared Docker network {}: {e}",
+                crate::platform::docker_client::APP_NETWORK
+            ));
+        }
+        let (ct_env, conn_url) = db_env_and_url(&spec, &db_name, &password, &ct_name);
+        let db_volume = format!("carbon_{app_name}_{}_data", spec.engine);
         let (ok, ct_resp) = response_json(crate::features::containers::create_container(AxumJson(
             crate::features::containers::CreateContainerRequest {
                 name: ct_name.clone(),
@@ -117,10 +128,7 @@ pub async fn execute_launch(state: &McpState, input: LaunchAppInput) -> Result<V
                     spec.default_host_port, spec.container_port
                 )]),
                 env: Some(ct_env),
-                volumes: Some(vec![format!(
-                    "carbon_{app_name}_{}_data:/data",
-                    spec.engine
-                )]),
+                volumes: Some(vec![format!("{db_volume}:{}", spec.data_dir)]),
                 restart: Some("unless-stopped".to_string()),
             },
         )))
@@ -133,6 +141,38 @@ pub async fn execute_launch(state: &McpState, input: LaunchAppInput) -> Result<V
                 .chars()
                 .take(12)
                 .collect::<String>();
+            if net_ok.is_ok() {
+                let connect = crate::core::exec::run_bounded(
+                    "docker",
+                    &[
+                        "network".to_string(),
+                        "connect".to_string(),
+                        crate::platform::docker_client::APP_NETWORK.to_string(),
+                        ct_name.clone(),
+                    ],
+                    30,
+                )
+                .await;
+                match connect {
+                    Ok((true, _, _)) => {}
+                    Ok((false, _, stderr)) => warnings.push(format!(
+                        "could not attach {ct_name} to shared app network: {}",
+                        stderr.trim()
+                    )),
+                    Err(e) => warnings.push(format!(
+                        "could not attach {ct_name} to shared app network: {e}"
+                    )),
+                }
+            }
+            // Roll back the DB container and its named volume on undo_change.
+            // Stored in execution order; undo replays in reverse so the volume
+            // step is pushed first and runs after the container is removed.
+            undo_steps.push(UndoStep::RemoveVolume {
+                name: db_volume.clone(),
+            });
+            undo_steps.push(UndoStep::RemoveContainer {
+                id: ct_name.clone(),
+            });
             if !conn_url.is_empty() {
                 env_lines.push(format!("{}={conn_url}", spec.env_key));
             }
@@ -189,6 +229,11 @@ pub async fn execute_launch(state: &McpState, input: LaunchAppInput) -> Result<V
         .to_string();
     undo_steps.push(UndoStep::DeleteDeployPipeline {
         pipeline_id: pipeline_id.clone(),
+    });
+    // Also remove the running app container created by the deploy pipeline.
+    // (Reverse replay removes the container before deleting the pipeline row.)
+    undo_steps.push(UndoStep::RemoveContainer {
+        id: format!("carbon-{pipeline_id}"),
     });
 
     let (trig_ok, trig_resp) = response_json(crate::features::deploys::pipelines::trigger_deploy(

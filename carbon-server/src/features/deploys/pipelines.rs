@@ -487,6 +487,13 @@ pub(super) fn pipeline_env_path(id: &str) -> std::path::PathBuf {
     deploy_base_dir().join(format!("{id}-pipeline.env"))
 }
 
+/// Compose override that puts the project's default network onto Carbon's
+/// shared app network, so services can resolve agent-provisioned DB
+/// containers by name.
+pub(super) fn pipeline_compose_override_path(id: &str) -> std::path::PathBuf {
+    deploy_base_dir().join(format!("{id}-compose.override.yml"))
+}
+
 /// `git -c core.sshCommand=...` prefix using the pipeline's deploy key
 /// (empty for plain https clones). Shared by main and preview deploys.
 pub fn ssh_prefix_for(id: &str) -> Vec<String> {

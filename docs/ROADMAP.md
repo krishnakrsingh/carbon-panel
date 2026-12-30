@@ -15,14 +15,21 @@ Principle: **validation beats features.** Every phase ends with an observable, t
 
 Outcome: an agent deploys a repo to a fresh Ubuntu VPS with DB + TLS + backups + rollback, reliably.
 
-- [ ] Nightly CI job on a disposable Ubuntu 22.04 and 24.04 VPS (provision → install → init → pair token → launch → verify → rollback → destroy).
+- [x] Real-VPS nightly runner added: `.github/workflows/nightly-vps.yml` provisions a disposable Ubuntu 24.04 Hetzner VPS (when `HCLOUD_TOKEN` is set) and runs `scripts/vps_golden_path.py` end to end (init → launchpad token → `launch_app` → HTTPS verify → DB reachability → backup → mutate → restore → `undo_change` → destroy).
+- [x] Golden-path blockers found by inspection fixed (see `docs/VERIFICATION.md`):
+  - DB containers are attached to a shared `carbon-apps` Docker network and `DATABASE_URL` uses the DB container hostname (previously `127.0.0.1`, which is the app container itself); compose projects get a generated network override.
+  - Per-engine DB data volume paths (Postgres previously mounted `/data`, which is not its data dir).
+  - `undo_change` on a launch now removes the running app container, the DB container, and the DB named volume (previously left running/orphaned).
+  - DB backup restore endpoint (`POST /api/backups/{name}/restore-db`) and MCP tool `restore_db_backup` so an agent can prove restore.
+  - Installer installs runtime dependencies (`docker.io`, `nginx`, `git`, `curl`, `openssl`) on fresh hosts.
+- [ ] First green nightly run – requires `HCLOUD_TOKEN` secret (or `CERT_DOMAIN` override). The runner has not run against a live VPS yet; it is untested in CI until that secret is configured.
 - [ ] Fix everything that job uncovers. No feature work until 14 consecutive green nights.
 - [ ] Restrict templates to 3 golden-path stacks (Next.js/Node + Postgres, static site + Nginx/TLS, generic Dockerfile).
 - [ ] `launch_app` dry-run output must be actionable and match what actually executes.
 - [ ] Real Let's Encrypt HTTP-01 issued on a real domain (not Pebble) during the nightly run.
 - [ ] Backup → destroy → restore proven in the nightly run.
 - [ ] Rollback proven in the nightly run (container + DB + config).
-- [ ] One-page verification log per release with dates and host details.
+- [ ] One-page verification log per release with dates and host details (started: `docs/VERIFICATION.md`).
 
 **Exit criteria:** 60-second demo video from a real VPS; zero manual steps outside install + pairing.
 

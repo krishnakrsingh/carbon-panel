@@ -18,7 +18,7 @@ Today the service runs with root-equivalent host access (Docker socket, systemd,
 | Secrets at rest leaked | State dir/files `0600`; passwords hashed; MCP tokens hashed | Deploy/DB/cloud credentials are not encrypted at rest yet |
 | Runaway process / resource exhaustion | Exec timeout, process-group kill, output cap, concurrency semaphore, per-token rate limit | No cgroup/memory limits; no container sandbox for exec |
 | Compromised panel process | systemd hardening flags (`NoNewPrivileges`, `PrivateTmp`, `Protect*`) | Service runs as root; needs privilege separation |
-| Lost/corrupt state | Atomic writes + fsync, `redb` authoritative store, best-effort JSON mirrors, config backups on install | Undo snapshots are partial; backup/restore of panel state not automated |
+| Lost/corrupt state | Atomic writes + fsync, `redb` authoritative store, best-effort JSON mirrors, config backups on install; `launch_app` undo removes app/DB containers, DB volume, site, policy, DNS/webhook/tunnel entries and pipeline; DB backups are restorable via `restore_db_backup` (approval-gated, snapshots current DB first) | Undo does not snapshot DB contents or images; backup/restore of panel state not automated |
 
 ## MCP authorization pipeline
 

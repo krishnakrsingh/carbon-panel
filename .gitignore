@@ -25,6 +25,8 @@
 
 # Local runtime state & scratch space
 .tmp/
+__pycache__/
+*.pyc
 /carbon-server/.dev-config/
 /carbon-server/.dev-data/
 

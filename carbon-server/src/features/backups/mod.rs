@@ -15,6 +15,10 @@ pub fn router() -> axum::Router<crate::features::identity::auth::AuthState> {
         .route("/api/backups/{name}", delete(local::delete_backup))
         .route("/api/backups/{name}/restore", post(local::restore_backup))
         .route(
+            "/api/backups/{name}/restore-db",
+            post(local::restore_db_backup_handler),
+        )
+        .route(
             "/api/backups/policies",
             get(local::list_policies).post(local::create_policy),
         )
