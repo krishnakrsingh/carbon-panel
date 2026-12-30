@@ -31,15 +31,23 @@ where
 
 /// Execute the full 1-prompt launch flow and return a structured Launch Receipt.
 pub async fn execute_launch(state: &McpState, input: LaunchAppInput) -> Result<Value, String> {
-    let (default_mode, cloudflare_enabled) = {
+    let (default_mode, cloudflare_enabled, public_url) = {
         let cfg = state.auth.config.lock().unwrap_or_else(|e| e.into_inner());
-        (cfg.exposure_mode.clone(), cfg.cloudflare_enabled)
+        (
+            cfg.exposure_mode.clone(),
+            cfg.cloudflare_enabled,
+            cfg.public_url.clone(),
+        )
     };
     let plan = build_launch_plan(&input, &default_mode)?;
     if input.dry_run.unwrap_or(false) {
         return Ok(plan);
     }
 
+    let repo_url = plan["repo_url"]
+        .as_str()
+        .unwrap_or(&input.repo_url)
+        .to_string();
     let app_name = plan["app_name"].as_str().unwrap_or("app").to_string();
     let branch = plan["branch"].as_str().unwrap_or("main").to_string();
     let domain = input
@@ -63,12 +71,10 @@ pub async fn execute_launch(state: &McpState, input: LaunchAppInput) -> Result<V
     let mut undo_steps: Vec<UndoStep> = Vec::new();
 
     // Step 1: Detect stack & port (if omitted).
-    let detected = crate::features::deploys::pipelines::detect_repo_url(
-        &input.repo_url,
-        Some(branch.as_str()),
-    )
-    .await
-    .ok();
+    let detected =
+        crate::features::deploys::pipelines::detect_repo_url(&repo_url, Some(branch.as_str()))
+            .await
+            .ok();
     let port = input
         .port
         .or_else(|| detected.as_ref().map(|d| d.port).filter(|p| *p > 0))
@@ -151,7 +157,7 @@ pub async fn execute_launch(state: &McpState, input: LaunchAppInput) -> Result<V
     let (create_ok, created) = response_json(crate::features::deploys::pipelines::create_deploy(
         AxumJson(crate::features::deploys::pipelines::CreateDeployRequest {
             name: app_name.clone(),
-            repo_url: input.repo_url.trim().to_string(),
+            repo_url: repo_url.clone(),
             branch: Some(branch.clone()),
             compose_file,
             target_type: Some(target_type.clone()),
@@ -201,11 +207,93 @@ pub async fn execute_launch(state: &McpState, input: LaunchAppInput) -> Result<V
         ));
     }
 
-    // Step 4: Publish to domain (direct Nginx or Cloudflare Tunnel).
+    // Step 3b: Auto-register GitHub HMAC push/PR webhook when connected.
+    let mut webhook_receipt = Value::Null;
+    let gh_repo = crate::features::deploys::github::parse_github_owner_repo(&repo_url);
+    let want_webhook = input
+        .auto_webhook
+        .unwrap_or(crate::features::deploys::github::load_github_config().is_some());
+    if want_webhook {
+        if let (Some((owner, repo)), Some(base)) = (
+            gh_repo,
+            public_url
+                .as_deref()
+                .map(|s| s.trim().trim_end_matches('/'))
+                .filter(|s| !s.is_empty()),
+        ) {
+            if let Some(secret) = crate::features::deploys::pipelines::load_pipelines()
+                .into_iter()
+                .find(|p| p.id == pipeline_id)
+                .map(|p| p.webhook_secret)
+            {
+                let cb = format!("{base}/api/hooks/deploy/{pipeline_id}");
+                match crate::features::deploys::github::create_webhook(
+                    &owner,
+                    &repo,
+                    &cb,
+                    &secret,
+                    vec!["push".to_string(), "pull_request".to_string()],
+                )
+                .await
+                {
+                    Ok((hook_id, created_hook, _)) => {
+                        if created_hook {
+                            undo_steps.push(UndoStep::RemoveGithubWebhook {
+                                owner: owner.clone(),
+                                repo: repo.clone(),
+                                hook_id,
+                            });
+                        }
+                        webhook_receipt = json!({
+                            "hook_id": hook_id,
+                            "created": created_hook,
+                            "repo": format!("{owner}/{repo}"),
+                        });
+                    }
+                    Err(e) => warnings.push(format!("GitHub webhook skipped: {e}")),
+                }
+            }
+        }
+    }
+
+    // Step 4: Auto-upsert Cloudflare DNS A record (direct mode) & publish domain.
     let mut published_url = format!("http://127.0.0.1:{port}");
     let mut ssl_status = "skipped".to_string();
+    let mut dns_receipt = Value::Null;
+    let cf_cfg = crate::features::edge::tunnel::load_cf_config();
+    let in_cf_zone = domain
+        .as_deref()
+        .zip(cf_cfg.as_ref())
+        .is_some_and(|(d, c)| crate::features::edge::cf_zone::domain_in_zone(d, &c.zone_name));
 
     if let Some(ref d) = domain {
+        if mode == ExposureMode::Direct && in_cf_zone && input.auto_dns.unwrap_or(true) {
+            if let Some(ip) = crate::features::edge::dns_check::detect_public_ipv4() {
+                let proxied = input.proxied.unwrap_or(true);
+                match crate::features::edge::cf_zone::upsert_dns_record("A", d, &ip, proxied, 1)
+                    .await
+                {
+                    Ok((record_id, created_dns, _)) => {
+                        if created_dns && !record_id.is_empty() {
+                            undo_steps.push(UndoStep::RemoveCloudflareDnsRecord {
+                                record_id: record_id.clone(),
+                            });
+                        }
+                        dns_receipt = json!({
+                            "id": record_id,
+                            "created": created_dns,
+                            "name": d,
+                            "content": ip,
+                            "proxied": proxied,
+                        });
+                    }
+                    Err(e) => warnings.push(format!("Cloudflare DNS upsert failed: {e}")),
+                }
+            } else {
+                warnings
+                    .push("Could not detect host public IPv4 for Cloudflare DNS A record".into());
+            }
+        }
         let (pub_ok, pub_resp) = response_json(crate::features::edge::publish::publish_with_mode(
             default_mode,
             cloudflare_enabled,
@@ -244,12 +332,15 @@ pub async fn execute_launch(state: &McpState, input: LaunchAppInput) -> Result<V
                     undo_steps.push(UndoStep::RemoveSiteByDomain { domain: d.clone() });
                 }
                 published_url = format!("http://{d}");
-                // Step 5: Attempt automated Let's Encrypt TLS in direct mode.
+                // Step 5: Attempt automated Let's Encrypt TLS (prefers DNS-01 when in CF zone).
                 if want_ssl {
-                    let challenge = input
-                        .ssl_challenge
-                        .clone()
-                        .unwrap_or_else(|| "http-01".to_string());
+                    let challenge = input.ssl_challenge.clone().unwrap_or_else(|| {
+                        if in_cf_zone {
+                            "dns-01".to_string()
+                        } else {
+                            "http-01".to_string()
+                        }
+                    });
                     let dom_clone = d.clone();
                     let sid_clone = site_id.clone();
                     let acme_res = tokio::task::spawn_blocking(move || {
@@ -342,6 +433,8 @@ pub async fn execute_launch(state: &McpState, input: LaunchAppInput) -> Result<V
         "pipeline_id": pipeline_id,
         "deploy_status": deploy_status,
         "database": db_receipt,
+        "dns_record": dns_receipt,
+        "webhook": webhook_receipt,
         "backup_policy_id": backup_policy_id,
         "backup_target": if backup_policy_id.is_some() { Some(backup_target) } else { None },
         "undo_id": undo_id,

@@ -4,6 +4,7 @@ import { type PageId, errMsg } from '../lib/api';
 import {
   domainsApi,
   type CfDiscoverResponse,
+  type CfZoneSummary,
   type DnsCheckResult,
   type DnsRecord,
   type DomainProfileInfo as ProfileInfo,
@@ -29,8 +30,12 @@ export function DomainsPage({
   const [tunnelData, setTunnelData] = useState<TunnelRoutesResponse>({ routes: [], configured: false, cloudflared: 'unknown' });
   const [quickTunnels, setQuickTunnels] = useState<QuickTunnel[]>([]);
   const [dnsRecords, setDnsRecords] = useState<DnsRecord[]>([]);
+  const [zoneSummary, setZoneSummary] = useState<CfZoneSummary | null>(null);
   const [dnsForm, setDnsForm] = useState({ rtype: 'A', name: '', content: '', proxied: true });
-  const loadDns = () => domainsApi.listDnsRecords().then((d) => setDnsRecords(Array.isArray(d?.records) ? d.records : [])).catch(() => {});
+  const loadDns = () => {
+    domainsApi.listDnsRecords().then((d) => setDnsRecords(Array.isArray(d?.records) ? d.records : [])).catch(() => {});
+    domainsApi.getZoneSummary().then((z) => setZoneSummary(z)).catch(() => {});
+  };
 
   // Publish modal
   const [publishOpen, setPublishOpen] = useState(false);
@@ -362,10 +367,50 @@ export function DomainsPage({
         </Panel>
 
         <Panel
-          title="Cloudflare DNS Zone Records"
-          subtitle="Manage A, AAAA, CNAME, TXT, and MX records directly when Cloudflare API is configured."
+          title="Cloudflare DNS & Zone Controls"
+          subtitle={
+            zoneSummary?.configured
+              ? `Zone: ${zoneSummary.zone_name} (${zoneSummary.status}) · ${zoneSummary.dns_record_count} records · SSL: ${zoneSummary.ssl_mode || 'unknown'}`
+              : 'Manage DNS records, SSL/TLS mode, and cache purging directly when Cloudflare API is configured.'
+          }
           className="lg:col-span-2"
-          actions={<Button size="sm" onClick={loadDns}><RefreshCw className="h-3.5 w-3.5" /> Load Records</Button>}
+          actions={
+            <div className="flex flex-wrap items-center gap-1.5">
+              {zoneSummary?.configured && (
+                <>
+                  <select
+                    aria-label="Cloudflare SSL mode"
+                    value={zoneSummary.ssl_mode || 'full'}
+                    onChange={async (e) => {
+                      try {
+                        const r = await domainsApi.setSslMode(e.target.value);
+                        setZoneSummary({ ...zoneSummary, ssl_mode: r.ssl_mode });
+                        toast(`Cloudflare SSL mode set to ${r.ssl_mode}`);
+                      } catch (err: unknown) { toast(errMsg(err), 'err'); }
+                    }}
+                    className="h-8 rounded-[6px] border border-[#ebebeb] bg-white px-2 text-[12px]"
+                  >
+                    <option value="flexible">SSL: Flexible</option>
+                    <option value="full">SSL: Full</option>
+                    <option value="strict">SSL: Full (Strict)</option>
+                    <option value="off">SSL: Off</option>
+                  </select>
+                  <Button
+                    size="sm"
+                    onClick={async () => {
+                      try {
+                        await domainsApi.purgeCache();
+                        toast(`Purged cache for ${zoneSummary.zone_name}`);
+                      } catch (err: unknown) { toast(errMsg(err), 'err'); }
+                    }}
+                  >
+                    Purge Cache
+                  </Button>
+                </>
+              )}
+              <Button size="sm" onClick={loadDns}><RefreshCw className="h-3.5 w-3.5" /> Load Zone</Button>
+            </div>
+          }
         >
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <select value={dnsForm.rtype} onChange={(e) => setDnsForm({ ...dnsForm, rtype: e.target.value })} className="h-8 rounded-[6px] border border-[#ebebeb] px-2 font-mono text-[12px]">
@@ -377,6 +422,11 @@ export function DomainsPage({
             </select>
             <input value={dnsForm.name} onChange={(e) => setDnsForm({ ...dnsForm, name: e.target.value })} placeholder="sub.example.com or @" className="h-8 w-48 rounded-[6px] border border-[#ebebeb] px-2.5 font-mono text-[12px]" />
             <input value={dnsForm.content} onChange={(e) => setDnsForm({ ...dnsForm, content: e.target.value })} placeholder="IPv4 / target / TXT value" className="h-8 flex-1 min-w-[180px] rounded-[6px] border border-[#ebebeb] px-2.5 font-mono text-[12px]" />
+            {profile?.public_ip_v4 && dnsForm.rtype === 'A' && (
+              <Button size="sm" onClick={() => setDnsForm({ ...dnsForm, content: profile.public_ip_v4 || '' })}>
+                Use VPS IP
+              </Button>
+            )}
             {['A', 'AAAA', 'CNAME'].includes(dnsForm.rtype) && (
               <label className="flex items-center gap-1.5 text-[12px]">
                 <input type="checkbox" checked={dnsForm.proxied} onChange={(e) => setDnsForm({ ...dnsForm, proxied: e.target.checked })} />
@@ -388,14 +438,14 @@ export function DomainsPage({
               variant="primary"
               onClick={async () => {
                 try {
-                  await domainsApi.createDnsRecord(dnsForm);
-                  toast(`Added ${dnsForm.rtype} record ${dnsForm.name}`);
+                  const res = await domainsApi.upsertDnsRecord(dnsForm);
+                  toast(`${res.created ? 'Added' : 'Updated'} ${dnsForm.rtype} record ${dnsForm.name}`);
                   setDnsForm({ ...dnsForm, name: '', content: '' });
                   loadDns();
                 } catch (e: unknown) { toast(errMsg(e), 'err'); }
               }}
             >
-              <Plus className="h-3.5 w-3.5" /> Add
+              <Plus className="h-3.5 w-3.5" /> Upsert
             </Button>
           </div>
           {dnsRecords.length === 0 ? (

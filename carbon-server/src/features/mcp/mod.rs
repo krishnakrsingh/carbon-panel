@@ -26,6 +26,7 @@ pub mod tokens;
 mod tools_support;
 pub mod tools;
 mod tools_inputs;
+mod tools_integrations;
 mod tools_resources;
 pub mod toolsets;
 pub mod undo;

@@ -232,7 +232,8 @@ label{{display:flex;gap:8px;align-items:center;font-size:13px;margin:6px 0}}</st
 <input type="hidden" name="code_challenge" value="{}">
 <label style="flex-direction:column;align-items:flex-start;margin-bottom:10px"><span><strong>Tool preset</strong> (smaller = smarter agent, fewer tokens)</span>
 <select name="preset" style="width:100%;padding:8px;border:1px solid #ebebeb;border-radius:6px;font-size:13px">
-<option value="launchpad" selected>Launchpad (~20 tools — deploy, DB, SSL, backups, undo)</option>
+<option value="launchpad" selected>Launchpad (~22 tools — deploy, DB, SSL, backups, undo)</option>
+<option value="autopilot">Autopilot (zero-human GitHub + Cloudflare + VPS)</option>
 <option value="observer">Observer (~18 tools — read-only diagnostics &amp; logs)</option>
 <option value="deployer">Deployer (apps, containers, DBs, sites, backups, tunnels)</option>
 <option value="files">Files (file editor, search, archives, undo)</option>

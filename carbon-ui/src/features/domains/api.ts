@@ -64,6 +64,16 @@ export interface CfDiscoverResponse {
   accounts?: Array<{ id: string }>;
 }
 
+export interface CfZoneSummary {
+  configured: boolean;
+  zone_id: string;
+  zone_name: string;
+  status: string;
+  name_servers: string[];
+  ssl_mode: string | null;
+  dns_record_count: number;
+}
+
 const jsonHeaders = { 'Content-Type': 'application/json' };
 
 export const domainsApi = {
@@ -81,8 +91,15 @@ export const domainsApi = {
   listDnsRecords: () => api<{ records?: DnsRecord[] }>('/api/tunnels/dns'),
   createDnsRecord: (body: { rtype: string; name: string; content: string; proxied: boolean }) =>
     api<void>('/api/tunnels/dns', { method: 'POST', body: JSON.stringify(body), headers: jsonHeaders }),
+  upsertDnsRecord: (body: { rtype: string; name: string; content: string; proxied: boolean }) =>
+    api<{ ok: boolean; id: string; created: boolean }>('/api/tunnels/dns/upsert', { method: 'POST', body: JSON.stringify(body), headers: jsonHeaders }),
   deleteDnsRecord: (id: string) =>
     api<void>(`/api/tunnels/dns/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getZoneSummary: () => api<CfZoneSummary>('/api/tunnels/zone'),
+  setSslMode: (mode: string) =>
+    api<{ ok: boolean; ssl_mode: string }>('/api/tunnels/zone/ssl-mode', { method: 'POST', body: JSON.stringify({ mode }), headers: jsonHeaders }),
+  purgeCache: (files?: string[]) =>
+    api<{ ok: boolean; zone_name: string }>('/api/tunnels/zone/purge-cache', { method: 'POST', body: JSON.stringify({ files }), headers: jsonHeaders }),
   checkDns: (host: string) =>
     api<DnsCheckResult>(`/api/domains/check?host=${encodeURIComponent(host)}`),
   setPanelDomain: (domain: string, email?: string) =>

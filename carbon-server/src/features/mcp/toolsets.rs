@@ -42,6 +42,8 @@ pub const TOOLSET_IDS: &[&str] = &[
     "security",
     "system",
     "tunnels",
+    "github",
+    "cloudflare",
     "exec",
 ];
 
@@ -66,6 +68,8 @@ pub const LAUNCHPAD_TOOLS: &[&str] = &[
     "create_backup_policy",
     "list_undo_snapshots",
     "undo_change",
+    "github_list_repos",
+    "cf_zone_status",
 ];
 
 pub const OBSERVER_TOOLS: &[&str] = &[
@@ -91,6 +95,7 @@ pub const OBSERVER_TOOLS: &[&str] = &[
 
 pub const PRESET_IDS: &[&str] = &[
     "launchpad",
+    "autopilot",
     "observer",
     "deployer",
     "files",
@@ -216,6 +221,24 @@ pub fn tool_toolset(tool: &str) -> Option<&'static str> {
         | "test_tunnel"
         | "tunnel_bootstrap" => "tunnels",
 
+        // GitHub integration
+        "github_status"
+        | "github_list_repos"
+        | "github_list_branches"
+        | "github_list_prs"
+        | "github_list_webhooks"
+        | "github_create_webhook"
+        | "github_delete_webhook"
+        | "github_create_repo" => "github",
+
+        // Cloudflare DNS / SSL / Cache controls
+        "cf_zone_status"
+        | "cf_list_dns_records"
+        | "cf_upsert_dns_record"
+        | "cf_delete_dns_record"
+        | "cf_set_ssl_mode"
+        | "cf_purge_cache" => "cloudflare",
+
         // Guarded shell & async jobs
         "run_command" | "start_job" | "list_jobs" | "tail_job_logs" | "kill_job" | "batch_exec" => {
             "exec"
@@ -228,6 +251,15 @@ pub fn tool_toolset(tool: &str) -> Option<&'static str> {
 /// All tool names belonging to the given preset's toolset view (None = all tools).
 pub fn preset_toolsets(preset: &str) -> Option<&'static [&'static str]> {
     match preset {
+        "autopilot" => Some(&[
+            "core",
+            "launch",
+            "deploys",
+            "databases",
+            "backups",
+            "github",
+            "cloudflare",
+        ]),
         "deployer" => Some(&[
             "core",
             "launch",
@@ -237,6 +269,8 @@ pub fn preset_toolsets(preset: &str) -> Option<&'static [&'static str]> {
             "backups",
             "containers",
             "tunnels",
+            "github",
+            "cloudflare",
         ]),
         "files" => Some(&["core", "files"]),
         "operator" => Some(&[
@@ -401,6 +435,16 @@ pub fn toolset_catalog(all_tools: &[String]) -> Vec<ToolsetInfo> {
             "Cloudflare Tunnel setup, routes, and config.",
         ),
         (
+            "github",
+            "GitHub",
+            "Connected GitHub repos, branches, PRs, webhooks, and repo creation.",
+        ),
+        (
+            "cloudflare",
+            "Cloudflare",
+            "Zone status, DNS record upsert/delete, SSL mode, and cache purge.",
+        ),
+        (
             "exec",
             "Exec",
             "Guarded shell commands, batch exec, and async jobs.",
@@ -425,10 +469,18 @@ pub fn preset_catalog(all_tools: &[String]) -> Vec<PresetInfo> {
         PresetInfo {
             id: "launchpad",
             label: "Launchpad",
-            description: "Lean vibecoder preset (~20 tools): deploy a repo with Postgres, SSL, daily backups, logs, and undo.",
+            description: "Lean vibecoder preset (~22 tools): deploy a repo with Postgres, SSL, daily backups, logs, and undo.",
             recommended_scopes: &["read", "deploy", "files"],
             toolsets: &["core", "launch", "deploys", "databases", "backups"],
             tool_count: count_exposed(all_tools, Some("launchpad"), &[]),
+        },
+        PresetInfo {
+            id: "autopilot",
+            label: "Autopilot",
+            description: "Zero-human GitHub + Cloudflare + VPS preset: private repos, webhooks, DNS, DNS-01 SSL, DBs, backups & undo.",
+            recommended_scopes: &["read", "deploy"],
+            toolsets: preset_toolsets("autopilot").unwrap_or(&[]),
+            tool_count: count_exposed(all_tools, Some("autopilot"), &[]),
         },
         PresetInfo {
             id: "observer",
@@ -515,6 +567,25 @@ mod tests {
         assert!(!tool_allowed_for_auth("system_power", &auth));
         assert!(!tool_allowed_for_auth("run_command", &auth));
         assert!(!tool_allowed_for_auth("apply_firewall_rule", &auth));
+
+        let auto = mk_auth(Some("autopilot"), &[], None, &[]);
+        for needed in [
+            "launch_app",
+            "github_list_repos",
+            "github_create_webhook",
+            "cf_zone_status",
+            "cf_upsert_dns_record",
+            "cf_set_ssl_mode",
+            "cf_purge_cache",
+            "undo_change",
+        ] {
+            assert!(
+                tool_allowed_for_auth(needed, &auto),
+                "autopilot missing {needed}"
+            );
+        }
+        assert!(!tool_allowed_for_auth("run_command", &auto));
+        assert!(!tool_allowed_for_auth("system_power", &auto));
     }
 
     #[test]

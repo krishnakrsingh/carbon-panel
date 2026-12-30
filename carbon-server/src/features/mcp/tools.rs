@@ -1366,6 +1366,206 @@ impl CarbonMcp {
         }
     }
 
+    // ----- GitHub integration ---------------------------------------------
+
+    #[tool(
+        description = "Connected GitHub account status (never exposes access token).",
+        annotations(read_only_hint = true)
+    )]
+    async fn github_status(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let _auth = guard_tool!(ctx, "read", "github_status");
+        Ok(super::tools_integrations::github_status_result())
+    }
+
+    #[tool(
+        description = "List private and public repositories accessible to the connected GitHub account.",
+        annotations(read_only_hint = true)
+    )]
+    async fn github_list_repos(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<super::tools_integrations::GhListReposInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let _auth = guard_tool!(ctx, "read", "github_list_repos");
+        Ok(super::tools_integrations::github_list_repos_result(input).await)
+    }
+
+    #[tool(
+        description = "List branch names for a connected GitHub repository (`owner/repo`).",
+        annotations(read_only_hint = true)
+    )]
+    async fn github_list_branches(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<super::tools_integrations::GhRepoInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let _auth = guard_tool!(ctx, "read", "github_list_branches");
+        Ok(super::tools_integrations::github_list_branches_result(input).await)
+    }
+
+    #[tool(
+        description = "List pull requests for a connected GitHub repository.",
+        annotations(read_only_hint = true)
+    )]
+    async fn github_list_prs(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<super::tools_integrations::GhRepoInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let _auth = guard_tool!(ctx, "read", "github_list_prs");
+        Ok(super::tools_integrations::github_list_prs_result(input).await)
+    }
+
+    #[tool(
+        description = "List webhooks configured on a connected GitHub repository.",
+        annotations(read_only_hint = true)
+    )]
+    async fn github_list_webhooks(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<super::tools_integrations::GhRepoInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let _auth = guard_tool!(ctx, "read", "github_list_webhooks");
+        Ok(super::tools_integrations::github_list_webhooks_result(input).await)
+    }
+
+    #[tool(
+        description = "Idempotently register a push/PR HMAC webhook on a GitHub repository.",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
+    async fn github_create_webhook(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<super::tools_integrations::GhCreateWebhookInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard_tool!(ctx, "deploy", "github_create_webhook");
+        let detail = format!("{} -> {}", input.repo, input.callback_url);
+        approval_gate!(self.state, auth, "github_create_webhook", &detail);
+        audit(&self.state, &auth, "github_create_webhook", &detail);
+        Ok(super::tools_integrations::github_create_webhook_result(input).await)
+    }
+
+    #[tool(
+        description = "Delete a webhook by ID on a GitHub repository.",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
+    async fn github_delete_webhook(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<super::tools_integrations::GhDeleteWebhookInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard_tool!(ctx, "deploy", "github_delete_webhook");
+        let detail = format!("{}#{}", input.repo, input.hook_id);
+        approval_gate!(self.state, auth, "github_delete_webhook", &detail);
+        audit(&self.state, &auth, "github_delete_webhook", &detail);
+        Ok(super::tools_integrations::github_delete_webhook_result(input).await)
+    }
+
+    #[tool(
+        description = "Create a new repository on the connected GitHub account.",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
+    async fn github_create_repo(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<super::tools_integrations::GhCreateRepoInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard_tool!(ctx, "deploy", "github_create_repo");
+        approval_gate!(self.state, auth, "github_create_repo", &input.name);
+        audit(&self.state, &auth, "github_create_repo", &input.name);
+        Ok(super::tools_integrations::github_create_repo_result(input).await)
+    }
+
+    // ----- Cloudflare DNS / SSL / Cache controls --------------------------
+
+    #[tool(
+        description = "Connected Cloudflare zone status, nameservers, SSL mode, and DNS record count.",
+        annotations(read_only_hint = true)
+    )]
+    async fn cf_zone_status(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let _auth = guard_tool!(ctx, "read", "cf_zone_status");
+        Ok(super::tools_integrations::cf_zone_status_result().await)
+    }
+
+    #[tool(
+        description = "List DNS records in the connected Cloudflare zone.",
+        annotations(read_only_hint = true)
+    )]
+    async fn cf_list_dns_records(
+        &self,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let _auth = guard_tool!(ctx, "read", "cf_list_dns_records");
+        Ok(super::tools_integrations::cf_list_dns_result().await)
+    }
+
+    #[tool(
+        description = "Idempotently create or update a DNS record in the connected Cloudflare zone.",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
+    async fn cf_upsert_dns_record(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<super::tools_integrations::CfUpsertDnsInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard_tool!(ctx, "deploy", "cf_upsert_dns_record");
+        let detail = format!("{} {} -> {}", input.rtype, input.name, input.content);
+        approval_gate!(self.state, auth, "cf_upsert_dns_record", &detail);
+        audit(&self.state, &auth, "cf_upsert_dns_record", &detail);
+        Ok(super::tools_integrations::cf_upsert_dns_result(input).await)
+    }
+
+    #[tool(
+        description = "Delete a DNS record by ID from the connected Cloudflare zone.",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
+    async fn cf_delete_dns_record(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<IdInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard_tool!(ctx, "deploy", "cf_delete_dns_record");
+        approval_gate!(self.state, auth, "cf_delete_dns_record", &input.id);
+        audit(&self.state, &auth, "cf_delete_dns_record", &input.id);
+        Ok(super::tools_integrations::cf_delete_dns_result(&input.id).await)
+    }
+
+    #[tool(
+        description = "Set Cloudflare zone SSL/TLS mode (`off`, `flexible`, `full`, or `strict`).",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
+    async fn cf_set_ssl_mode(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<super::tools_integrations::CfSslModeInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard_tool!(ctx, "deploy", "cf_set_ssl_mode");
+        approval_gate!(self.state, auth, "cf_set_ssl_mode", &input.mode);
+        audit(&self.state, &auth, "cf_set_ssl_mode", &input.mode);
+        Ok(super::tools_integrations::cf_set_ssl_mode_result(input).await)
+    }
+
+    #[tool(
+        description = "Purge cache on the connected Cloudflare zone (all files when `files` is omitted).",
+        annotations(destructive_hint = true, open_world_hint = true)
+    )]
+    async fn cf_purge_cache(
+        &self,
+        ctx: RequestContext<RoleServer>,
+        Parameters(input): Parameters<super::tools_integrations::CfPurgeCacheInput>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let auth = guard_tool!(ctx, "deploy", "cf_purge_cache");
+        approval_gate!(self.state, auth, "cf_purge_cache", "zone cache");
+        audit(&self.state, &auth, "cf_purge_cache", "zone cache");
+        Ok(super::tools_integrations::cf_purge_cache_result(input).await)
+    }
+
     #[tool(
         description = "Refresh the apt package index (apt-get update).",
         annotations(destructive_hint = true, open_world_hint = true)

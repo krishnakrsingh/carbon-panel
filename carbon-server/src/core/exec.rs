@@ -83,9 +83,109 @@ pub async fn run_bounded(
     run_bounded_opts(program, args, None, &[], None, timeout_secs, 64 * 1024).await
 }
 
+/// Replace every occurrence of `secret` (when non-empty) with `[REDACTED]`
+/// so tokens never leak into error messages or build logs.
+pub fn redact_secret(text: &str, secret: &str) -> String {
+    if secret.is_empty() {
+        text.to_string()
+    } else {
+        text.replace(secret, "[REDACTED]")
+    }
+}
+
+/// Format headers for `curl --config -` stdin, stripping control characters
+/// so untrusted values cannot inject extra curl directives.
+pub fn format_curl_config(headers: &[(&str, &str)]) -> String {
+    let mut cfg = String::new();
+    for (k, v) in headers {
+        let safe_k: String = k
+            .chars()
+            .filter(|c| !matches!(c, '\r' | '\n' | '"'))
+            .collect();
+        let safe_v: String = v
+            .chars()
+            .filter(|c| !matches!(c, '\r' | '\n' | '"'))
+            .collect();
+        cfg.push_str(&format!("header = \"{safe_k}: {safe_v}\"\n"));
+    }
+    cfg
+}
+
+/// Perform a bounded outbound HTTP JSON request via `curl --config -` over
+/// stdin so authorization headers never appear in `ps` or command args.
+/// Returns `(status_code, parsed_json_value)`.
+pub async fn http_json_request(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&serde_json::Value>,
+    timeout_secs: u64,
+) -> Result<(u16, serde_json::Value), String> {
+    let mut all_headers: Vec<(&str, &str)> = headers.to_vec();
+    let mut args = vec![
+        "-sS".to_string(),
+        "--max-time".to_string(),
+        timeout_secs.max(1).to_string(),
+        "-X".to_string(),
+        method.to_string(),
+        "--config".to_string(),
+        "-".to_string(),
+        "-w".to_string(),
+        "\n%{http_code}".to_string(),
+        url.to_string(),
+    ];
+    let body_str;
+    if let Some(v) = body {
+        body_str = serde_json::to_string(v).map_err(|e| e.to_string())?;
+        all_headers.push(("Content-Type", "application/json"));
+        args.push("--data-binary".to_string());
+        args.push(body_str);
+    }
+    let stdin_cfg = format_curl_config(&all_headers);
+    let (ok, stdout, stderr) = run_bounded_opts(
+        "curl",
+        &args,
+        None,
+        &[],
+        Some(stdin_cfg.as_bytes()),
+        timeout_secs.saturating_add(5),
+        4 * 1024 * 1024,
+    )
+    .await?;
+    if !ok {
+        return Err(format!("HTTP request failed: {}", stderr.trim()));
+    }
+    let (body_txt, code_txt) = stdout.rsplit_once('\n').unwrap_or((&stdout, "500"));
+    let code: u16 = code_txt.trim().parse().unwrap_or(500);
+    let val = if body_txt.trim().is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_str(body_txt)
+            .unwrap_or_else(|_| serde_json::Value::String(body_txt.trim().to_string()))
+    };
+    Ok((code, val))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::truncate_utf8;
+    use super::{format_curl_config, redact_secret, truncate_utf8};
+
+    #[test]
+    fn http_json_config_and_secret_redaction() {
+        let cfg = format_curl_config(&[
+            ("Authorization", "Bearer tok_123\n--evil"),
+            ("Accept", "application/json"),
+        ]);
+        assert!(cfg.contains("header = \"Authorization: Bearer tok_123--evil\"\n"));
+        assert!(!cfg.contains("\n--evil"));
+        assert!(cfg.contains("header = \"Accept: application/json\"\n"));
+
+        assert_eq!(
+            redact_secret("failed with ghp_secret999 here", "ghp_secret999"),
+            "failed with [REDACTED] here"
+        );
+        assert_eq!(redact_secret("unchanged", ""), "unchanged");
+    }
 
     #[test]
     fn truncate_utf8_respects_char_boundaries() {

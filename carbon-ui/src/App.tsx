@@ -153,7 +153,12 @@ export function App() {
 
   const toast = useCallback((message: string, kind: 'ok' | 'err' = 'ok') => {
     const id = Date.now() + Math.random();
-    setToasts((p) => [...p, { id, message, kind }]);
+    setToasts((p) => {
+      if (p.some((x) => x.message === message && x.kind === kind)) {
+        return p;
+      }
+      return [...p.slice(-2), { id, message, kind }];
+    });
     setTimeout(() => setToasts((p) => p.filter((x) => x.id !== id)), 3500);
   }, []);
 

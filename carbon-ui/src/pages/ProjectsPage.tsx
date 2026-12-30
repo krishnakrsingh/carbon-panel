@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { GitBranch, History, Play, Plus, RefreshCw, RotateCcw, Sparkles, Square, TestTube, Trash2 } from 'lucide-react';
+import { GitBranch, History, Link2, Play, Plus, RefreshCw, RotateCcw, Sparkles, Square, TestTube, Trash2 } from 'lucide-react';
 import { fmtTime, errMsg } from '../lib/api';
 import {
   deploysApi,
   type DeployPipeline,
   type DetectResult,
 } from '../features/deploys/api';
+import { githubApi, type GitHubRepo } from '../features/deploys/githubApi';
+import { GitHubPanel } from '../features/deploys/GitHubPanel';
 import {
   DeployHistoryModal,
   DeployKeyModal,
@@ -247,6 +249,17 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
         }
       />
 
+      <GitHubPanel
+        toast={toast}
+        onPickRepo={(repo: GitHubRepo) => {
+          resetWizard();
+          setName(repo.name);
+          setRepoUrl(repo.clone_url);
+          setBranch(repo.default_branch || 'main');
+          setOpen(true);
+        }}
+      />
+
       {list.length === 0 ? (
         <Panel>
           <EmptyState
@@ -314,6 +327,19 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
                 >
                   Deploy Key
                 </Button>
+                {p.repo_url.includes('github.com') && (
+                  <Button
+                    size="sm"
+                    onClick={async () => {
+                      try {
+                        const r = await githubApi.attachWebhook(p.id);
+                        toast(r.created ? `Attached GitHub webhook #${r.hook_id}` : `Webhook #${r.hook_id} already active`);
+                      } catch (e: unknown) { toast(errMsg(e), 'err'); }
+                    }}
+                  >
+                    <Link2 className="h-3.5 w-3.5" /> Auto-Webhook
+                  </Button>
+                )}
                 <Button size="sm" onClick={() => setHistItem(p)}>
                   <History className="h-3.5 w-3.5" /> History ({(p.history || []).length})
                 </Button>

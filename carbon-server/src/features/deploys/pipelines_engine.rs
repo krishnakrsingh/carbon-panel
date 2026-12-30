@@ -69,6 +69,15 @@ pub(super) async fn run_logged(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    let gh_secret = if program == "git" {
+        let envs = super::github::github_git_env("https://github.com/");
+        for (k, v) in &envs {
+            cmd.env(k, v);
+        }
+        super::github::load_github_config().map(|c| c.access_token)
+    } else {
+        None
+    };
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
@@ -90,6 +99,10 @@ pub(super) async fn run_logged(
 
     let collect = async {
         while let Some(line) = rx.recv().await {
+            let line = match gh_secret.as_deref() {
+                Some(sec) => crate::core::exec::redact_secret(&line, sec),
+                None => line,
+            };
             log.push_str(&line);
             log.push('\n');
             if log.len() > 512 * 1024 {

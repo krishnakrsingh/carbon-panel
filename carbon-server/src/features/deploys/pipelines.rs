@@ -452,7 +452,7 @@ pub fn verify_github_signature(secret: &str, payload: &[u8], header_sig: &str) -
     )
 }
 
-pub(super) fn load_pipelines() -> Vec<DeployPipeline> {
+pub fn load_pipelines() -> Vec<DeployPipeline> {
     crate::store::state_db::load("deploys", &deploys_path()).unwrap_or_default()
 }
 

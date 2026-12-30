@@ -31,12 +31,32 @@ pub enum UndoKind {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UndoStep {
-    RemoveBackupPolicy { policy_id: String },
-    RemoveSiteByDomain { domain: String },
-    RemoveSiteById { site_id: String },
-    DeleteDeployPipeline { pipeline_id: String },
-    RollbackDeployPipeline { pipeline_id: String },
-    RemoveTunnelSubdomain { subdomain: String },
+    RemoveBackupPolicy {
+        policy_id: String,
+    },
+    RemoveSiteByDomain {
+        domain: String,
+    },
+    RemoveSiteById {
+        site_id: String,
+    },
+    DeleteDeployPipeline {
+        pipeline_id: String,
+    },
+    RollbackDeployPipeline {
+        pipeline_id: String,
+    },
+    RemoveTunnelSubdomain {
+        subdomain: String,
+    },
+    RemoveCloudflareDnsRecord {
+        record_id: String,
+    },
+    RemoveGithubWebhook {
+        owner: String,
+        repo: String,
+        hook_id: u64,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -219,6 +239,25 @@ pub async fn restore_snapshot_async(id: &str) -> Result<(String, Vec<String>), S
                 .await;
                 actions.push(format!("removed tunnel route {subdomain}"));
             }
+            UndoStep::RemoveCloudflareDnsRecord { record_id } => {
+                match crate::features::edge::cf_zone::delete_dns_record_data(&record_id).await {
+                    Ok(()) => actions.push(format!("removed Cloudflare DNS record {record_id}")),
+                    Err(e) => actions.push(format!("skipped Cloudflare DNS {record_id}: {e}")),
+                }
+            }
+            UndoStep::RemoveGithubWebhook {
+                owner,
+                repo,
+                hook_id,
+            } => {
+                match crate::features::deploys::github::delete_webhook(&owner, &repo, hook_id).await
+                {
+                    Ok(()) => actions.push(format!(
+                        "removed GitHub webhook #{hook_id} on {owner}/{repo}"
+                    )),
+                    Err(e) => actions.push(format!("skipped GitHub webhook #{hook_id}: {e}")),
+                }
+            }
         }
     }
     crate::features::observability::activity::record(
@@ -282,11 +321,19 @@ mod tests {
                 UndoStep::RemoveBackupPolicy {
                     policy_id: "b1".into(),
                 },
+                UndoStep::RemoveCloudflareDnsRecord {
+                    record_id: "dns1".into(),
+                },
+                UndoStep::RemoveGithubWebhook {
+                    owner: "acme".into(),
+                    repo: "app".into(),
+                    hook_id: 99,
+                },
             ],
         };
         let json = serde_json::to_string(&entry).expect("serialize");
         let back: UndoEntry = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back.kind, UndoKind::Composite);
-        assert_eq!(back.steps.len(), 3);
+        assert_eq!(back.steps.len(), 5);
     }
 }

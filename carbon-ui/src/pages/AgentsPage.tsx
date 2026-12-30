@@ -45,7 +45,7 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
   const totalToolCount = info?.total_tool_count ?? 0;
   const tok = revealed?.token || '<YOUR_TOKEN>';
   const starterPrompt =
-    'Use the carbon MCP server to deploy my repo to myapp.com with Postgres, SSL, and daily backups using launch_app (run dry_run=true first so I can review the plan).';
+    'Use the carbon MCP server to deploy my private repo owner/app to myapp.com with Postgres, Cloudflare DNS + DNS-01 SSL, GitHub push webhook, and daily backups using launch_app (preview with dry_run=true first).';
 
   const load = async () => {
     setLoading(true);
@@ -290,6 +290,17 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
           <CodeBlock code={pairCode.setup_command} />
         </Panel>
       )}
+
+      <div className="mb-4 flex flex-wrap items-center gap-2 rounded-[8px] border border-[#ebebeb] bg-[#fafafa] px-3.5 py-2.5 text-[12px]">
+        <span className="font-medium text-[#4d4d4d]">Zero-Touch Autopilot:</span>
+        <Badge tone={info?.ubuntu_supported ? 'ok' : 'warn'}>
+          {info?.ubuntu_supported ? 'Ubuntu LTS' : 'Dev / non-Ubuntu'}
+        </Badge>
+        <Badge tone={pairPreset === 'autopilot' ? 'blue' : 'ok'}>
+          preset: {pairPreset}
+        </Badge>
+        <span className="text-[#8f8f8f]">Connect GitHub in Deployments &amp; Cloudflare in Domains to let your agent automate DNS, SSL, private clones &amp; webhooks.</span>
+      </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <Panel title="MCP Endpoint" subtitle="Streamable HTTP transport" className="lg:col-span-2">

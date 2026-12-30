@@ -10,7 +10,7 @@ use crate::features::identity::auth::ExposureMode;
 #[derive(Debug, Clone, Deserialize, rmcp::schemars::JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 pub struct LaunchAppInput {
-    /// HTTPS or git@ repository URL to deploy.
+    /// HTTPS/git@ URL or GitHub shorthand `owner/repo` to deploy.
     pub repo_url: String,
     /// Optional git branch (default: `main`).
     #[serde(default)]
@@ -45,6 +45,15 @@ pub struct LaunchAppInput {
     /// Optional extra environment variables written to the pipeline's `0600` `.env`.
     #[serde(default)]
     pub env: Option<HashMap<String, String>>,
+    /// Auto-upsert Cloudflare DNS record when Cloudflare is connected (default: `true`).
+    #[serde(default)]
+    pub auto_dns: Option<bool>,
+    /// Enable Cloudflare orange-cloud proxy for auto-created A records (default: `true` with DNS-01).
+    #[serde(default)]
+    pub proxied: Option<bool>,
+    /// Auto-register GitHub push/PR webhook when GitHub & public_url are configured (default: `true`).
+    #[serde(default)]
+    pub auto_webhook: Option<bool>,
     /// Preview the exact launch plan & risk summary without changing anything.
     #[serde(default)]
     pub dry_run: Option<bool>,
@@ -228,11 +237,13 @@ pub fn build_launch_plan(
     input: &LaunchAppInput,
     default_mode: &ExposureMode,
 ) -> Result<Value, String> {
-    let repo = input.repo_url.trim();
+    let repo = crate::features::deploys::github::normalize_repo_url(&input.repo_url);
     if !repo.starts_with("https://") && !repo.starts_with("git@") {
-        return Err("repo_url must start with https:// or git@".to_string());
+        return Err("repo_url must be https://, git@, or GitHub shorthand owner/repo".to_string());
     }
-    let name = derive_app_name(input.name.as_deref(), repo);
+    let gh_connected = crate::features::deploys::github::load_github_config().is_some();
+    let cf_cfg = crate::features::edge::tunnel::load_cf_config();
+    let name = derive_app_name(input.name.as_deref(), &repo);
     let domain = input
         .domain
         .as_deref()
@@ -270,9 +281,27 @@ pub fn build_launch_plan(
         .filter(|s| !s.is_empty())
         .unwrap_or("main");
     let db_name = db_spec.as_ref().map(|_| db_name_for_app(&name));
+    let domain_in_cf = domain
+        .as_deref()
+        .zip(cf_cfg.as_ref())
+        .is_some_and(|(d, c)| crate::features::edge::cf_zone::domain_in_zone(d, &c.zone_name));
+    let auto_dns = input.auto_dns.unwrap_or(domain_in_cf);
+    let proxied = input.proxied.unwrap_or(domain_in_cf);
+    let effective_challenge =
+        input
+            .ssl_challenge
+            .as_deref()
+            .unwrap_or(if domain_in_cf { "dns-01" } else { "http-01" });
+    let is_gh_repo = crate::features::deploys::github::parse_github_owner_repo(&repo).is_some();
+    let auto_webhook = input.auto_webhook.unwrap_or(gh_connected && is_gh_repo);
 
     let mut steps = vec![format!(
-        "Inspect {repo} (branch '{branch}') with detect_repo_stack"
+        "Inspect {repo} (branch '{branch}') with detect_repo_stack{}",
+        if gh_connected && is_gh_repo {
+            " (using connected GitHub auth)"
+        } else {
+            ""
+        }
     )];
     if let Some(ref spec) = db_spec {
         steps.push(format!(
@@ -287,12 +316,20 @@ pub fn build_launch_plan(
             .map(|p| format!(" on port {p}"))
             .unwrap_or_else(|| " (auto-detected port)".to_string())
     ));
+    if auto_webhook && is_gh_repo {
+        steps
+            .push("Auto-register GitHub HMAC push/PR webhook for zero-touch redeploys".to_string());
+    }
     if let Some(ref d) = domain {
+        if auto_dns && mode == "direct" && domain_in_cf {
+            steps.push(format!(
+                "Upsert Cloudflare DNS A record for {d} -> VPS IP (proxied={proxied})"
+            ));
+        }
         steps.push(format!("Publish '{name}' to {d} via {mode} mode"));
         if want_ssl && mode == "direct" {
             steps.push(format!(
-                "Request & attach Let's Encrypt TLS cert for {d} ({})",
-                input.ssl_challenge.as_deref().unwrap_or("http-01")
+                "Request & attach Let's Encrypt TLS cert for {d} ({effective_challenge})"
             ));
         }
     }
@@ -321,6 +358,15 @@ pub fn build_launch_plan(
             "bound": format!("127.0.0.1:{}", s.default_host_port),
         })),
         "ssl": want_ssl && domain.is_some(),
+        "ssl_challenge": effective_challenge,
+        "auto_dns": auto_dns && domain_in_cf,
+        "proxied": proxied,
+        "auto_webhook": auto_webhook && is_gh_repo,
+        "integrations_ready": {
+            "github": gh_connected,
+            "cloudflare": cf_cfg.is_some(),
+            "domain_in_cf_zone": domain_in_cf,
+        },
         "daily_backup": want_backup,
         "backup_retention": retention,
         "steps": steps,
@@ -381,6 +427,9 @@ mod tests {
             port: None,
             mode: Some("direct".into()),
             env: None,
+            auto_dns: None,
+            proxied: None,
+            auto_webhook: None,
             dry_run: Some(true),
         };
         let plan = build_launch_plan(&input, &ExposureMode::Direct).expect("dry run plan");
@@ -391,6 +440,31 @@ mod tests {
         assert_eq!(plan["ssl"], true);
         assert_eq!(plan["backup_retention"], 14);
         assert!(plan["steps"].as_array().unwrap().len() >= 5);
+    }
+
+    #[test]
+    fn shorthand_owner_repo_normalizes_cleanly() {
+        let input = LaunchAppInput {
+            repo_url: "acme/private-saas".into(),
+            branch: None,
+            name: None,
+            domain: Some("saas.example.com".into()),
+            database: Some("postgres".into()),
+            ssl: Some(true),
+            ssl_challenge: None,
+            daily_backup: Some(true),
+            backup_retention: None,
+            port: None,
+            mode: Some("direct".into()),
+            env: None,
+            auto_dns: Some(true),
+            proxied: Some(true),
+            auto_webhook: Some(true),
+            dry_run: Some(true),
+        };
+        let plan = build_launch_plan(&input, &ExposureMode::Direct).expect("shorthand plan");
+        assert_eq!(plan["repo_url"], "https://github.com/acme/private-saas.git");
+        assert_eq!(plan["app_name"], "private-saas");
     }
 
     #[test]
@@ -408,6 +482,9 @@ mod tests {
             port: None,
             mode: None,
             env: None,
+            auto_dns: None,
+            proxied: None,
+            auto_webhook: None,
             dry_run: Some(true),
         };
         assert!(build_launch_plan(&bad_repo, &ExposureMode::Direct).is_err());

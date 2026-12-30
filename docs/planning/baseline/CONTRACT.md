@@ -4,8 +4,8 @@
 
 Pure external contract (no file paths or LOC stats — refactors must keep this diff empty).
 
-- REST routes: **234**
-- MCP tools: **109**
+- REST routes: **253**
+- MCP tools: **123**
 - MCP resources/templates: **13**
 
 ## REST routes
@@ -79,6 +79,7 @@ Pure external contract (no file paths or LOC stats — refactors must keep this 
 | `/api/deploys/{id}` | DELETE,PUT |
 | `/api/deploys/{id}/cancel` | POST |
 | `/api/deploys/{id}/deploy-key` | DELETE,GET,POST |
+| `/api/deploys/{id}/github-webhook` | POST |
 | `/api/deploys/{id}/logs/stream` | GET |
 | `/api/deploys/{id}/preview` | POST |
 | `/api/deploys/{id}/rollback` | POST |
@@ -134,6 +135,20 @@ Pure external contract (no file paths or LOC stats — refactors must keep this 
 | `/api/files/trash/{id}/restore` | POST |
 | `/api/files/upload` | POST |
 | `/api/files/write` | POST |
+| `/api/github/app/callback` | GET |
+| `/api/github/app/manifest` | GET |
+| `/api/github/app/refresh` | POST |
+| `/api/github/app/setup` | GET |
+| `/api/github/app/status` | GET |
+| `/api/github/connect` | DELETE,POST |
+| `/api/github/device/poll` | POST |
+| `/api/github/device/start` | POST |
+| `/api/github/repos` | GET,POST |
+| `/api/github/repos/{owner}/{repo}/branches` | GET |
+| `/api/github/repos/{owner}/{repo}/pulls` | GET |
+| `/api/github/repos/{owner}/{repo}/webhooks` | GET,POST |
+| `/api/github/repos/{owner}/{repo}/webhooks/{hook_id}` | DELETE |
+| `/api/github/status` | GET |
 | `/api/hooks/deploy/{id}` | POST |
 | `/api/hosts` | GET,POST |
 | `/api/hosts/{id}` | DELETE |
@@ -220,6 +235,7 @@ Pure external contract (no file paths or LOC stats — refactors must keep this 
 | `/api/tunnels/config` | GET,POST |
 | `/api/tunnels/discover` | POST |
 | `/api/tunnels/dns` | GET,POST |
+| `/api/tunnels/dns/upsert` | POST |
 | `/api/tunnels/dns/{id}` | DELETE |
 | `/api/tunnels/publish` | POST |
 | `/api/tunnels/quick` | GET,POST |
@@ -227,6 +243,9 @@ Pure external contract (no file paths or LOC stats — refactors must keep this 
 | `/api/tunnels/route` | DELETE |
 | `/api/tunnels/routes` | GET |
 | `/api/tunnels/test` | POST |
+| `/api/tunnels/zone` | GET |
+| `/api/tunnels/zone/purge-cache` | POST |
+| `/api/tunnels/zone/ssl-mode` | POST |
 | `/api/vpn/status` | GET |
 | `/api/vpn/tailscale/down` | POST |
 | `/api/vpn/tailscale/up` | POST |
@@ -256,6 +275,12 @@ Pure external contract (no file paths or LOC stats — refactors must keep this 
 | `ban_ip` | admin | - |
 | `batch_exec` | exec | exec |
 | `bulk_delete` | files | files |
+| `cf_delete_dns_record` | - | deploy |
+| `cf_list_dns_records` | - | - |
+| `cf_purge_cache` | - | deploy |
+| `cf_set_ssl_mode` | - | deploy |
+| `cf_upsert_dns_record` | - | deploy |
+| `cf_zone_status` | - | - |
 | `check_dns_propagation` | read | - |
 | `chmod_path` | files | files |
 | `compose_up` | deploy | deploy |
@@ -295,6 +320,14 @@ Pure external contract (no file paths or LOC stats — refactors must keep this 
 | `get_site_analytics` | read | - |
 | `get_system_info` | read | - |
 | `get_waf_hits` | read | - |
+| `github_create_repo` | - | deploy |
+| `github_create_webhook` | - | deploy |
+| `github_delete_webhook` | - | deploy |
+| `github_list_branches` | - | - |
+| `github_list_prs` | - | - |
+| `github_list_repos` | - | - |
+| `github_list_webhooks` | - | - |
+| `github_status` | - | - |
 | `host_capabilities` | read | - |
 | `host_overview` | read | - |
 | `host_triage` | read | - |

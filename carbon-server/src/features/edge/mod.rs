@@ -5,6 +5,7 @@ mod acme_handlers;
 mod acme_proto;
 pub mod certs;
 mod certs_pem;
+pub mod cf_zone;
 pub mod dns_check;
 pub mod profile;
 pub mod publish;
@@ -46,7 +47,17 @@ pub fn router() -> axum::Router<crate::features::identity::auth::AuthState> {
             "/api/tunnels/dns",
             get(tunnel::list_dns_records).post(tunnel::create_dns_record),
         )
+        .route("/api/tunnels/dns/upsert", post(cf_zone::upsert_dns_handler))
         .route("/api/tunnels/dns/{id}", delete(tunnel::delete_dns_record))
+        .route("/api/tunnels/zone", get(cf_zone::get_zone_handler))
+        .route(
+            "/api/tunnels/zone/ssl-mode",
+            post(cf_zone::set_ssl_mode_handler),
+        )
+        .route(
+            "/api/tunnels/zone/purge-cache",
+            post(cf_zone::purge_cache_handler),
+        )
         .route("/api/tunnels/routes", get(tunnel::list_routes))
         .route("/api/tunnels/publish", post(tunnel::publish_route))
         .route("/api/tunnels/route", delete(tunnel::delete_route))

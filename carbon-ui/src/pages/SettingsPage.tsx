@@ -17,6 +17,7 @@ import {
   type SshKeyItem,
   type TotpPending,
 } from '../features/settings/api';
+import { domainsApi, type CfDiscoverResponse } from '../features/domains/api';
 import { Badge, Button, ConfirmDialog, PageHeader, Panel } from '../components/UI';
 import { BrandLogo } from '../components/AppLogo';
 
@@ -31,6 +32,9 @@ export function SettingsPage({
   const [pwNew, setPwNew] = useState('');
   const [logRot, setLogRot] = useState<LogRotationPolicy | null>(null);
   const [cf, setCf] = useState<CloudflareConfig>({ account_id: '', zone_id: '', zone_name: '', tunnel_id: '', api_token: '', has_token: false });
+  const [cfDiscovered, setCfDiscovered] = useState<CfDiscoverResponse | null>(null);
+  const [cfZoneIdx, setCfZoneIdx] = useState(0);
+  const [cfBusy, setCfBusy] = useState(false);
   const [profile, setProfile] = useState<ExposureProfile>({ exposure_mode: 'direct', cloudflare_enabled: false, public_url: '' });
   const [totpEnabled, setTotpEnabled] = useState<boolean | null>(null);
   const [totpPending, setTotpPending] = useState<TotpPending | null>(null);
@@ -170,18 +174,113 @@ export function SettingsPage({
             }}>Update Password</Button>
           </div>
         </Panel>
-        <Panel title="Cloudflare API" actions={<Button size="sm" onClick={async () => {
-          try { const r = await settingsApi.testCloudflare(); toast(`Connected: ${r.tunnel_name || 'tunnel'}`); } catch (e: unknown) { toast(errMsg(e), 'err'); }
-        }}>Test Connection</Button>}>
+        <Panel
+          title="Cloudflare API"
+          subtitle="Paste 1 scoped token — Carbon auto-discovers Account, Zone & Tunnel."
+          actions={
+            <Button size="sm" onClick={async () => {
+              try { const r = await settingsApi.testCloudflare(); toast(`Connected: ${r.tunnel_name || 'tunnel'}`); } catch (e: unknown) { toast(errMsg(e), 'err'); }
+            }}>Test Connection</Button>
+          }
+        >
           <div className="space-y-3">
-            <input value={cf.account_id} onChange={(e) => setCf({ ...cf, account_id: e.target.value })} placeholder="Account ID" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
-            <input value={cf.zone_id} onChange={(e) => setCf({ ...cf, zone_id: e.target.value })} placeholder="Zone ID" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
-            <input value={cf.zone_name} onChange={(e) => setCf({ ...cf, zone_name: e.target.value })} placeholder="Zone Name (e.g. example.com)" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
-            <input value={cf.tunnel_id} onChange={(e) => setCf({ ...cf, tunnel_id: e.target.value })} placeholder="Tunnel ID" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
-            <input type="password" value={cf.api_token} onChange={(e) => setCf({ ...cf, api_token: e.target.value })} placeholder={cf.has_token ? 'Token saved (paste to replace)' : 'Scoped API Token'} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
-            <Button variant="primary" onClick={async () => {
-              try { await settingsApi.saveCloudflareConfig(cf); toast('Cloudflare settings saved'); } catch (e: unknown) { toast(errMsg(e), 'err'); }
-            }}>Save Cloudflare Config</Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="password"
+                value={cf.api_token}
+                onChange={(e) => setCf({ ...cf, api_token: e.target.value })}
+                placeholder={cf.has_token ? 'Token saved (paste new token to replace)' : 'Paste 1 Cloudflare API Token'}
+                className="min-w-[200px] flex-1 rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]"
+              />
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={cfBusy}
+                onClick={async () => {
+                  if (!cf.api_token.trim()) {
+                    toast('Paste a Cloudflare API token first', 'err');
+                    return;
+                  }
+                  setCfBusy(true);
+                  try {
+                    const res = await domainsApi.discoverCf(cf.api_token.trim());
+                    setCfDiscovered(res);
+                    setCfZoneIdx(0);
+                    const count = res.zones?.length || 0;
+                    toast(count ? `Found ${count} zone(s) — pick one below` : 'No zones found for this token', count ? 'ok' : 'err');
+                  } catch (e: unknown) {
+                    toast(errMsg(e), 'err');
+                  } finally {
+                    setCfBusy(false);
+                  }
+                }}
+              >
+                {cfBusy ? 'Discovering…' : 'Auto-Discover'}
+              </Button>
+            </div>
+            <a
+              href={`https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=${encodeURIComponent(JSON.stringify([{ key: 'dns', type: 'edit' }, { key: 'zone', type: 'read' }, { key: 'ssl_and_certificates', type: 'edit' }, { key: 'cache_purge', type: 'purge' }, { key: 'cloudflare_tunnel', type: 'edit' }]))}&name=Carbon+Panel`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-[12px] font-medium text-[#0070f3] hover:underline"
+            >
+              Create pre-filled Cloudflare token (1 click) <ExternalLink className="h-3 w-3" />
+            </a>
+            {cfDiscovered?.zones && cfDiscovered.zones.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 rounded-[8px] border border-[#a7f3d0] bg-[#ecfdf5] p-2.5">
+                <select
+                  value={cfZoneIdx}
+                  onChange={(e) => setCfZoneIdx(Number(e.target.value))}
+                  className="h-8 flex-1 rounded-[6px] border border-[#ebebeb] bg-white px-2 text-[12.5px]"
+                >
+                  {cfDiscovered.zones.map((z, idx) => (
+                    <option key={z.id} value={idx}>{z.name}</option>
+                  ))}
+                </select>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={cfBusy}
+                  onClick={async () => {
+                    const z = cfDiscovered.zones?.[cfZoneIdx];
+                    const accId = z?.account_id || cfDiscovered.accounts?.[0]?.id || '';
+                    if (!z || !accId) { toast('Missing zone/account info', 'err'); return; }
+                    setCfBusy(true);
+                    try {
+                      await domainsApi.bootstrapCf({
+                        api_token: cf.api_token.trim(),
+                        account_id: accId,
+                        zone_id: z.id,
+                        zone_name: z.name,
+                        tunnel_name: 'carbon-panel',
+                        expose_panel: false,
+                      });
+                      setCf({ ...cf, account_id: accId, zone_id: z.id, zone_name: z.name, has_token: true });
+                      setCfDiscovered(null);
+                      toast(`Connected Cloudflare zone ${z.name}`);
+                    } catch (e: unknown) {
+                      toast(errMsg(e), 'err');
+                    } finally {
+                      setCfBusy(false);
+                    }
+                  }}
+                >
+                  Connect Zone
+                </Button>
+              </div>
+            )}
+            <details className="rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[12px]">
+              <summary className="cursor-pointer font-medium text-[#666]">Advanced: manual IDs</summary>
+              <div className="mt-2.5 space-y-2">
+                <input value={cf.account_id} onChange={(e) => setCf({ ...cf, account_id: e.target.value })} placeholder="Account ID" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[12px]" />
+                <input value={cf.zone_id} onChange={(e) => setCf({ ...cf, zone_id: e.target.value })} placeholder="Zone ID" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[12px]" />
+                <input value={cf.zone_name} onChange={(e) => setCf({ ...cf, zone_name: e.target.value })} placeholder="Zone Name (e.g. example.com)" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[12px]" />
+                <input value={cf.tunnel_id} onChange={(e) => setCf({ ...cf, tunnel_id: e.target.value })} placeholder="Tunnel ID" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[12px]" />
+                <Button size="sm" onClick={async () => {
+                  try { await settingsApi.saveCloudflareConfig(cf); toast('Cloudflare settings saved'); } catch (e: unknown) { toast(errMsg(e), 'err'); }
+                }}>Save Manual Config</Button>
+              </div>
+            </details>
           </div>
         </Panel>
         <Panel title="Docker Log Rotation" actions={<RotateCcw className="h-4 w-4 text-[#8f8f8f]" />}>
