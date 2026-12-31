@@ -34,17 +34,19 @@ Carbon gives your agent a real Ubuntu server through **one MCP endpoint**, backe
 
 ## How It Works
 
-```mermaid
-flowchart LR
-    Agent["AI Agent<br/>(Claude Code · Codex · OpenCode · Cursor)"]
-    Carbon["Carbon Control Plane<br/>(Single Rust Binary + Embedded UI)"]
-    Console["Operator Console<br/>(Watch · Approve · Roll Back)"]
-    Infra["Server Primitives<br/>(Docker · Nginx · TLS · DBs · Backups · systemd)"]
+Every agent request flows through a **4-stage guardrail pipeline** inside one Rust binary before touching your host — and privileged actions block in-turn until you approve them in the web console.
 
-    Agent -- "MCP / Streamable HTTP<br/>scoped token + approval gate" --> Carbon
-    Carbon <--> Console
-    Carbon --> Infra
-```
+<p align="center">
+  <img src="docs/assets/architecture.svg" alt="Carbon MCP Control Plane Architecture and Guardrail Pipeline" width="100%" />
+</p>
+
+### Golden Path: `launch_app` & Composite Undo
+
+When an agent deploys a repo, Carbon wires an isolated `carbon-apps` Docker network, mounts the engine-specific database volume, injects a `0600` `.env`, publishes Nginx + TLS, sets up a daily DB backup policy, and writes **one composite undo record** so `undo_change` replays everything in reverse.
+
+<p align="center">
+  <img src="docs/assets/launch-flow.svg" alt="Carbon launch_app Golden Path and Composite Undo Flow" width="100%" />
+</p>
 
 ### What Makes Carbon Different
 
