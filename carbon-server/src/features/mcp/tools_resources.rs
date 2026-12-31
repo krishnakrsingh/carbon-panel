@@ -102,6 +102,7 @@ pub(super) fn resource_allowed_for_auth(uri: &str, auth: &McpAuth) -> bool {
 pub(super) fn prompt_allowed_for_auth(name: &str, auth: &McpAuth) -> bool {
     let tool = match name {
         "deploy_project" => "launch_app",
+        "golden_path" => "launch_app",
         "diagnose_host" => "host_triage",
         _ => return false,
     };

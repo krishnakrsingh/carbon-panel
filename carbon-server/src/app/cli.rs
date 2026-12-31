@@ -114,11 +114,56 @@ pub fn run_cli() -> Option<i32> {
             }
         }
         "mcp-token" => Some(run_mcp_token_cli(&args)),
+        "pair" => Some(run_pair_cli(&args)),
         _ => {
-            eprintln!("Usage: carbon [serve | version | init --user U --password P --bind ADDR | reset-password --password P | mcp-token <create|list|revoke>]");
+            eprintln!("Usage: carbon [serve | version | init --user U --password P --bind ADDR | reset-password --password P | mcp-token <create|list|revoke> | pair [--server URL] [--code CODE]]");
             Some(1)
         }
     }
+}
+
+/// Print the agent-pairing one-liner. The short-lived pairing code is minted by
+/// the running server (Agents page or the authenticated pair API), so this
+/// command is a discoverable, copy-paste-ready guide rather than a second
+/// pairing store.
+fn run_pair_cli(args: &[String]) -> i32 {
+    let mut server = "http://127.0.0.1:18080".to_string();
+    let mut code = String::new();
+    let mut i = 2;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--server" if i + 1 < args.len() => {
+                server = args[i + 1].trim_end_matches('/').to_string();
+                i += 2;
+            }
+            "--code" if i + 1 < args.len() => {
+                code = args[i + 1].clone();
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    let setup = if code.is_empty() {
+        format!("{server}/mcp/setup.sh?code=<PAIRING_CODE>")
+    } else {
+        format!("{server}/mcp/setup.sh?code={code}")
+    };
+    println!("Carbon Panel — pair an AI coding agent");
+    println!();
+    println!("1. Open the Carbon UI → Agents & MCP → Pair new agent, and copy the 6-char code.");
+    println!("   (Or call the authenticated POST /api/mcp/pair endpoint.)");
+    println!("2. On the machine running your agent, execute:");
+    println!();
+    println!("   curl -fsSL \"{setup}\" | bash");
+    println!();
+    println!("The setup script detects and configures Claude Code, OpenAI Codex, OpenCode,");
+    println!("Cursor, VS Code, Windsurf and Gemini CLI (with .bak backups). Restart the agent");
+    println!("afterwards. The code is single-use and expires in 5 minutes.");
+    if code.is_empty() {
+        println!();
+        println!("Tip: pass --code <CODE> to print the ready-to-run command, and --server for a remote panel.");
+    }
+    0
 }
 
 /// Manage MCP bearer tokens from the CLI, mirroring the Settings UI.

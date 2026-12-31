@@ -146,6 +146,10 @@ pub(super) fn nginx_installed() -> bool {
 /// never reached `nginx -s reload` on systemd-less containers because
 /// systemctl *runs* and exits non-zero with a bus error.
 pub(crate) fn reload_nginx() -> Result<(), String> {
+    // Hardened non-root deployment: delegate to the root helper (it validates).
+    if crate::platform::privileged::uses_helper() {
+        return crate::platform::privileged::nginx_reload();
+    }
     let direct = Command::new("nginx").args(["-s", "reload"]).output();
     match direct {
         Ok(o) if o.status.success() => return Ok(()),
@@ -166,6 +170,11 @@ pub(super) fn test_and_reload() -> Result<String, String> {
     if !nginx_installed() {
         return Err("nginx not installed; config written only".to_string());
     }
+    // The privileged helper runs `nginx -t` itself as root.
+    if crate::platform::privileged::uses_helper() {
+        crate::platform::privileged::nginx_reload()?;
+        return Ok("nginx config tested and reloaded via privileged helper".to_string());
+    }
     let test = Command::new("nginx")
         .arg("-t")
         .output()
@@ -180,6 +189,95 @@ pub(super) fn test_and_reload() -> Result<String, String> {
     Ok("nginx reloaded".to_string())
 }
 
+/// Bounded on-disk history of replaced vhost files (last 10 per site). This is
+/// the always-on safety net: every overwrite/removal preserves the previous
+/// config before Nginx is touched, independent of the MCP undo store.
+fn history_dir_for(name: &str) -> PathBuf {
+    crate::platform::paths::config_dir()
+        .join("nginx-history")
+        .join(slugify(name))
+}
+
+fn history_save(path: &std::path::Path, name: &str) {
+    let Ok(meta) = fs::metadata(path) else {
+        return;
+    };
+    if !meta.is_file() {
+        return;
+    }
+    let dir = history_dir_for(name);
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let dest = dir.join(format!("{}.conf", now_secs()));
+    if fs::copy(path, &dest).is_err() {
+        return;
+    }
+    // Keep the 10 newest snapshots (epoch-prefixed names sort chronologically).
+    if let Ok(entries) = fs::read_dir(&dir) {
+        let mut files: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.is_file())
+            .collect();
+        files.sort();
+        while files.len() > 10 {
+            let old = files.remove(0);
+            let _ = fs::remove_file(old);
+        }
+    }
+}
+
+/// Copy the current vhost config for `name` into the explicit undo snapshot
+/// store. Returns `None` when no config file exists yet (new site).
+pub fn snapshot_site_config(name: &str) -> Option<String> {
+    let src = nginx_dir().join(config_file_name(name));
+    if !src.is_file() {
+        return None;
+    }
+    let dir = crate::platform::paths::config_dir()
+        .join("undo-snapshots")
+        .join("nginx");
+    fs::create_dir_all(&dir).ok()?;
+    let dest = dir.join(format!("{}-{}.conf", now_secs(), slugify(name)));
+    fs::copy(&src, &dest).ok()?;
+    Some(dest.to_string_lossy().into_owned())
+}
+
+/// Restore a vhost config from an undo snapshot. `snapshot == None` means the
+/// config did not exist before the action, so undo removes it. Validates and
+/// reloads Nginx when installed.
+pub fn restore_site_config_snapshot(name: &str, snapshot: Option<&str>) -> Result<(), String> {
+    let target = nginx_dir().join(config_file_name(name));
+    match snapshot {
+        Some(src) => {
+            let src_path = PathBuf::from(src);
+            let root = crate::platform::paths::config_dir()
+                .join("undo-snapshots")
+                .join("nginx");
+            let root_canon = root.canonicalize().unwrap_or_default();
+            let src_canon = src_path
+                .canonicalize()
+                .map_err(|e| format!("snapshot unreadable: {e}"))?;
+            if root_canon.as_os_str().is_empty() || !src_canon.starts_with(&root_canon) {
+                return Err("snapshot path is outside the undo store".into());
+            }
+            if let Some(parent) = target.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            fs::copy(&src_canon, &target).map_err(|e| format!("failed to restore vhost: {e}"))?;
+        }
+        None => {
+            let _ = fs::remove_file(&target);
+        }
+    }
+    match test_and_reload() {
+        Ok(_) => Ok(()),
+        Err(e) if e.contains("not installed") => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 pub(super) fn write_site_config(site: &Site) -> Result<(), String> {
     let dir = nginx_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -189,8 +287,18 @@ pub(super) fn write_site_config(site: &Site) -> Result<(), String> {
     // or on undefined WAF variables.
     crate::features::security::waf::ensure_waf_files();
     let path = dir.join(config_file_name(&site.name));
-    crate::platform::paths::atomic_write(&path, render_nginx_config(site))
-        .map_err(|e| e.to_string())?;
+    history_save(&path, &site.name);
+    let rendered = render_nginx_config(site);
+    if crate::platform::privileged::uses_helper() {
+        // Hardened non-root service: the root helper writes /etc/nginx.
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        crate::platform::privileged::nginx_install_conf(file_name, &rendered)?;
+    } else {
+        crate::platform::paths::atomic_write(&path, rendered).map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -275,7 +383,17 @@ pub fn upsert_proxy_site(name: &str, domains: Vec<String>, proxy_to: &str) -> Re
 }
 
 fn remove_site_config(name: &str) {
-    let _ = fs::remove_file(nginx_dir().join(config_file_name(name)));
+    let path = nginx_dir().join(config_file_name(name));
+    history_save(&path, name);
+    if crate::platform::privileged::uses_helper() {
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let _ = crate::platform::privileged::nginx_remove_conf(file_name);
+    } else {
+        let _ = fs::remove_file(path);
+    }
 }
 
 /// Delete a site by id (registry + vhost file + reload). Used by preview

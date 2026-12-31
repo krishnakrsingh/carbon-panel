@@ -94,6 +94,16 @@ pub enum UndoStep {
         path: String,
         mode: String,
     },
+    /// Restore an Nginx vhost from a pre-change snapshot. `snapshot == None`
+    /// means no config existed before, so undo removes the current one.
+    RestoreNginxConfig {
+        site_name: String,
+        snapshot: Option<String>,
+    },
+    /// Remove a Carbon-managed Caddy site block (reverse-proxy coexistence).
+    RemoveCaddySite {
+        name: String,
+    },
 }
 
 /// Docker object references interpolated into API paths must be simple
@@ -460,6 +470,24 @@ pub async fn restore_snapshot_async(id: &str) -> Result<(String, Vec<String>), S
                     }
                 }
             }
+            UndoStep::RestoreNginxConfig {
+                site_name,
+                snapshot,
+            } => {
+                match crate::features::sites::vhosts::restore_site_config_snapshot(
+                    &site_name,
+                    snapshot.as_deref(),
+                ) {
+                    Ok(()) => actions.push(format!("restored nginx config for {site_name}")),
+                    Err(e) => actions.push(format!("skipped nginx restore {site_name}: {e}")),
+                }
+            }
+            UndoStep::RemoveCaddySite { name } => {
+                match crate::features::edge::proxy_coexist::remove_caddy_site(&name) {
+                    Ok(()) => actions.push(format!("removed caddy site {name}")),
+                    Err(e) => actions.push(format!("skipped caddy site {name}: {e}")),
+                }
+            }
         }
     }
     crate::features::observability::activity::record(
@@ -564,6 +592,10 @@ mod tests {
                 path: "/tmp/script.sh".into(),
                 mode: "644".into(),
             },
+            UndoStep::RestoreNginxConfig {
+                site_name: "golden".into(),
+                snapshot: Some("/etc/carbon-panel/undo-snapshots/nginx/1-golden.conf".into()),
+            },
         ];
         let json = serde_json::to_string(&steps).expect("serialize");
         let back: Vec<UndoStep> = serde_json::from_str(&json).expect("deserialize");
@@ -574,5 +606,6 @@ mod tests {
         assert!(json.contains("\"type\":\"restore_trash_item\""));
         assert!(json.contains("\"type\":\"restore_database_backup\""));
         assert!(json.contains("\"type\":\"chmod_back\""));
+        assert!(json.contains("\"type\":\"restore_nginx_config\""));
     }
 }

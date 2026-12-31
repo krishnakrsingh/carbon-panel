@@ -4,3 +4,4 @@
 pub mod distro;
 pub mod docker_client;
 pub mod paths;
+pub mod privileged;

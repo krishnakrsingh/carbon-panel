@@ -318,6 +318,16 @@ PY
 [ -d "$HOME/.codeium/windsurf" ] && merge_cfg "$HOME/.codeium/windsurf/mcp_config.json" "mcpServers" "serverUrl" "" || true
 [ -f "$HOME/.claude.json" ] && merge_cfg "$HOME/.claude.json" "mcpServers" "url" "http" || true
 [ -d "$HOME/.vscode" ] && merge_cfg "$HOME/.vscode/mcp.json" "servers" "url" "http" || true
+[ -f "$HOME/.config/opencode/opencode.json" ] && merge_cfg "$HOME/.config/opencode/opencode.json" "mcp" "url" "remote" || true
+[ -f "$HOME/.opencode.json" ] && merge_cfg "$HOME/.opencode.json" "mcp" "url" "remote" || true
+# OpenAI Codex CLI uses TOML (~/.codex/config.toml); append a managed block
+# only when no carbon server is configured yet (duplicate tables are invalid).
+if [ -d "$HOME/.codex" ] && ! grep -q "mcp_servers.carbon" "$HOME/.codex/config.toml" 2>/dev/null; then
+  mkdir -p "$HOME/.codex"
+  [ -f "$HOME/.codex/config.toml" ] && cp "$HOME/.codex/config.toml" "$HOME/.codex/config.toml.bak"
+  printf '\n# BEGIN carbon-pair\n[mcp_servers.carbon]\nurl = "%s"\n\n[mcp_servers.carbon.http_headers]\nAuthorization = "Bearer %s"\n# END carbon-pair\n' "$ENDPOINT" "$TOKEN" >> "$HOME/.codex/config.toml"
+  echo "  ✓ Updated $HOME/.codex/config.toml (backup: config.toml.bak)"
+fi
 echo "✓ Carbon MCP paired! Endpoint: $ENDPOINT (preset: $PRESET)"
 echo "  (Restart your agent client to load the carbon MCP server.)"
 "#
@@ -395,5 +405,33 @@ mod tests {
         assert!(s.contains(".codeium/windsurf/mcp_config.json"));
         assert!(s.contains(".claude.json"));
         assert!(s.contains(".vscode/mcp.json"));
+        assert!(s.contains(".config/opencode/opencode.json"));
+        assert!(s.contains("\"mcp\""));
+        assert!(s.contains(".codex/config.toml"));
+        assert!(s.contains("[mcp_servers.carbon]"));
+        assert!(s.contains("mcp_servers.carbon.http_headers"));
+        // The token/code are interpolated, never left as placeholders.
+        assert!(s.contains("ABC-123"));
+        assert!(s.contains("https://panel.example.com"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_script_is_valid_bash() {
+        let s = render_setup_script("http://127.0.0.1:18080", "ABC-123");
+        let dir = std::env::temp_dir().join(format!("carbon-pair-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("setup.sh");
+        std::fs::write(&path, s).unwrap();
+        let out = std::process::Command::new("bash")
+            .args(["-n", path.to_string_lossy().as_ref()])
+            .output()
+            .expect("bash available");
+        assert!(
+            out.status.success(),
+            "bash -n failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

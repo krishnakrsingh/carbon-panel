@@ -13,6 +13,7 @@
 //! - [`rest`]   — cookie-authenticated REST endpoints for token management.
 pub mod approvals;
 pub mod exec;
+mod exec_sandbox;
 pub mod jobs;
 pub mod launch;
 mod launch_plan;

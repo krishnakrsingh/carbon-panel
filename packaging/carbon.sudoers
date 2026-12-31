@@ -1,0 +1,13 @@
+# Carbon Panel privilege separation (Phase 2).
+#
+# Install with:
+#   install -o root -g root -m 0440 packaging/carbon.sudoers /etc/sudoers.d/carbon-panel
+#   visudo -cf /etc/sudoers.d/carbon-panel
+#
+# The `carbon` service user may run ONLY the narrow Nginx helper as root,
+# without a password. The helper itself validates every argument and runs
+# `nginx -t` before reloading. No other root command is permitted here.
+
+Defaults:carbon !requiretty
+
+carbon ALL=(root) NOPASSWD: /usr/local/libexec/carbon-priv-helper

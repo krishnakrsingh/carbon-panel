@@ -568,3 +568,15 @@ input!(
         pub symptom: Option<String>,
     }
 );
+
+input!(
+    /// Arguments for the `golden_path` prompt.
+    GoldenPathArgs {
+        /// Git repository URL to deploy. Omit to use the operator's chosen app.
+        #[serde(default)]
+        pub repo_url: Option<String>,
+        /// Domain to publish. Omit to let Carbon derive one from the host IP.
+        #[serde(default)]
+        pub domain: Option<String>,
+    }
+);

@@ -2306,8 +2306,14 @@ impl CarbonMcp {
         let detail = format!("{} -> {}", input.name, input.upstream_url);
         approval_gate!(self.state, auth, "publish_app", &detail);
         audit(&self.state, &auth, "publish_app", &detail);
+        // Snapshot an existing Nginx vhost before republishing so a bad
+        // upstream/domain change is reversible with undo_change. Returns None
+        // for a brand-new site (removal is already covered by site undo steps).
+        let site_slug = crate::features::sites::vhosts::slugify(&input.name);
+        let target_label = input.host.clone().unwrap_or_else(|| input.name.clone());
+        let nginx_snapshot = crate::features::sites::vhosts::snapshot_site_config(&site_slug);
         let auth_state = self.state.auth.clone();
-        Ok(respond(crate::features::edge::publish::publish_app(
+        let result = respond(crate::features::edge::publish::publish_app(
             axum::extract::State(auth_state),
             AxumJson(crate::features::edge::publish::UnifiedPublishRequest {
                 name: input.name,
@@ -2318,7 +2324,31 @@ impl CarbonMcp {
                 allow_email: input.allow_email,
             }),
         ))
-        .await)
+        .await;
+        // Attach a reversible step only when the publish actually succeeded.
+        if let Some(body) = result_json(&result) {
+            let mut steps: Vec<super::undo::UndoStep> = Vec::new();
+            if body.get("proxy").and_then(|v| v.as_str()) == Some("caddy") {
+                steps.push(super::undo::UndoStep::RemoveCaddySite {
+                    name: site_slug.clone(),
+                });
+            } else if let Some(snapshot) = nginx_snapshot {
+                steps.push(super::undo::UndoStep::RestoreNginxConfig {
+                    site_name: site_slug.clone(),
+                    snapshot: Some(snapshot),
+                });
+            }
+            if !steps.is_empty() {
+                let undo_id = super::undo::record_composite(
+                    "publish_app",
+                    &target_label,
+                    "Undo publish_app proxy change",
+                    steps,
+                );
+                return Ok(attach_undo(result, Some(undo_id)));
+            }
+        }
+        Ok(result)
     }
 
     #[tool(
@@ -3075,6 +3105,75 @@ impl CarbonMcp {
              confirm the fix. Do not apply destructive changes without first stating the blast radius.",
             target = target,
             symptom = symptom,
+        );
+        vec![PromptMessage::new_text(Role::User, text)]
+    }
+
+    #[prompt(
+        name = "golden_path",
+        description = "The exact Carbon golden-path recipe: deploy a repo with Postgres + TLS + daily backups, prove backup/restore, then roll back with undo_change. Use this to validate a host end to end."
+    )]
+    async fn golden_path(
+        &self,
+        Parameters(args): Parameters<GoldenPathArgs>,
+    ) -> Vec<PromptMessage> {
+        let repo = args
+            .repo_url
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "<git repository URL>".to_string());
+        let domain = args
+            .domain
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "<domain or <ip-dashed>.sslip.io>".to_string());
+        let text = format!(
+            "Run the Carbon golden path on this host, step by step. The goal is a \
+             proven deploy -> protect -> recover -> undo cycle. Do not skip verification.\n\
+             \n\
+             1. CONNECT/CONTEXT\n\
+             - Call `whoami` to confirm scopes and approval policy. If a call returns an \
+             approval requirement, wait for the operator's decision; never try to bypass it.\n\
+             \n\
+             2. DEPLOY (one call)\n\
+             - Call `launch_app` with:\n\
+             \x20  repo_url={repo}\n\
+             \x20  branch=\"main\", name=\"golden-demo\", domain=\"{domain}\",\n\
+             \x20  database=\"postgres\", ssl=true, ssl_challenge=\"http-01\",\n\
+             \x20  daily_backup=true, backup_retention=3, mode=\"direct\",\n\
+             \x20  auto_dns=false, auto_webhook=false, dry_run=false.\n\
+             - Record `pipeline_id`, `undo_id`, the database container name, and `ssl_status`. \
+             If `ssl_status` is `pending`, read the warning and fix DNS/port 80 before continuing.\n\
+             \n\
+             3. VERIFY THE RUNNING APP + DATABASE\n\
+             - `list_containers` and `container_logs`; confirm the app container is running.\n\
+             - `list_ports`; confirm the app/nginx ports.\n\
+             - Smoke-test over nginx (HTTPS when active): `run_command` with curl to the domain.\n\
+             - Confirm the DB container is on the shared `carbon-apps` network and accepts \
+             connections; write a small seed row.\n\
+             \n\
+             4. PROVE BACKUP -> MUTATE -> RESTORE\n\
+             - `create_backup` for the launched Postgres database (target `db:<container>:<db>`).\n\
+             - Mutate the data (insert/update a row) and confirm the change.\n\
+             - `restore_db_backup` from the backup created above; Carbon snapshots the current DB \
+             first (note `pre_restore_snapshot`). Verify the data matches the pre-mutation state.\n\
+             \n\
+             5. PROVE UNDO\n\
+             - Call `undo_change` with the launch `undo_id`.\n\
+             - Verify via `list_containers`, `list_volumes`, `list_sites`/`list_deploy_pipelines`, \
+             and `list_backup_policies` that the app + DB containers, DB volume, nginx site, \
+             pipeline and backup policy are gone and the site no longer answers.\n\
+             \n\
+             6. REPORT\n\
+             - Summarize each step with the exact tool result evidence, the backup name, the \
+             restore snapshot, and the undo actions list. If any step fails, stop, capture \
+             `container_logs`/`get_journal` evidence, and report the minimal reversible fix \
+             rather than forcing destructive commands.\n\
+             \n\
+             Safety: stay inside the token's workspace and scopes; the deny-list and approval \
+             gates exist to protect a host that may already run live apps. If ports 80/443 are \
+             owned by another proxy (e.g. Caddy), report it and use tunnel/free-port mode instead \
+             of overwriting it.",
+            repo = repo,
+            domain = domain,
         );
         vec![PromptMessage::new_text(Role::User, text)]
     }

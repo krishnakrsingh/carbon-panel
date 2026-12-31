@@ -13,6 +13,10 @@ use std::{
 use serde::Serialize;
 use tokio::{io::AsyncReadExt, process::Command};
 
+use super::exec_sandbox::{
+    build_run_args, new_container_name, sandbox_image, sandbox_memory_bytes, sandbox_pids_limit,
+    SandboxMode,
+};
 use crate::features::host::files::is_safe_path;
 
 const MAX_COMMAND_LEN: usize = 32 * 1024;
@@ -111,14 +115,9 @@ pub async fn run(limits: ExecLimits, req: ExecRequest<'_>) -> Result<ExecOutcome
         .unwrap_or(limits.timeout)
         .clamp(Duration::from_secs(1), limits.max_timeout);
 
-    let mut cmd = Command::new("/bin/sh");
-    cmd.arg("-lc")
-        .arg(command)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    // Validate and collect caller-supplied env overrides before choosing how
+    // the command is launched.
+    let mut env_pairs: Vec<(String, String)> = Vec::new();
     if let Some(env) = req.env {
         for (key, value) in env {
             if key.is_empty() || key.contains('=') || key.contains('\0') {
@@ -131,8 +130,42 @@ pub async fn run(limits: ExecLimits, req: ExecRequest<'_>) -> Result<ExecOutcome
             {
                 return Err(format!("environment override '{key}' is not permitted"));
             }
-            cmd.env(key, value);
+            env_pairs.push((key.clone(), value.clone()));
         }
+    }
+
+    // Optional container sandbox (CARBON_MCP_EXEC_SANDBOX=container). The
+    // default remains a bounded host shell.
+    let sandbox = SandboxMode::from_env();
+    let mut sandbox_name: Option<String> = None;
+    let mut cmd = if sandbox.is_container() {
+        let name = new_container_name();
+        let env_keys: Vec<String> = env_pairs.iter().map(|(k, _)| k.clone()).collect();
+        let args = build_run_args(
+            &sandbox_image(),
+            &name,
+            req.cwd,
+            command,
+            &env_keys,
+            sandbox_memory_bytes(),
+            sandbox_pids_limit(),
+        )?;
+        sandbox_name = Some(name);
+        let mut c = Command::new("docker");
+        c.args(&args);
+        c
+    } else {
+        let mut c = Command::new("/bin/sh");
+        c.arg("-lc").arg(command);
+        c
+    };
+    cmd.current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    for (key, value) in &env_pairs {
+        cmd.env(key, value);
     }
     // Detach into its own process group so a timeout kills the whole tree.
     #[cfg(unix)]
@@ -156,6 +189,16 @@ pub async fn run(limits: ExecLimits, req: ExecRequest<'_>) -> Result<ExecOutcome
         Err(_) => {
             kill_group(pid);
             let _ = child.start_kill();
+            // The docker CLI process group may not include the container's
+            // init; ask Docker to kill the named sandbox container too.
+            if let Some(name) = sandbox_name.as_deref() {
+                let _ = Command::new("docker")
+                    .args(["kill", name])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn();
+            }
             let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
             (None, true)
         }

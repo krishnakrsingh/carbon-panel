@@ -102,6 +102,62 @@ pub async fn publish_with_mode(
                 )
                 .into_response();
             }
+            // Reverse-proxy coexistence: detect what actually owns :80/:443
+            // on a box that may already run Caddy/Apache with live sites.
+            let proxy = crate::features::edge::proxy_coexist::detect_host_proxy().await;
+            match proxy {
+                crate::features::edge::proxy_coexist::HostProxy::Caddy => {
+                    let caddy_name = req.name.clone();
+                    let caddy_domain = domain.to_string();
+                    let caddy_upstream = upstream.clone();
+                    let installed = tokio::task::spawn_blocking(move || {
+                        crate::features::edge::proxy_coexist::upsert_caddy_site(
+                            &caddy_name,
+                            &caddy_domain,
+                            &caddy_upstream,
+                        )
+                    })
+                    .await;
+                    return match installed {
+                        Ok(Ok(path)) => {
+                            crate::features::observability::activity::record(
+                                "publish.direct",
+                                &format!("published {domain} via caddy"),
+                                "ok",
+                            );
+                            (
+                                StatusCode::OK,
+                                Json(serde_json::json!({
+                                    "proxy": "caddy",
+                                    "site": { "name": req.name, "domains": [domain] },
+                                    "config_path": path.to_string_lossy(),
+                                    "note": "published via Caddy; Caddy manages TLS automatically",
+                                    "url": format!("https://{domain}"),
+                                })),
+                            )
+                                .into_response()
+                        }
+                        Ok(Err(e)) => {
+                            crate::core::error::CarbonError::bad_request(e).into_response()
+                        }
+                        Err(e) => {
+                            crate::core::error::CarbonError::internal(e.to_string()).into_response()
+                        }
+                    };
+                }
+                crate::features::edge::proxy_coexist::HostProxy::Apache
+                | crate::features::edge::proxy_coexist::HostProxy::Other => {
+                    return crate::core::error::CarbonError::new(
+                        StatusCode::CONFLICT,
+                        crate::features::edge::proxy_coexist::occupied_proxy_guidance(proxy),
+                    )
+                    .into_response();
+                }
+                // Nginx owns the ports, or nothing is listening yet: use the
+                // existing Nginx path (it writes config and reloads).
+                crate::features::edge::proxy_coexist::HostProxy::Nginx
+                | crate::features::edge::proxy_coexist::HostProxy::None => {}
+            }
             // Upsert (not create-only): re-publishing the same domain —
             // every blue/green upstream flip and every redeploy with
             // auto-publish — must update the existing site's upstream

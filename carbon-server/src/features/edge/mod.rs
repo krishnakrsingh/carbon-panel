@@ -8,6 +8,7 @@ mod certs_pem;
 pub mod cf_zone;
 pub mod dns_check;
 pub mod profile;
+pub mod proxy_coexist;
 pub mod publish;
 pub mod tunnel;
 mod tunnel_ops;

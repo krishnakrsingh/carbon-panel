@@ -384,8 +384,14 @@ pub async fn execute_launch(state: &McpState, input: LaunchAppInput) -> Result<V
                     undo_steps.push(UndoStep::RemoveSiteByDomain { domain: d.clone() });
                 }
                 published_url = format!("http://{d}");
-                // Step 5: Attempt automated Let's Encrypt TLS (prefers DNS-01 when in CF zone).
-                if want_ssl {
+                // Caddy sites get automatic HTTPS from Caddy itself; do not run
+                // Carbon's Nginx/ACME flow against a Caddy-owned edge.
+                let caddy_manages_tls =
+                    pub_resp.get("proxy").and_then(|v| v.as_str()) == Some("caddy");
+                if caddy_manages_tls {
+                    ssl_status = "active".to_string();
+                    published_url = format!("https://{d}");
+                } else if want_ssl {
                     let challenge = input.ssl_challenge.clone().unwrap_or_else(|| {
                         if in_cf_zone {
                             "dns-01".to_string()
