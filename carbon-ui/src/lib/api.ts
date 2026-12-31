@@ -66,6 +66,7 @@ export type PageId =
   | 'packages'
   | 'files'
   | 'backups'
+  | 'recovery'
   | 'terminal'
   | 'cron'
   | 'hardware'

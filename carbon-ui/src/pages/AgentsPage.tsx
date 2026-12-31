@@ -18,9 +18,11 @@ import { Badge, Button, EmptyState, PageHeader, Panel } from '../components/UI';
 export function AgentsPage({
   toast,
   notifications,
+  onPauseChange,
 }: {
-  toast: (m: string, k?: 'ok' | 'err') => void;
+  toast: (m: string, k?: 'ok' | 'err' | 'warn') => void;
   notifications?: ApprovalNotificationControls;
+  onPauseChange?: (paused: boolean) => void;
 }) {
   const [info, setInfo] = useState<McpInfo | null>(null);
   const [tokens, setTokens] = useState<TokenRecord[]>([]);
@@ -165,8 +167,10 @@ export function AgentsPage({
   const togglePauseAll = async () => {
     try {
       const r = await agentsApi.setPaused(!pausedAll);
-      setPausedAll(!!r.paused_all);
-      toast(r.paused_all ? 'All AI agents paused' : 'AI agents resumed');
+      const next = !!r.paused_all;
+      setPausedAll(next);
+      onPauseChange?.(next);
+      toast(next ? 'All AI agents paused' : 'AI agents resumed', next ? 'warn' : 'ok');
     } catch (e: unknown) {
       toast(errMsg(e), 'err');
     }

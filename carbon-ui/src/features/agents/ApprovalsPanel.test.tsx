@@ -21,6 +21,7 @@ function notifications(
 ): ApprovalNotificationControls {
   return {
     pendingCount: 0,
+    approvals: [],
     browserSupported: true,
     permission: 'default',
     enableBrowserNotifications: vi.fn(async () => {}),

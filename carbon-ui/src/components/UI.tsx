@@ -1,5 +1,5 @@
-import React, { useEffect } from 'react';
-import { X } from 'lucide-react';
+import React, { useEffect, useId, useState } from 'react';
+import { Check, Copy, Search, X } from 'lucide-react';
 import type { ToastItem } from '../lib/api';
 
 export function Button({
@@ -12,10 +12,14 @@ export function Button({
   size?: 'sm' | 'md';
 }) {
   const v = {
-    primary: 'bg-[#171717] text-white border-[#171717] hover:bg-[#2b2b2b]',
-    secondary: 'bg-white text-[#171717] border-[#ebebeb] hover:bg-[#f2f2f2] shadow-[0_1px_1px_rgba(0,0,0,0.03)]',
-    danger: 'bg-white text-[#c50000] border-[#fbd5d5] hover:bg-[#fff5f5]',
-    ghost: 'bg-transparent text-[#4d4d4d] border-transparent hover:bg-[#f2f2f2] hover:text-[#171717]',
+    primary:
+      'bg-primary text-primary-fg border-primary hover:opacity-90',
+    secondary:
+      'bg-surface text-fg border-line hover:bg-surface-hover hover:border-line-strong',
+    danger:
+      'bg-danger-subtle text-danger border-danger-border hover:brightness-95 dark:hover:brightness-110',
+    ghost:
+      'bg-transparent text-fg-secondary border-transparent hover:bg-surface-hover hover:text-fg',
   }[variant];
   const s = size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-8 px-3 text-[13px]';
   return (
@@ -26,21 +30,23 @@ export function Button({
   );
 }
 
+export type BadgeTone = 'neutral' | 'ok' | 'blue' | 'warn' | 'err';
+
 export function Badge({
   tone = 'neutral',
   children,
   className = '',
 }: {
-  tone?: 'neutral' | 'ok' | 'blue' | 'warn' | 'err';
+  tone?: BadgeTone;
   children: React.ReactNode;
   className?: string;
 }) {
   const cls = {
-    neutral: 'bg-[#f5f5f5] text-[#4d4d4d] border-[#ebebeb]',
-    ok: 'bg-[#ecfdf5] text-[#065f46] border-[#a7f3d0]',
-    blue: 'bg-[#f0f7ff] text-[#0761d1] border-[#d3e5ff]',
-    warn: 'bg-[#fffbeb] text-[#92400e] border-[#fde68a]',
-    err: 'bg-[#fff5f5] text-[#c50000] border-[#fbd5d5]',
+    neutral: 'bg-surface-muted text-fg-secondary border-line',
+    ok: 'bg-ok-subtle text-ok border-ok-border',
+    blue: 'bg-accent-subtle text-accent border-accent-border',
+    warn: 'bg-warn-subtle text-warn border-warn-border',
+    err: 'bg-danger-subtle text-danger border-danger-border',
   }[tone];
   return (
     <span className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${cls} ${className}`}>
@@ -49,25 +55,61 @@ export function Badge({
   );
 }
 
-export function StatusDot({ active, warn }: { active?: boolean; warn?: boolean }) {
-  const c = warn ? 'bg-[#f5a623]' : active ? 'bg-[#10b981]' : 'bg-[#a1a1a1]';
-  return <span className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${c}`} />;
+export function StatusDot({
+  active,
+  warn,
+  danger,
+  pulse = false,
+}: {
+  active?: boolean;
+  warn?: boolean;
+  danger?: boolean;
+  pulse?: boolean;
+}) {
+  const c = danger
+    ? 'bg-danger'
+    : warn
+      ? 'bg-warn'
+      : active
+        ? 'bg-ok'
+        : 'bg-fg-faint';
+  return (
+    <span className="relative inline-flex h-2 w-2 shrink-0 items-center justify-center">
+      {pulse && (
+        <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${c}`} />
+      )}
+      <span className={`relative inline-block h-1.5 w-1.5 rounded-full ${c}`} />
+    </span>
+  );
+}
+
+export function Kbd({ children, className = '' }: { children: React.ReactNode; className?: string }) {
+  return (
+    <kbd className={`inline-flex items-center rounded border border-line bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-fg-muted ${className}`}>
+      {children}
+    </kbd>
+  );
 }
 
 export function PageHeader({
   title,
   subtitle,
   actions,
+  meta,
 }: {
-  title: string;
+  title: React.ReactNode;
   subtitle?: string;
+  meta?: React.ReactNode;
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="mb-5 flex flex-wrap items-end justify-between gap-3 border-b border-[#ebebeb] pb-4">
-      <div>
-        <h1 className="text-[20px] font-semibold tracking-[-0.03em] text-[#171717] leading-tight">{title}</h1>
-        {subtitle && <p className="mt-1 text-[13px] text-[#666666]">{subtitle}</p>}
+    <div className="mb-5 flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-[20px] font-semibold leading-tight tracking-[-0.025em] text-fg">{title}</h1>
+          {meta}
+        </div>
+        {subtitle && <p className="mt-1 text-[13px] text-fg-muted">{subtitle}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
@@ -90,12 +132,12 @@ export function Panel({
   children: React.ReactNode;
 }) {
   return (
-    <div className={`overflow-hidden rounded-[10px] border border-[#ebebeb] bg-white shadow-[0_1px_1px_rgba(0,0,0,0.03)] ${className}`}>
+    <div className={`overflow-hidden rounded-[10px] border border-line bg-surface ${className}`}>
       {(title || actions) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#ebebeb] px-4 py-2.5">
-          <div>
-            {title && <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-[#171717]">{title}</h3>}
-            {subtitle && <p className="text-[11.5px] text-[#8f8f8f]">{subtitle}</p>}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2.5">
+          <div className="min-w-0">
+            {title && <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-fg">{title}</h3>}
+            {subtitle && <p className="text-[11.5px] text-fg-muted">{subtitle}</p>}
           </div>
           {actions && <div className="flex items-center gap-2">{actions}</div>}
         </div>
@@ -103,6 +145,313 @@ export function Panel({
       <div className={bodyClass}>{children}</div>
     </div>
   );
+}
+
+export function StatTile({
+  label,
+  value,
+  hint,
+  tone = 'neutral',
+  onClick,
+}: {
+  label: string;
+  value: React.ReactNode;
+  hint?: React.ReactNode;
+  tone?: 'neutral' | 'ok' | 'warn' | 'err' | 'blue';
+  onClick?: () => void;
+}) {
+  const dotProps =
+    tone === 'ok'
+      ? { active: true }
+      : tone === 'warn'
+        ? { warn: true }
+        : tone === 'err'
+          ? { danger: true }
+          : null;
+  const valueTone =
+    tone === 'ok'
+      ? 'text-ok'
+      : tone === 'warn'
+        ? 'text-warn'
+        : tone === 'err'
+          ? 'text-danger'
+          : tone === 'blue'
+            ? 'text-accent'
+            : 'text-fg';
+
+  const body = (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <span className="font-mono text-[10.5px] font-medium uppercase tracking-[0.06em] text-fg-muted">
+          {label}
+        </span>
+        {dotProps && <StatusDot {...dotProps} />}
+      </div>
+      <div className={`mt-2 font-mono text-[22px] font-semibold leading-none tracking-[-0.03em] tabular-nums ${valueTone}`}>
+        {value}
+      </div>
+      {hint && <div className="mt-1.5 text-[11.5px] text-fg-muted">{hint}</div>}
+    </>
+  );
+
+  if (onClick) {
+    return (
+      <button
+        type="button"
+        onClick={onClick}
+        className="w-full rounded-[10px] border border-line bg-surface p-3.5 text-left transition-colors hover:border-line-strong hover:bg-surface-hover"
+      >
+        {body}
+      </button>
+    );
+  }
+  return (
+    <div className="rounded-[10px] border border-line bg-surface p-3.5">
+      {body}
+    </div>
+  );
+}
+
+export interface TabItem<T extends string = string> {
+  id: T;
+  label: string;
+  count?: number;
+  icon?: React.ComponentType<{ className?: string }>;
+  tone?: 'neutral' | 'warn' | 'err';
+}
+
+export function Tabs<T extends string>({
+  items,
+  active,
+  onChange,
+  variant = 'underline',
+  className = '',
+  ariaLabel = 'Tabs',
+}: {
+  items: TabItem<T>[];
+  active: T;
+  onChange: (id: T) => void;
+  variant?: 'underline' | 'pill';
+  className?: string;
+  ariaLabel?: string;
+}) {
+  if (variant === 'pill') {
+    return (
+      <div
+        role="tablist"
+        aria-label={ariaLabel}
+        className={`inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-[8px] border border-line bg-surface-muted p-0.5 ${className}`}
+      >
+        {items.map((item) => {
+          const isActive = item.id === active;
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              onClick={() => onChange(item.id)}
+              className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[6px] px-2.5 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
+                isActive
+                  ? 'bg-surface text-fg border border-line'
+                  : 'border border-transparent text-fg-muted hover:text-fg'
+              }`}
+            >
+              {Icon && <Icon className={`h-3.5 w-3.5 shrink-0 ${isActive ? 'text-accent' : 'text-fg-faint'}`} />}
+              <span>{item.label}</span>
+              {typeof item.count === 'number' && item.count > 0 && (
+                <span
+                  className={`rounded-full px-1.5 py-px font-mono text-[10px] font-semibold tabular-nums ${
+                    item.tone === 'err'
+                      ? 'bg-danger-subtle text-danger'
+                      : item.tone === 'warn'
+                        ? 'bg-warn-subtle text-warn'
+                        : 'bg-surface-hover text-fg-secondary'
+                  }`}
+                >
+                  {item.count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      role="tablist"
+      aria-label={ariaLabel}
+      className={`flex max-w-full items-center gap-1 overflow-x-auto border-b border-line ${className}`}
+    >
+      {items.map((item) => {
+        const isActive = item.id === active;
+        const Icon = item.icon;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={isActive}
+            onClick={() => onChange(item.id)}
+            className={`relative -mb-px inline-flex h-9 shrink-0 items-center gap-1.5 border-b-2 px-3 text-[13px] font-medium whitespace-nowrap transition-colors ${
+              isActive
+                ? 'border-fg text-fg'
+                : 'border-transparent text-fg-muted hover:border-line-strong hover:text-fg'
+            }`}
+          >
+            {Icon && <Icon className={`h-3.5 w-3.5 shrink-0 ${isActive ? 'text-fg' : 'text-fg-faint'}`} />}
+            <span>{item.label}</span>
+            {typeof item.count === 'number' && item.count > 0 && (
+              <span
+                className={`rounded-full px-1.5 py-px font-mono text-[10px] font-semibold tabular-nums ${
+                  item.tone === 'err'
+                    ? 'bg-danger-subtle text-danger'
+                    : item.tone === 'warn'
+                      ? 'bg-warn-subtle text-warn'
+                      : 'bg-surface-muted text-fg-secondary'
+                }`}
+              >
+                {item.count}
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function Callout({
+  tone = 'info',
+  title,
+  children,
+  action,
+  className = '',
+}: {
+  tone?: 'info' | 'ok' | 'warn' | 'danger';
+  title?: React.ReactNode;
+  children: React.ReactNode;
+  action?: React.ReactNode;
+  className?: string;
+}) {
+  const cls = {
+    info: 'border-accent-border bg-accent-subtle text-fg-secondary',
+    ok: 'border-ok-border bg-ok-subtle text-ok',
+    warn: 'border-warn-border bg-warn-subtle text-warn',
+    danger: 'border-danger-border bg-danger-subtle text-danger',
+  }[tone];
+  return (
+    <div className={`flex flex-wrap items-center justify-between gap-3 rounded-[8px] border px-3.5 py-2.5 text-[12.5px] ${cls} ${className}`}>
+      <div className="min-w-0 flex-1">
+        {title && <div className="font-semibold">{title}</div>}
+        <div className={title ? 'mt-0.5 opacity-90' : ''}>{children}</div>
+      </div>
+      {action && <div className="shrink-0">{action}</div>}
+    </div>
+  );
+}
+
+export function CopyField({
+  value,
+  label,
+  className = '',
+}: {
+  value: string;
+  label?: string;
+  className?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch {
+      /* ignore */
+    }
+  };
+  return (
+    <div className={className}>
+      {label && (
+        <div className="mb-1 font-mono text-[10.5px] font-medium uppercase tracking-[0.06em] text-fg-muted">
+          {label}
+        </div>
+      )}
+      <div className="flex items-center gap-2 rounded-[6px] border border-line bg-surface-muted px-2.5 py-1.5">
+        <code className="min-w-0 flex-1 truncate font-mono text-[12px] text-fg">{value}</code>
+        <button
+          type="button"
+          onClick={copy}
+          aria-label={copied ? 'Copied' : 'Copy value'}
+          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
+        >
+          {copied ? <Check className="h-3.5 w-3.5 text-ok" /> : <Copy className="h-3.5 w-3.5" />}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function FilterBar({
+  query,
+  onQueryChange,
+  placeholder = 'Filter…',
+  children,
+}: {
+  query: string;
+  onQueryChange: (v: string) => void;
+  placeholder?: string;
+  children?: React.ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <div className="relative">
+        <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-fg-faint" />
+        <input
+          value={query}
+          onChange={(e) => onQueryChange(e.target.value)}
+          placeholder={placeholder}
+          className="h-8 w-56 rounded-[6px] border border-line bg-surface pl-8 pr-3 text-[12.5px] text-fg placeholder:text-fg-faint outline-none transition-colors focus:border-line-strong"
+        />
+      </div>
+      {children}
+    </div>
+  );
+}
+
+export function ImpactList({
+  items,
+  heading = 'Expected impact',
+}: {
+  items: Array<{ label: string; tone?: 'neutral' | 'ok' | 'warn' | 'err' }>;
+  heading?: string;
+}) {
+  return (
+    <div className="rounded-[8px] border border-line bg-surface-muted p-3">
+      <div className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-fg-muted">
+        {heading}
+      </div>
+      <ul className="space-y-1 text-[12px] text-fg-secondary">
+        {items.map((item, i) => (
+          <li key={i} className="flex items-center gap-2">
+            <StatusDot
+              active={item.tone === 'ok'}
+              warn={item.tone === 'warn'}
+              danger={item.tone === 'err'}
+            />
+            <span>{item.label}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+export function Skeleton({ className = 'h-4 w-full' }: { className?: string }) {
+  return <div className={`animate-pulse rounded bg-surface-muted ${className}`} />;
 }
 
 export function Modal({
@@ -120,6 +469,7 @@ export function Modal({
   footer?: React.ReactNode;
   children: React.ReactNode;
 }) {
+  const titleId = useId();
   useEffect(() => {
     if (!open) return;
     const h = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -129,19 +479,22 @@ export function Modal({
 
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]" onClick={onClose}>
       <div
-        className={`flex max-h-[88vh] w-full flex-col overflow-hidden rounded-[12px] border border-[#ebebeb] bg-white shadow-[0_8px_28px_rgba(0,0,0,0.14)] ${wide ? 'max-w-3xl' : 'max-w-xl'}`}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className={`flex max-h-[88vh] w-full flex-col overflow-hidden rounded-[12px] border border-line bg-surface shadow-[0_16px_48px_rgba(0,0,0,0.45)] ${wide ? 'max-w-3xl' : 'max-w-xl'}`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-[#ebebeb] px-5 py-3.5">
-          <h3 className="text-[14.5px] font-semibold tracking-[-0.02em] text-[#171717]">{title}</h3>
-          <button onClick={onClose} className="rounded-[6px] p-1 text-[#8f8f8f] hover:bg-[#f2f2f2] hover:text-[#171717]">
+        <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
+          <h3 id={titleId} className="text-[14.5px] font-semibold tracking-[-0.02em] text-fg">{title}</h3>
+          <button onClick={onClose} aria-label="Close dialog" className="rounded-[6px] p-1 text-fg-muted hover:bg-surface-hover hover:text-fg">
             <X className="h-4 w-4" />
           </button>
         </div>
         <div className="flex-1 overflow-y-auto p-5">{children}</div>
-        {footer && <div className="flex items-center justify-end gap-2 border-t border-[#ebebeb] bg-[#fafafa] px-5 py-3">{footer}</div>}
+        {footer && <div className="flex items-center justify-end gap-2 border-t border-line bg-surface-muted px-5 py-3">{footer}</div>}
       </div>
     </div>
   );
@@ -169,17 +522,17 @@ export function Drawer({
 
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/25 backdrop-blur-[1px]" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-[1px]" onClick={onClose}>
       <div
-        className="flex h-full w-full max-w-2xl flex-col border-l border-[#ebebeb] bg-white shadow-[-8px_0_28px_rgba(0,0,0,0.08)]"
+        className="flex h-full w-full max-w-2xl flex-col border-l border-line bg-surface shadow-[-12px_0_36px_rgba(0,0,0,0.35)]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-[#ebebeb] px-5 py-3.5">
+        <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
           <div>
-            <h3 className="text-[15px] font-semibold tracking-[-0.02em] text-[#171717]">{title}</h3>
-            {subtitle && <p className="font-mono text-[11.5px] text-[#8f8f8f]">{subtitle}</p>}
+            <h3 className="text-[15px] font-semibold tracking-[-0.02em] text-fg">{title}</h3>
+            {subtitle && <p className="font-mono text-[11.5px] text-fg-muted">{subtitle}</p>}
           </div>
-          <button onClick={onClose} className="rounded-[6px] p-1.5 text-[#8f8f8f] hover:bg-[#f2f2f2] hover:text-[#171717]">
+          <button onClick={onClose} aria-label="Close drawer" className="rounded-[6px] p-1.5 text-fg-muted hover:bg-surface-hover hover:text-fg">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -202,11 +555,11 @@ export function EmptyState({
 }) {
   return (
     <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
-      <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-[10px] border border-[#ebebeb] bg-[#fafafa] text-[#8f8f8f]">
+      <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-[10px] border border-line bg-surface-muted text-fg-muted">
         {icon}
       </div>
-      <div className="text-[13.5px] font-semibold text-[#171717]">{title}</div>
-      <p className="mt-1 max-w-sm text-[12.5px] text-[#8f8f8f]">{desc}</p>
+      <div className="text-[13.5px] font-semibold text-fg">{title}</div>
+      <p className="mt-1 max-w-sm text-[12.5px] text-fg-muted">{desc}</p>
       {action && <div className="mt-4">{action}</div>}
     </div>
   );
@@ -249,20 +602,20 @@ export function ConfirmDialog({
         </>
       }
     >
-      <p className="text-[13px] leading-relaxed text-[#4d4d4d]">{message}</p>
+      <p className="text-[13px] leading-relaxed text-fg-secondary">{message}</p>
     </Modal>
   );
 }
 
 export function TableSkeleton({ rows = 5, cols = 4 }: { rows?: number; cols?: number }) {
   return (
-    <div className="animate-pulse divide-y divide-[#ebebeb] px-4">
+    <div className="animate-pulse divide-y divide-line px-4">
       {Array.from({ length: rows }).map((_, r) => (
         <div key={r} className="flex items-center gap-4 py-3">
           {Array.from({ length: cols }).map((__, c) => (
             <div
               key={c}
-              className={`h-3 rounded bg-[#ebebeb] dark:bg-[#262626] ${c === 0 ? 'w-1/4' : 'flex-1'}`}
+              className={`h-3 rounded bg-surface-muted ${c === 0 ? 'w-1/4' : 'flex-1'}`}
             />
           ))}
         </div>
@@ -278,8 +631,12 @@ export function ToastStack({ items }: { items: ToastItem[] }) {
         <div
           key={t.id}
           role={t.kind === 'err' ? 'alert' : 'status'}
-          className={`max-w-sm rounded-[8px] px-3.5 py-2.5 text-[13px] font-medium text-white shadow-[0_8px_20px_rgba(0,0,0,0.16)] ${
-            t.kind === 'err' ? 'bg-[#c50000]' : t.kind === 'warn' ? 'bg-[#b45309]' : 'bg-[#171717]'
+          className={`max-w-sm rounded-[8px] border px-3.5 py-2.5 text-[13px] font-medium shadow-[0_8px_24px_rgba(0,0,0,0.3)] ${
+            t.kind === 'err'
+              ? 'border-danger-border bg-danger-subtle text-danger'
+              : t.kind === 'warn'
+                ? 'border-warn-border bg-warn-subtle text-warn'
+                : 'border-line-strong bg-surface text-fg'
           }`}
         >
           {t.message}

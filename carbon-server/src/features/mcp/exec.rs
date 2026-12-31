@@ -5,7 +5,7 @@
 //! runaway child (or its grandchildren) cannot outlive the request.
 use std::{
     collections::{HashMap, VecDeque},
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
     time::{Duration, Instant},
 };
@@ -15,7 +15,7 @@ use tokio::{io::AsyncReadExt, process::Command};
 
 use super::exec_sandbox::{
     build_run_args, new_container_name, sandbox_image, sandbox_memory_bytes, sandbox_pids_limit,
-    SandboxMode,
+    SandboxMode, DOCKER_LAUNCHER_PATH,
 };
 use crate::features::host::files::is_safe_path;
 
@@ -97,15 +97,37 @@ pub async fn run(limits: ExecLimits, req: ExecRequest<'_>) -> Result<ExecOutcome
         return Err(format!("command refused by safety deny-list: {reason}"));
     }
 
+    let sandbox = SandboxMode::from_env();
     let cwd = Path::new(req.cwd);
     if !cwd.is_absolute() {
         return Err(format!("unsafe working directory: {}", req.cwd));
     }
-    if let Some(root) = req.workspace_root {
-        cwd_within_workspace(root, req.cwd)?;
-    } else if !is_safe_path(cwd) {
-        return Err(format!("unsafe working directory: {}", req.cwd));
-    }
+    // In container mode the bind mount MUST be confined to an allow-listed
+    // root. Otherwise an agent-controlled `cwd: "/"` would bind-mount the
+    // whole host filesystem read-write, defeating the sandbox.
+    let sandbox_root: Option<PathBuf> = if sandbox.is_container() {
+        let root_str = req
+            .workspace_root
+            .map(str::to_string)
+            .or_else(|| std::env::var("CARBON_MCP_EXEC_SANDBOX_ROOT").ok())
+            .or_else(|| std::env::var("CARBON_MCP_WORKSPACE").ok())
+            .ok_or_else(|| {
+                "container sandbox requires a token workspace_root or CARBON_MCP_EXEC_SANDBOX_ROOT"
+                    .to_string()
+            })?;
+        cwd_within_workspace(&root_str, req.cwd)?;
+        let root_canon = Path::new(&root_str)
+            .canonicalize()
+            .map_err(|e| format!("sandbox root unavailable '{root_str}': {e}"))?;
+        Some(root_canon)
+    } else {
+        if let Some(root) = req.workspace_root {
+            cwd_within_workspace(root, req.cwd)?;
+        } else if !is_safe_path(cwd) {
+            return Err(format!("unsafe working directory: {}", req.cwd));
+        }
+        None
+    };
     if !cwd.is_dir() {
         return Err(format!("working directory does not exist: {}", req.cwd));
     }
@@ -123,10 +145,13 @@ pub async fn run(limits: ExecLimits, req: ExecRequest<'_>) -> Result<ExecOutcome
             if key.is_empty() || key.contains('=') || key.contains('\0') {
                 continue;
             }
-            // Never let a caller inject dynamic-loader or PATH hijacks.
+            // Never let a caller inject dynamic-loader, PATH, or Docker-client
+            // control variables (the latter could redirect the privileged
+            // launcher to another daemon/config).
             let upper = key.to_ascii_uppercase();
             if matches!(upper.as_str(), "LD_PRELOAD" | "LD_LIBRARY_PATH" | "PATH")
                 || upper.starts_with("DYLD_")
+                || upper.starts_with("DOCKER_")
             {
                 return Err(format!("environment override '{key}' is not permitted"));
             }
@@ -135,16 +160,23 @@ pub async fn run(limits: ExecLimits, req: ExecRequest<'_>) -> Result<ExecOutcome
     }
 
     // Optional container sandbox (CARBON_MCP_EXEC_SANDBOX=container). The
-    // default remains a bounded host shell.
-    let sandbox = SandboxMode::from_env();
+    // default remains a bounded host shell. `sandbox` and its confined root
+    // were resolved during path validation above.
     let mut sandbox_name: Option<String> = None;
     let mut cmd = if sandbox.is_container() {
         let name = new_container_name();
         let env_keys: Vec<String> = env_pairs.iter().map(|(k, _)| k.clone()).collect();
+        let root = sandbox_root
+            .as_ref()
+            .expect("container sandbox root must be resolved");
+        let workdir = cwd
+            .canonicalize()
+            .unwrap_or_else(|_| PathBuf::from(req.cwd));
         let args = build_run_args(
             &sandbox_image(),
             &name,
-            req.cwd,
+            &root.to_string_lossy(),
+            &workdir.to_string_lossy(),
             command,
             &env_keys,
             sandbox_memory_bytes(),
@@ -153,6 +185,14 @@ pub async fn run(limits: ExecLimits, req: ExecRequest<'_>) -> Result<ExecOutcome
         sandbox_name = Some(name);
         let mut c = Command::new("docker");
         c.args(&args);
+        // Scrub the docker launcher environment so caller-supplied
+        // DOCKER_HOST/DOCKER_CONFIG cannot redirect the privileged client.
+        // The forwarded command vars are re-applied below.
+        c.env_clear();
+        c.env("PATH", DOCKER_LAUNCHER_PATH);
+        if let Ok(home) = std::env::var("HOME") {
+            c.env("HOME", home);
+        }
         c
     } else {
         let mut c = Command::new("/bin/sh");

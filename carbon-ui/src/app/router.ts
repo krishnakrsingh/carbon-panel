@@ -17,6 +17,7 @@ const PAGE_PATHS: Record<PageId, string> = {
   packages: '/packages',
   files: '/files',
   backups: '/backups',
+  recovery: '/recovery',
   terminal: '/terminal',
   cron: '/cron',
   hardware: '/hardware',

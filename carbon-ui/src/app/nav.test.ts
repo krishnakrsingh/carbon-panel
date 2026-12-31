@@ -4,6 +4,11 @@ import {
   ALL_NAV_ITEMS,
   NAV_GROUPS,
   PRIMARY_NAV_ITEMS,
+  RESOURCE_TABS,
+  RESOURCE_TAB_IDS,
+  SEARCHABLE_ROUTES,
+  SYSTEM_UTILITIES,
+  activeSidebarId,
 } from './nav';
 import { pageToPath, pathToPage } from './router';
 
@@ -11,9 +16,21 @@ const primaryGroups = NAV_GROUPS.filter((g) => !g.advanced);
 const advancedGroups = NAV_GROUPS.filter((g) => g.advanced);
 
 describe('app/nav model', () => {
-  it('declares every page exactly once (no duplicate ids)', () => {
+  it('keeps the primary sidebar slim and focused (7 core items)', () => {
+    expect(PRIMARY_NAV_ITEMS.length).toBe(7);
+    expect(PRIMARY_NAV_ITEMS.map((i) => i.id)).toEqual([
+      'overview',
+      'agents',
+      'activity',
+      'recovery',
+      'deploys',
+      'containers',
+      'settings',
+    ]);
+  });
+
+  it('declares every sidebar item exactly once (no duplicate ids)', () => {
     const ids = ALL_NAV_ITEMS.map((i) => i.id);
-    expect(ids.length).toBeGreaterThan(15);
     expect(new Set(ids).size).toBe(ids.length);
   });
 
@@ -22,13 +39,17 @@ describe('app/nav model', () => {
     for (const item of ADVANCED_NAV_ITEMS) {
       expect(primary.has(item.id)).toBe(false);
     }
-    // Every entry belongs to exactly one of the two exported lists.
     expect(PRIMARY_NAV_ITEMS.length + ADVANCED_NAV_ITEMS.length).toBe(ALL_NAV_ITEMS.length);
   });
 
-  it('gives every primary item a non-empty route that round-trips through the router', () => {
-    expect(PRIMARY_NAV_ITEMS.length).toBeGreaterThan(9);
-    for (const item of PRIMARY_NAV_ITEMS) {
+  it('puts Home (Mission Control) first with Agents right below it', () => {
+    expect(primaryGroups[0]?.label).toBe('Control');
+    expect(primaryGroups[0]?.items[0]?.id).toBe('overview');
+    expect(primaryGroups[0]?.items[1]?.id).toBe('agents');
+  });
+
+  it('keeps every route reachable through the router (nothing is deleted)', () => {
+    for (const item of SEARCHABLE_ROUTES) {
       const path = pageToPath(item.id);
       expect(path, `${item.id} should have a path`).toBeTruthy();
       expect(path.startsWith('/'), `${item.id} path should be absolute`).toBe(true);
@@ -36,37 +57,19 @@ describe('app/nav model', () => {
     }
   });
 
-  it('gives every advanced item a reachable route too (routes are never deleted)', () => {
-    expect(ADVANCED_NAV_ITEMS.length).toBeGreaterThan(0);
-    for (const item of ADVANCED_NAV_ITEMS) {
-      const path = pageToPath(item.id);
-      expect(path).toBeTruthy();
-      expect(pathToPage(path)).toBe(item.id);
+  it('maps every infrastructure resource tab inside ResourcesHub', () => {
+    const expected = ['containers', 'databases', 'sites', 'tunnels', 'backups', 'files', 'apps'];
+    expect(RESOURCE_TABS.map((t) => t.id)).toEqual(expected);
+    for (const id of expected) {
+      expect(RESOURCE_TAB_IDS.has(id as never)).toBe(true);
+      expect(activeSidebarId(id as never)).toBe('containers');
     }
   });
 
-  it('keeps the Agent/MCP console as the first primary entry', () => {
-    expect(PRIMARY_NAV_ITEMS[0]?.id).toBe('agents');
-    expect(primaryGroups[0]?.items[0]?.id).toBe('agents');
-  });
-
-  it('keeps all protected core destinations in the primary nav', () => {
-    const primaryIds = new Set(PRIMARY_NAV_ITEMS.map((i) => i.id));
-    const protectedCore = [
-      'overview',
-      'agents',
-      'deploys',
-      'apps',
-      'databases',
-      'backups',
-      'files',
-      'security',
-      'activity',
-      'settings',
-    ] as const;
-    for (const id of protectedCore) {
-      expect(primaryIds.has(id), `${id} must stay in primary nav`).toBe(true);
-    }
+  it('keeps security and terminal reachable as system utilities', () => {
+    expect(SYSTEM_UTILITIES.map((u) => u.id).sort()).toEqual(['security', 'terminal']);
+    expect(activeSidebarId('security')).toBe('settings');
+    expect(activeSidebarId('terminal')).toBe('settings');
   });
 
   it('moves every frozen item out of the primary list and into Advanced', () => {
@@ -74,7 +77,6 @@ describe('app/nav model', () => {
     const advancedIds = new Set(ADVANCED_NAV_ITEMS.map((i) => i.id));
     const frozen = ALL_NAV_ITEMS.filter((i) => i.frozen);
 
-    // The docs name firewall + package-manager GUIs as frozen non-goals.
     expect(frozen.map((f) => f.id).sort()).toEqual(['firewall', 'packages']);
 
     for (const item of frozen) {
@@ -85,20 +87,15 @@ describe('app/nav model', () => {
     }
   });
 
-  it('places all advanced-flagged entries inside the advanced group', () => {
+  it('places all advanced-flagged entries inside the single advanced group', () => {
     const advancedGroupIds = new Set(advancedGroups.flatMap((g) => g.items.map((i) => i.id)));
     for (const item of ALL_NAV_ITEMS.filter((i) => i.advanced)) {
       expect(advancedGroupIds.has(item.id)).toBe(true);
     }
-    // Primary groups must not contain advanced-flagged entries.
     for (const group of primaryGroups) {
       expect(group.items.some((i) => i.advanced || i.frozen)).toBe(false);
     }
-  });
-
-  it('labels the advanced group clearly', () => {
     expect(advancedGroups.length).toBe(1);
-    expect(advancedGroups[0]?.advanced).toBe(true);
     expect(advancedGroups[0]?.label.toLowerCase()).toContain('advanced');
   });
 });

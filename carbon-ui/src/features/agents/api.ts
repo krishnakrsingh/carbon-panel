@@ -71,6 +71,19 @@ export interface McpSession {
   last_tool?: string;
 }
 
+/**
+ * One serde-tagged rollback step from the server's `UndoStep` enum
+ * (`carbon-server/src/features/mcp/undo.rs`). Always carries `type`
+ * (snake_case); remaining fields are variant-specific scalars.
+ */
+export type UndoStepDescriptor = { type: string } & Record<string, unknown>;
+
+export interface McpUndoRestoreResult {
+  status: string;
+  path: string;
+  actions: string[];
+}
+
 export interface McpUndoSnapshot {
   id: string;
   kind?: string;
@@ -79,6 +92,8 @@ export interface McpUndoSnapshot {
   summary?: string;
   created_epoch?: number;
   steps_count?: number;
+  /** Full ordered step descriptors; rollback replays them in reverse. */
+  steps?: UndoStepDescriptor[];
 }
 
 export interface McpPairCode {
@@ -108,7 +123,8 @@ export const agentsApi = {
     api<McpPairCode>('/api/mcp/pair', { method: 'POST', body: JSON.stringify({ name, scopes, preset }), headers: jsonHeaders }),
   listSessions: () => api<McpSession[]>('/api/mcp/sessions'),
   listUndos: () => api<McpUndoSnapshot[]>('/api/mcp/undo'),
-  restoreUndo: (id: string) => api<void>(`/api/mcp/undo/${id}/restore`, { method: 'POST' }),
+  restoreUndo: (id: string) =>
+    api<McpUndoRestoreResult>(`/api/mcp/undo/${id}/restore`, { method: 'POST' }),
   getRunbook: () => api<{ content?: string }>('/api/mcp/runbook'),
   saveRunbook: (content: string) =>
     api<void>('/api/mcp/runbook', { method: 'POST', body: JSON.stringify({ content }), headers: jsonHeaders }),

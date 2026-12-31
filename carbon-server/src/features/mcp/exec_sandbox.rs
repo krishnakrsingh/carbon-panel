@@ -73,23 +73,32 @@ pub fn new_container_name() -> String {
     )
 }
 
+/// Minimal PATH given to the docker client launcher after `env_clear`.
+pub const DOCKER_LAUNCHER_PATH: &str =
+    "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
 /// Build the `docker run ...` argument vector (everything after `docker`).
 ///
-/// `cwd` is bind-mounted at the same absolute path and used as the working
-/// directory so relative paths behave like the host shell. Only the named
-/// environment keys are forwarded (their values are inherited by the docker
-/// client process via `-e KEY`, never placed in argv).
+/// `mount_root` is the single allow-listed workspace root bind-mounted into the
+/// container (at the same absolute path); `workdir` is the validated working
+/// directory *inside* that root. Mounting the root — not the agent-controlled
+/// cwd — is what stops `cwd: "/"` from bind-mounting the host filesystem.
+/// Only the named environment keys are forwarded (their values are inherited
+/// by the docker client process via `-e KEY`, never placed in argv).
 pub fn build_run_args(
     image: &str,
     name: &str,
-    cwd: &str,
+    mount_root: &str,
+    workdir: &str,
     command: &str,
     env_keys: &[String],
     memory_bytes: u64,
     pids_limit: u32,
 ) -> Result<Vec<String>, String> {
-    if !cwd.starts_with('/') || cwd.contains('\0') || cwd.contains('\n') {
-        return Err("sandbox cwd must be a single absolute path".into());
+    for (label, p) in [("mount root", mount_root), ("workdir", workdir)] {
+        if !p.starts_with('/') || p.contains('\0') || p.contains('\n') || p.contains(':') {
+            return Err(format!("sandbox {label} must be a single absolute path without ':'"));
+        }
     }
     if !name
         .chars()
@@ -117,11 +126,11 @@ pub fn build_run_args(
         pids_limit.to_string(),
         "--memory".into(),
         memory_bytes.to_string(),
-        // Workspace at the same path for path compatibility.
+        // Only the allow-listed workspace root is mounted.
         "-v".into(),
-        format!("{cwd}:{cwd}"),
+        format!("{mount_root}:{mount_root}"),
         "-w".into(),
-        cwd.into(),
+        workdir.into(),
     ];
     for key in env_keys {
         // Forward by name only; docker reads the value from the client env.
@@ -160,12 +169,13 @@ mod tests {
     }
 
     #[test]
-    fn argv_is_locked_down_and_mounts_workspace() {
+    fn argv_is_locked_down_and_mounts_workspace_root_only() {
         let keys = vec!["FOO".to_string(), "BAD-KEY".to_string()];
         let args = build_run_args(
             "ubuntu:24.04",
             "carbon-exec-abc123",
             "/srv/app",
+            "/srv/app/sub",
             "npm test",
             &keys,
             1_000_000_000,
@@ -176,8 +186,10 @@ mod tests {
         assert!(joined.contains("--cap-drop ALL"));
         assert!(joined.contains("no-new-privileges"));
         assert!(joined.contains("--pids-limit 256"));
+        // The root is mounted, not the agent-controlled subdir/cwd.
         assert!(joined.contains("-v /srv/app:/srv/app"));
-        assert!(joined.contains("-w /srv/app"));
+        assert!(!joined.contains("-v /srv/app/sub"));
+        assert!(joined.contains("-w /srv/app/sub"));
         assert!(joined.contains("--memory 1000000000"));
         // Valid key forwarded by name; invalid key skipped.
         assert!(args.windows(2).any(|w| w[0] == "-e" && w[1] == "FOO"));
@@ -190,10 +202,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_bad_cwd_and_name() {
-        assert!(build_run_args("img", "n", "relative", "c", &[], 1, 16).is_err());
-        assert!(build_run_args("img", "bad name", "/tmp", "c", &[], 1, 16).is_err());
-        assert!(build_run_args("-evil", "n", "/tmp", "c", &[], 1, 16).is_err());
+    fn rejects_bad_paths_and_name() {
+        assert!(build_run_args("img", "n", "relative", "/tmp", "c", &[], 1, 16).is_err());
+        assert!(build_run_args("img", "n", "/srv/app", "relative", "c", &[], 1, 16).is_err());
+        assert!(build_run_args("img", "bad name", "/tmp", "/tmp", "c", &[], 1, 16).is_err());
+        assert!(build_run_args("-evil", "n", "/tmp", "/tmp", "c", &[], 1, 16).is_err());
+        // A colon would corrupt the -v spec.
+        assert!(build_run_args("img", "n", "/srv/a:b", "/srv/a:b", "c", &[], 1, 16).is_err());
     }
 
     #[test]

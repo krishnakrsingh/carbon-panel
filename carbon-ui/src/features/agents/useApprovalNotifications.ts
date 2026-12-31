@@ -12,6 +12,11 @@ import {
 export interface ApprovalNotificationControls {
   /** Current number of pending approvals (drives the nav badge). */
   pendingCount: number;
+  /**
+   * Latest full approval list from the poller (all statuses, newest order as
+   * returned by the server). The global modal filters `pending` itself.
+   */
+  approvals: McpApprovalRecord[];
   /** False where the Web Notification API is unavailable. */
   browserSupported: boolean;
   /** Current Notification permission (or 'unsupported'). */
@@ -56,6 +61,7 @@ export function useApprovalNotifications(
   );
   const [permission, setPermission] = useState<ApprovalPermission>(() => port.getPermission());
   const [pendingCount, setPendingCount] = useState(0);
+  const [approvals, setApprovals] = useState<McpApprovalRecord[]>([]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -65,7 +71,10 @@ export function useApprovalNotifications(
       intervalMs,
       browser: port,
       listApprovals: () => agentsApi.listApprovals(),
-      onPendingCount: (count) => setPendingCount(count),
+      onPendingCount: (count, items) => {
+        setPendingCount(count);
+        setApprovals(Array.isArray(items) ? items : []);
+      },
       onNewPending: (approval: McpApprovalRecord) => {
         toastRef.current?.(`Approval needed: ${approval.tool} (${approval.token_name})`, 'warn');
       },
@@ -92,6 +101,7 @@ export function useApprovalNotifications(
 
   return {
     pendingCount,
+    approvals,
     browserSupported: port.supported,
     permission,
     enableBrowserNotifications,

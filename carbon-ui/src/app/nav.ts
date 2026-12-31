@@ -10,6 +10,8 @@ import {
   FolderOpen,
   GitBranch,
   Globe,
+  History,
+  Layers,
   LayoutDashboard,
   LayoutTemplate,
   Package,
@@ -27,16 +29,9 @@ export interface NavItem {
   id: PageId;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-  /**
-   * Demoted out of the primary nav into the bottom "Advanced" section.
-   * Used for power-user / breadth / niche panels that are not part of the
-   * agent golden path. Routes are never removed.
-   */
+  /** Demoted out of primary sidebar into the collapsed "Advanced & frozen" drawer. */
   advanced?: boolean;
-  /**
-   * Explicitly frozen by docs/PRODUCT.md "Non-goals (frozen; do not add
-   * features here)". Frozen entries are always also `advanced`.
-   */
+  /** Explicitly frozen by docs/PRODUCT.md non-goals. Always also `advanced`. */
   frozen?: boolean;
   /** Short, doc-backed reason shown as a tooltip / advanced footnote. */
   reason?: string;
@@ -45,55 +40,67 @@ export interface NavItem {
 export interface NavGroup {
   label: string;
   items: NavItem[];
-  /** The bottom collapsible "Advanced & frozen" group. */
   advanced?: boolean;
 }
 
+export interface ResourceTabItem {
+  id: PageId;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  description: string;
+}
+
 /**
- * Primary navigation is curated around the agent golden path
- * (see docs/PRODUCT.md "What we keep" and docs/STATUS.md Phase 3:
- * "Hide/remove frozen features from navigation").
- *
- * Frozen / power-user / breadth panels live in the final `advanced` group so
- * every route stays reachable — nothing is deleted.
+ * Infrastructure resources consolidated under the single `Resources` hub.
+ * Every route remains directly addressable via `router.ts` and `⌘K`.
+ */
+export const RESOURCE_TABS: ResourceTabItem[] = [
+  { id: 'containers', label: 'Containers', icon: Box, description: 'Docker containers, compose stacks, logs, and exec.' },
+  { id: 'databases', label: 'Databases', icon: Database, description: 'Loopback-bound database instances, users, and dumps.' },
+  { id: 'sites', label: 'Sites', icon: LayoutTemplate, description: 'Nginx/Caddy virtual hosts and TLS certificates.' },
+  { id: 'tunnels', label: 'Domains & Tunnels', icon: Globe, description: 'Custom domains, HTTPS, DNS, and Cloudflare Tunnels.' },
+  { id: 'backups', label: 'Backups', icon: Archive, description: 'Scheduled and on-demand database and file snapshots.' },
+  { id: 'files', label: 'Files', icon: FolderOpen, description: 'Server filesystem browser with protected-path guards.' },
+  { id: 'apps', label: 'Templates', icon: Store, description: 'Golden-path stack templates and one-click deploys.' },
+];
+
+export const RESOURCE_TAB_IDS: ReadonlySet<PageId> = new Set(RESOURCE_TABS.map((t) => t.id));
+
+/**
+ * Secondary system utilities kept directly reachable via top bar, Settings,
+ * and `⌘K` without crowding the primary sidebar.
+ */
+export const SYSTEM_UTILITIES: NavItem[] = [
+  { id: 'security', label: 'Security Center', icon: ShieldCheck },
+  { id: 'terminal', label: 'Terminal', icon: TerminalSquare },
+];
+
+/**
+ * Slim 7-item primary sidebar focused on Carbon's two halves:
+ * - Control (Observe · Govern · Recover)
+ * - Infrastructure (Dokploy-style Projects + tabbed Resources hub)
+ * - System (Settings)
  */
 export const NAV_GROUPS: NavGroup[] = [
   {
-    label: 'Agent control',
+    label: 'Control',
     items: [
-      { id: 'agents', label: 'Agents & MCP', icon: Bot },
-      { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+      { id: 'overview', label: 'Home', icon: LayoutDashboard },
+      { id: 'agents', label: 'Agents', icon: Bot },
       { id: 'activity', label: 'Activity', icon: Activity },
+      { id: 'recovery', label: 'Recovery', icon: History },
     ],
   },
   {
-    label: 'Deploy & runtime',
+    label: 'Infrastructure',
     items: [
-      { id: 'deploys', label: 'Deployments', icon: GitBranch },
-      { id: 'sites', label: 'Websites', icon: LayoutTemplate },
-      { id: 'containers', label: 'Containers', icon: Box },
-      { id: 'databases', label: 'Databases', icon: Database },
-      { id: 'apps', label: 'App Store', icon: Store },
-    ],
-  },
-  {
-    label: 'Domains & Edge',
-    items: [
-      { id: 'tunnels', label: 'Domains & Tunnels', icon: Globe },
-    ],
-  },
-  {
-    label: 'Tools & data',
-    items: [
-      { id: 'files', label: 'Files', icon: FolderOpen },
-      { id: 'backups', label: 'Backups', icon: Archive },
-      { id: 'terminal', label: 'Terminal', icon: TerminalSquare },
+      { id: 'deploys', label: 'Projects', icon: GitBranch },
+      { id: 'containers', label: 'Resources', icon: Layers },
     ],
   },
   {
     label: 'System',
     items: [
-      { id: 'security', label: 'Security Center', icon: ShieldCheck },
       { id: 'settings', label: 'Settings', icon: Settings },
     ],
   },
@@ -163,11 +170,33 @@ export const NAV_GROUPS: NavGroup[] = [
   },
 ];
 
-/** All entries in display order (primary first, then advanced). */
-export const ALL_NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((g) => g.items);
-
-/** Entries shown in the primary sidebar (excludes the advanced group). */
+/** Sidebar primary entries (7 core items). */
 export const PRIMARY_NAV_ITEMS: NavItem[] = NAV_GROUPS.filter((g) => !g.advanced).flatMap((g) => g.items);
 
 /** Entries shown only inside the collapsible Advanced section. */
 export const ADVANCED_NAV_ITEMS: NavItem[] = NAV_GROUPS.filter((g) => g.advanced).flatMap((g) => g.items);
+
+/** All sidebar entries (no duplicates). */
+export const ALL_NAV_ITEMS: NavItem[] = [...PRIMARY_NAV_ITEMS, ...ADVANCED_NAV_ITEMS];
+
+/** Every searchable route for the command palette (`⌘K`). */
+export const SEARCHABLE_ROUTES: Array<NavItem & { group: string }> = [
+  ...NAV_GROUPS.filter((g) => !g.advanced).flatMap((g) =>
+    g.items.map((i) => ({ ...i, group: g.label })),
+  ),
+  ...RESOURCE_TABS.filter((t) => t.id !== 'containers').map((t) => ({
+    id: t.id,
+    label: t.label,
+    icon: t.icon,
+    group: 'Resources',
+  })),
+  ...SYSTEM_UTILITIES.map((u) => ({ ...u, group: 'System' })),
+  ...ADVANCED_NAV_ITEMS.map((i) => ({ ...i, group: 'Advanced' })),
+];
+
+/** Resolves the sidebar item id that should appear active for any given route. */
+export function activeSidebarId(page: PageId): PageId {
+  if (RESOURCE_TAB_IDS.has(page)) return 'containers';
+  if (page === 'security' || page === 'terminal') return 'settings';
+  return page;
+}

@@ -6,38 +6,133 @@
   --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
+@theme inline {
+  --color-canvas: var(--c-canvas);
+  --color-surface: var(--c-surface);
+  --color-surface-muted: var(--c-surface-muted);
+  --color-surface-hover: var(--c-surface-hover);
+  --color-surface-active: var(--c-surface-active);
+
+  --color-line: var(--c-border);
+  --color-line-subtle: var(--c-border-subtle);
+  --color-line-strong: var(--c-border-strong);
+
+  --color-fg: var(--c-text);
+  --color-fg-secondary: var(--c-text-secondary);
+  --color-fg-muted: var(--c-text-muted);
+  --color-fg-faint: var(--c-text-faint);
+
+  --color-primary: var(--c-primary);
+  --color-primary-fg: var(--c-primary-fg);
+
+  --color-accent: var(--c-accent);
+  --color-accent-subtle: var(--c-accent-subtle);
+  --color-accent-border: var(--c-accent-border);
+
+  --color-ok: var(--c-ok);
+  --color-ok-subtle: var(--c-ok-subtle);
+  --color-ok-border: var(--c-ok-border);
+
+  --color-warn: var(--c-warn);
+  --color-warn-subtle: var(--c-warn-subtle);
+  --color-warn-border: var(--c-warn-border);
+
+  --color-danger: var(--c-danger);
+  --color-danger-subtle: var(--c-danger-subtle);
+  --color-danger-border: var(--c-danger-border);
+}
+
 :root {
-  --bg-app: #fafafa;
-  --bg-surface: #ffffff;
-  --bg-subtle: #fafafa;
-  --bg-hover: #f2f2f2;
-  --border-default: #ebebeb;
-  --border-strong: #d4d4d4;
-  --text-primary: #171717;
-  --text-secondary: #4d4d4d;
-  --text-muted: #8f8f8f;
-  --accent: #0070f3;
+  color-scheme: light;
+  --c-canvas:          #fafafa;
+  --c-surface:         #ffffff;
+  --c-surface-muted:   #f4f4f5;
+  --c-surface-hover:   #f0f0f2;
+  --c-surface-active:  #e8e8ec;
+  --c-border:          #e4e4e7;
+  --c-border-subtle:   #efefef;
+  --c-border-strong:   #d4d4d8;
+
+  --c-text:            #09090b;
+  --c-text-secondary:  #52525b;
+  --c-text-muted:      #71717a;
+  --c-text-faint:      #a1a1aa;
+
+  --c-primary:         #09090b;
+  --c-primary-fg:      #fafafa;
+
+  --c-accent:          #0284c7;
+  --c-accent-subtle:   #f0f9ff;
+  --c-accent-border:   #bae6fd;
+
+  --c-ok:              #059669;
+  --c-ok-subtle:       #ecfdf5;
+  --c-ok-border:       #a7f3d0;
+
+  --c-warn:            #d97706;
+  --c-warn-subtle:     #fffbeb;
+  --c-warn-border:     #fde68a;
+
+  --c-danger:          #dc2626;
+  --c-danger-subtle:   #fef2f2;
+  --c-danger-border:   #fecaca;
+
+  /* Legacy aliases for secondary pages not yet migrated */
+  --bg-app: var(--c-canvas);
+  --bg-surface: var(--c-surface);
+  --bg-subtle: var(--c-surface-muted);
+  --bg-hover: var(--c-surface-hover);
+  --border-default: var(--c-border);
+  --border-strong: var(--c-border-strong);
+  --text-primary: var(--c-text);
+  --text-secondary: var(--c-text-secondary);
+  --text-muted: var(--c-text-muted);
+  --accent: var(--c-accent);
+  --input-border: var(--c-border-strong);
 }
 
 html.dark {
-  --bg-app: #0a0a0a;
-  --bg-surface: #141414;
-  --bg-subtle: #0f0f0f;
-  --bg-hover: #1f1f1f;
-  --border-default: #262626;
-  --border-strong: #3a3a3a;
-  --text-primary: #ededed;
-  --text-secondary: #c7c7c7;
-  --text-muted: #8f8f8f;
-  --input-border: #2a2a2a;
+  color-scheme: dark;
+  --c-canvas:          #09090b;
+  --c-surface:         #0f0f12;
+  --c-surface-muted:   #151519;
+  --c-surface-hover:   #1c1c21;
+  --c-surface-active:  #232329;
+  --c-border:          #242429;
+  --c-border-subtle:   #1b1b20;
+  --c-border-strong:   #34343c;
+
+  --c-text:            #fafafa;
+  --c-text-secondary:  #a1a1aa;
+  --c-text-muted:      #71717a;
+  --c-text-faint:      #52525b;
+
+  --c-primary:         #fafafa;
+  --c-primary-fg:      #09090b;
+
+  --c-accent:          #38bdf8;
+  --c-accent-subtle:   rgba(56, 189, 248, 0.10);
+  --c-accent-border:   rgba(56, 189, 248, 0.28);
+
+  --c-ok:              #34d399;
+  --c-ok-subtle:       rgba(52, 211, 153, 0.10);
+  --c-ok-border:       rgba(52, 211, 153, 0.26);
+
+  --c-warn:            #fbbf24;
+  --c-warn-subtle:     rgba(251, 191, 36, 0.10);
+  --c-warn-border:     rgba(251, 191, 36, 0.28);
+
+  --c-danger:          #f87171;
+  --c-danger-subtle:   rgba(248, 113, 113, 0.10);
+  --c-danger-border:   rgba(248, 113, 113, 0.28);
 }
 
 @layer base {
   html, body, #root {
     height: 100%;
     font-family: var(--font-sans);
-    background-color: var(--bg-app);
-    color: var(--text-primary);
+    background-color: var(--c-canvas);
+    color: var(--c-text);
   }
   button {
     cursor: pointer;
@@ -45,34 +140,27 @@ html.dark {
   button:disabled {
     cursor: not-allowed;
   }
+  :focus-visible {
+    outline: 2px solid var(--c-accent);
+    outline-offset: 2px;
+  }
 }
 
-.login-mesh {
-  background:
-    radial-gradient(circle at 20% 28%, #00dfd8 0%, transparent 45%),
-    radial-gradient(circle at 75% 18%, #007cf0 0%, transparent 46%),
-    radial-gradient(circle at 80% 72%, #7928ca 0%, transparent 48%),
-    radial-gradient(circle at 28% 76%, #ff0080 0%, transparent 45%),
-    radial-gradient(circle at 55% 50%, #f9cb28 0%, transparent 40%);
-  filter: blur(56px);
-  opacity: 0.34;
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
 }
 
 .carbon-dots {
-  background-image: radial-gradient(#d4d4d8 1px, transparent 1px);
-  background-size: 20px 20px;
+  background-image: radial-gradient(var(--c-border-strong) 1px, transparent 1px);
+  background-size: 22px 22px;
 }
 
 .carbon-grid-dark {
   background-image:
-    linear-gradient(to right, rgba(255, 255, 255, 0.08) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+    linear-gradient(to right, rgba(255, 255, 255, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.06) 1px, transparent 1px);
   background-size: 32px 32px;
   mask-image: radial-gradient(ellipse at center, black 30%, transparent 80%);
-}
-
-html.dark .carbon-dots {
-  background-image: radial-gradient(#262626 1px, transparent 1px);
 }
 
 ::-webkit-scrollbar {
@@ -83,43 +171,40 @@ html.dark .carbon-dots {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #d4d4d8;
+  background: var(--c-border-strong);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #a1a1aa;
+  background: var(--c-text-muted);
 }
 
-/* Transitional dark-mode token bindings for pages still using literal hex classes.
-   New/updated components should use CSS variables (--bg-surface, --text-primary, etc.). */
-html.dark {
-  color-scheme: dark;
-}
+/* Transitional dark-mode token bindings for untouched secondary/frozen pages.
+   Remove once all secondary pages migrate to semantic bg-surface/text-fg classes. */
 html.dark :is(.bg-white) {
-  background-color: var(--bg-surface);
+  background-color: var(--c-surface);
 }
-html.dark :is(.bg-\[\#fafafa\], .bg-\[\#fafafa\]\/90, .bg-\[\#f7f7f7\]) {
-  background-color: var(--bg-subtle);
+html.dark :is(.bg-\[\#fafafa\], .bg-\[\#fafafa\]\/90, .bg-\[\#f7f7f7\], .bg-\[\#f5f5f5\]) {
+  background-color: var(--c-surface-muted);
 }
 html.dark :is(.bg-\[\#f2f2f2\], .hover\:bg-\[\#f2f2f2\]:hover, .hover\:bg-\[\#f7f7f7\]:hover, .hover\:bg-\[\#fafafa\]:hover) {
-  background-color: var(--bg-hover);
+  background-color: var(--c-surface-hover);
 }
-html.dark :is(.border-\[\#ebebeb\], .border-\[\#f5f5f5\], .border-\[\#d4d4d4\]) {
-  border-color: var(--border-default);
+html.dark :is(.border-\[\#ebebeb\], .border-\[\#f5f5f5\], .border-\[\#d4d4d4\], .border-\[\#e5e5e5\]) {
+  border-color: var(--c-border);
 }
 html.dark :is(.text-\[\#171717\]) {
-  color: var(--text-primary);
+  color: var(--c-text);
 }
-html.dark :is(.text-\[\#4d4d4d\], .text-\[\#555\]) {
-  color: var(--text-secondary);
+html.dark :is(.text-\[\#4d4d4d\], .text-\[\#555\], .text-\[\#333\]) {
+  color: var(--c-text-secondary);
 }
-html.dark :is(.text-\[\#666\], .text-\[\#8f8f8f\], .text-\[\#a1a1a1\]) {
-  color: var(--text-muted);
+html.dark :is(.text-\[\#666\], .text-\[\#666666\], .text-\[\#8f8f8f\], .text-\[\#a1a1a1\], .text-\[\#b0b0b0\]) {
+  color: var(--c-text-muted);
 }
 html.dark input,
 html.dark select,
 html.dark textarea {
-  background-color: var(--bg-subtle);
-  color: var(--text-primary);
-  border-color: var(--input-border);
+  background-color: var(--c-surface-muted);
+  color: var(--c-text);
+  border-color: var(--c-border);
 }

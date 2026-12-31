@@ -6,6 +6,20 @@ export interface ActivityEvent {
   detail: string;
   status: string;
   actor?: string;
+  seq?: number;
+  prev?: string;
+  hash?: string;
+}
+
+export interface ActivityVerifyResult {
+  valid?: boolean;
+  ok?: boolean;
+  checked?: number;
+  total?: number;
+  broken_seq?: number | null;
+  first_break?: number | null;
+  error?: string | null;
+  message?: string | null;
 }
 
 export interface MonitorItem {
@@ -71,6 +85,7 @@ export interface OverviewProcess {
 
 export const observabilityApi = {
   listActivity: () => api<ActivityEvent[]>('/api/activity'),
+  verifyActivity: () => api<ActivityVerifyResult>('/api/activity/verify'),
   listMonitors: () => api<{ monitors?: MonitorItem[] }>('/api/monitors'),
   createMonitor: (body: MonitorPayload) =>
     api<MonitorItem>('/api/monitors', { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),

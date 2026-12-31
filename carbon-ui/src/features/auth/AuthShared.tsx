@@ -80,25 +80,25 @@ export function AuthShell({
   children: React.ReactNode;
 }) {
   return (
-    <div className="relative flex min-h-screen items-center justify-center bg-[#fafafa] p-4 sm:p-6">
-      <div className="carbon-dots pointer-events-none absolute inset-0 opacity-60" />
+    <div className="relative flex min-h-screen items-center justify-center bg-canvas p-4 sm:p-6">
+      <div className="carbon-dots pointer-events-none absolute inset-0 opacity-50" />
 
-      <div className="relative z-10 grid w-full max-w-[960px] grid-cols-1 overflow-hidden rounded-[20px] border border-[#ebebeb] bg-white shadow-[0_24px_64px_-20px_rgba(0,0,0,0.12)] md:grid-cols-[380px_1fr]">
-        {/* Left flat matte brand panel */}
-        <div className="flex flex-col justify-between bg-[#111111] p-8 text-white sm:p-10">
+      <div className="relative z-10 grid w-full max-w-[960px] grid-cols-1 overflow-hidden rounded-[16px] border border-line bg-surface shadow-[0_24px_64px_-20px_rgba(0,0,0,0.45)] md:grid-cols-[380px_1fr]">
+        {/* Left matte obsidian brand panel */}
+        <div className="flex flex-col justify-between border-b border-line bg-[#09090b] p-8 text-[#fafafa] sm:p-10 md:border-r md:border-b-0">
           <div>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2.5">
                 <img
                   src="/logo.jpg"
                   alt="Carbon"
-                  className="h-7 w-7 rounded-[6px] object-cover"
+                  className="h-7 w-7 rounded-[6px] border border-white/10 object-cover"
                 />
                 <span className="text-[14px] font-semibold tracking-[-0.015em] text-white">
                   Carbon
                 </span>
               </div>
-              <span className="font-mono text-[10.5px] uppercase tracking-[0.08em] text-[#71717a]">
+              <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-[#71717a]">
                 {badge}
               </span>
             </div>
@@ -115,16 +115,16 @@ export function AuthShell({
             <div className="mt-10 hidden md:block">
               <dl className="divide-y divide-white/[0.08] border-y border-white/[0.08] text-[12.5px]">
                 <div className="flex items-center justify-between gap-4 py-2.5">
-                  <dt className="font-mono text-[11px] uppercase tracking-[0.06em] text-[#71717a]">Stack</dt>
-                  <dd className="text-[#e4e4e7]">Docker, Nginx, 16 DB engines</dd>
+                  <dt className="font-mono text-[10.5px] uppercase tracking-[0.06em] text-[#71717a]">Control</dt>
+                  <dd className="text-[#e4e4e7]">Observe · Govern · Recover</dd>
                 </div>
                 <div className="flex items-center justify-between gap-4 py-2.5">
-                  <dt className="font-mono text-[11px] uppercase tracking-[0.06em] text-[#71717a]">Security</dt>
-                  <dd className="text-[#e4e4e7]">Argon2id, 2FA, WAF, iptables</dd>
+                  <dt className="font-mono text-[10.5px] uppercase tracking-[0.06em] text-[#71717a]">Security</dt>
+                  <dd className="text-[#e4e4e7]">Argon2id, 2FA, hash-chained audit</dd>
                 </div>
                 <div className="flex items-center justify-between gap-4 py-2.5">
-                  <dt className="font-mono text-[11px] uppercase tracking-[0.06em] text-[#71717a]">Agents</dt>
-                  <dd className="text-[#e4e4e7]">104 MCP tools at /mcp</dd>
+                  <dt className="font-mono text-[10.5px] uppercase tracking-[0.06em] text-[#71717a]">Agents</dt>
+                  <dd className="text-[#e4e4e7]">124 MCP tools at /mcp</dd>
                 </div>
               </dl>
 
@@ -150,7 +150,7 @@ export function AuthShell({
           </div>
 
           <div className="mt-10 flex items-center justify-between pt-4 font-mono text-[11px] text-[#71717a]">
-            <span>Carbon Panel v2.0</span>
+            <span>Carbon v3.0.0</span>
             <button
               type="button"
               onClick={onToggleDark}
@@ -172,7 +172,7 @@ export function AuthShell({
 }
 
 export const INPUT_CLS =
-  'h-10 w-full rounded-[8px] border border-[#e5e5e5] bg-white px-3 text-[13.5px] text-[#171717] placeholder:text-[#a1a1aa] outline-none transition-all focus:border-[#171717] focus:ring-3 focus:ring-black/5 dark:focus:border-white/40 dark:focus:ring-white/10';
+  'h-10 w-full rounded-[8px] border border-line bg-surface-muted px-3 text-[13.5px] text-fg placeholder:text-fg-faint outline-none transition-all focus:border-line-strong';
 
 export const TOKEN_CMD = "sudo journalctl -u carbon | grep 'setup token'";
 export const RESTART_CMD = 'sudo systemctl restart carbon';

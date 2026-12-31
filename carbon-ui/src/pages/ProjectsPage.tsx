@@ -1,24 +1,46 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { GitBranch, History, Link2, Play, Plus, RefreshCw, RotateCcw, Sparkles, Square, TestTube, Trash2 } from 'lucide-react';
-import { fmtTime, errMsg } from '../lib/api';
+import { useEffect, useRef, useState } from 'react';
+import {
+  ChevronRight,
+  GitBranch,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Sparkles,
+} from 'lucide-react';
+import { errMsg, fmtTime } from '../lib/api';
 import {
   deploysApi,
   type DeployPipeline,
   type DetectResult,
 } from '../features/deploys/api';
-import { githubApi, type GitHubRepo } from '../features/deploys/githubApi';
+import { type GitHubRepo } from '../features/deploys/githubApi';
 import { GitHubPanel } from '../features/deploys/GitHubPanel';
+import { ProjectDetailView } from '../features/deploys/ProjectDetailView';
 import {
   DeployHistoryModal,
   DeployKeyModal,
   LiveBuildLogModal,
   PreviewModal,
 } from '../features/deploys/DeployModals';
-import { Badge, Button, ConfirmDialog, EmptyState, Modal, PageHeader, Panel } from '../components/UI';
+import {
+  Badge,
+  Button,
+  Callout,
+  ConfirmDialog,
+  EmptyState,
+  FilterBar,
+  Modal,
+  PageHeader,
+  Panel,
+  StatusDot,
+} from '../components/UI';
 import { BrandLogo } from '../components/AppLogo';
 
-export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => void }) {
+export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err' | 'warn') => void }) {
   const [list, setList] = useState<DeployPipeline[]>([]);
+  const [query, setQuery] = useState('');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState(1);
   const [name, setName] = useState('');
@@ -42,7 +64,6 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
   const [detectBusy, setDetectBusy] = useState(false);
   const [runningId, setRunningId] = useState('');
   const [histItem, setHistItem] = useState<DeployPipeline | null>(null);
-  const [editItem, setEditItem] = useState<DeployPipeline | null>(null);
   const [keyModal, setKeyModal] = useState<{ id: string; name: string; has_key: boolean; public_key: string } | null>(null);
   const [liveLog, setLiveLog] = useState<{ id: string; name: string; lines: string[]; status: 'running' | 'done' } | null>(null);
   const esRef = useRef<EventSource | null>(null);
@@ -54,12 +75,16 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
   const [confirmState, setConfirmState] = useState<{ title: string; message: string; onConfirm: () => Promise<void> } | null>(null);
 
   const load = () =>
-    deploysApi.list()
+    deploysApi
+      .list()
       .then((d) => setList(Array.isArray(d) ? d : []))
       .catch(() => {});
 
   useEffect(() => {
     load();
+    return () => {
+      esRef.current?.close();
+    };
   }, []);
 
   const resetWizard = () => {
@@ -111,8 +136,6 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
       return true;
     } catch (e: unknown) {
       toast(errMsg(e), 'err');
-      // Detection is best-effort: still let the operator configure manually
-      // (for example a private repo detectable only after a deploy key).
       setStep(2);
       return false;
     } finally {
@@ -127,7 +150,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
     }
     setBusy(true);
     try {
-      await deploysApi.create({
+      const created = await deploysApi.create({
         name: name.trim(),
         repo_url: repoUrl.trim(),
         branch: branch.trim() || 'main',
@@ -146,7 +169,8 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
       toast('Project created');
       setOpen(false);
       resetWizard();
-      load();
+      await load();
+      if (created?.id) setSelectedId(created.id);
     } catch (e: unknown) {
       toast(errMsg(e), 'err');
     } finally {
@@ -154,9 +178,9 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
     }
   };
 
-  const openLiveStream = (id: string, name: string) => {
+  const openLiveStream = (id: string, pname: string) => {
     esRef.current?.close();
-    setLiveLog({ id, name, lines: [], status: 'running' });
+    setLiveLog({ id, name: pname, lines: [], status: 'running' });
     const es = new EventSource(`/api/deploys/${encodeURIComponent(id)}/logs/stream`, { withCredentials: true });
     esRef.current = es;
     es.onmessage = (ev) => {
@@ -170,17 +194,15 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
       load();
     });
     es.onerror = () => {
-      // Transient drops are handled by EventSource's native reconnect
-      // (the server replays buffered lines + a done event). Closing here
-      // used to fake-finish builds that were still running.
+      // EventSource reconnects natively.
     };
   };
 
-  const trigger = async (id: string, name?: string) => {
+  const trigger = async (id: string, pname?: string) => {
     setRunningId(id);
     try {
       await deploysApi.triggerAsync(id);
-      openLiveStream(id, name || id);
+      openLiveStream(id, pname || id);
     } catch (e: unknown) {
       toast(errMsg(e), 'err');
       setRunningId('');
@@ -226,6 +248,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
         try {
           await deploysApi.remove(id);
           toast('Project removed');
+          if (selectedId === id) setSelectedId(null);
           load();
         } catch (e: unknown) {
           toast(errMsg(e), 'err');
@@ -234,18 +257,80 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
     });
   };
 
+  const selectedProject = selectedId ? list.find((p) => p.id === selectedId) ?? null : null;
+  const filtered = list.filter((p) => {
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    return `${p.name} ${p.repo_url} ${p.domain || ''} ${p.branch}`.toLowerCase().includes(q);
+  });
+
+  if (selectedProject) {
+    return (
+      <>
+        <ProjectDetailView
+          project={selectedProject}
+          running={runningId === selectedProject.id}
+          liveLines={liveLog?.id === selectedProject.id ? liveLog.lines : []}
+          liveStatus={liveLog?.id === selectedProject.id ? liveLog.status : 'idle'}
+          onBack={() => setSelectedId(null)}
+          onDeploy={() => void trigger(selectedProject.id, selectedProject.name)}
+          onCancel={() => void cancelBuild(selectedProject.id)}
+          onOpenLogs={() => openLiveStream(selectedProject.id, selectedProject.name)}
+          onRollback={() => rollback(selectedProject.id)}
+          onPreview={() => setPreviewModal({ id: selectedProject.id, name: selectedProject.name, pr: '' })}
+          onOpenDeployKey={async () => {
+            try {
+              const r = await deploysApi.getDeployKey(selectedProject.id);
+              setKeyModal({
+                id: selectedProject.id,
+                name: selectedProject.name,
+                has_key: !!r.has_key,
+                public_key: r.public_key || '',
+              });
+            } catch (e: unknown) {
+              toast(errMsg(e), 'err');
+            }
+          }}
+          onRemove={() => remove(selectedProject.id)}
+          onSaved={load}
+          toast={toast}
+        />
+
+        <PreviewModal previewModal={previewModal} setPreviewModal={setPreviewModal} onReload={load} toast={toast} />
+        <DeployKeyModal keyModal={keyModal} setKeyModal={setKeyModal} toast={toast} />
+        <ConfirmDialog
+          open={!!confirmState}
+          title={confirmState?.title || ''}
+          message={confirmState?.message || ''}
+          confirmLabel="Confirm"
+          onConfirm={async () => {
+            if (confirmState) await confirmState.onConfirm();
+          }}
+          onClose={() => setConfirmState(null)}
+        />
+      </>
+    );
+  }
+
   return (
-    <div>
+    <div className="space-y-4">
       <PageHeader
-        title="Deployments"
-        subtitle="Zero-config Git deploys with stack detection, health checks, and 1-click rollback."
+        title="Projects"
+        subtitle="Unified Git deploy workspaces — logs, env, domains, previews, and rollback in one view."
         actions={
-          <div className="flex items-center gap-2">
-            <Button size="sm" onClick={load}><RefreshCw className="h-3.5 w-3.5" /></Button>
+          <>
+            <FilterBar
+              query={query}
+              onQueryChange={setQuery}
+              placeholder="Filter projects…"
+            />
+            <Button size="sm" onClick={load} aria-label="Refresh projects">
+              <RefreshCw className="h-3.5 w-3.5" />
+            </Button>
             <Button size="sm" variant="primary" onClick={() => { resetWizard(); setOpen(true); }}>
               <Plus className="h-3.5 w-3.5" /> New Project
             </Button>
-          </div>
+          </>
         }
       />
 
@@ -260,94 +345,110 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
         }}
       />
 
-      {list.length === 0 ? (
+      {filtered.length === 0 ? (
         <Panel>
           <EmptyState
             icon={<GitBranch className="h-5 w-5" />}
-            title="No projects yet"
-            desc="Paste a GitHub repo URL — Carbon detects Node/Next.js/Vite, Python/FastAPI, Go, Compose, Dockerfile, or static sites."
+            title={list.length === 0 ? 'No projects yet' : 'No matching projects'}
+            desc={
+              list.length === 0
+                ? 'Paste a Git repo URL — Carbon detects Node/Next.js/Vite, static sites, Compose, or Dockerfile stacks.'
+                : 'Try clearing your search filter.'
+            }
             action={
-              <Button variant="primary" onClick={() => { resetWizard(); setOpen(true); }}>
-                <Plus className="h-3.5 w-3.5" /> New Project
-              </Button>
+              list.length === 0 ? (
+                <Button variant="primary" onClick={() => { resetWizard(); setOpen(true); }}>
+                  <Plus className="h-3.5 w-3.5" /> New Project
+                </Button>
+              ) : undefined
             }
           />
         </Panel>
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {list.map((p) => (
-            <Panel
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+          {filtered.map((p) => (
+            <div
               key={p.id}
-              title={p.name}
-              subtitle={`${p.repo_url} · ${p.branch}`}
-              actions={
-                <div className="flex items-center gap-1.5">
-                  <Badge tone={p.last_status === 'success' ? 'ok' : p.last_status === 'failed' ? 'err' : p.last_status === 'rolled_back' ? 'warn' : 'neutral'}>
-                    {p.last_status || 'never run'}
-                  </Badge>
-                </div>
-              }
+              className="group rounded-[10px] border border-line bg-surface p-4 transition-colors hover:border-line-strong"
             >
-              <div className="mb-3 flex flex-wrap items-center gap-1.5 text-[11.5px]">
-                <BrandLogo name={p.target_type || 'compose'} size="xs" />
-                <Badge>{p.target_type || 'compose'}</Badge>
-                {p.app_port > 0 && <Badge tone="neutral">:{p.app_port}</Badge>}
-                {p.domain && <Badge tone="neutral">{p.domain}</Badge>}
-                {p.last_deploy_epoch && <span className="text-[#8f8f8f]">Last: {fmtTime(p.last_deploy_epoch)}</span>}
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button size="sm" variant="primary" disabled={runningId === p.id} onClick={() => trigger(p.id, p.name)}>
-                  <Play className="h-3.5 w-3.5" /> {runningId === p.id ? 'Deploying…' : 'Deploy'}
-                </Button>
-                {runningId === p.id && (
-                  <Button size="sm" variant="danger" onClick={() => cancelBuild(p.id)}>
-                    <Square className="h-3 w-3" /> Cancel
-                  </Button>
-                )}
-                <Button size="sm" onClick={() => openLiveStream(p.id, p.name)}>Live Logs</Button>
-                {p.preview_enabled && (
-                  <Button size="sm" onClick={() => setPreviewModal({ id: p.id, name: p.name, pr: '' })} title="Deploy or tear down a PR preview">
-                    <TestTube className="h-3.5 w-3.5" /> Preview
-                  </Button>
-                )}
-                {p.prev_image_tag && (
-                  <Button size="sm" disabled={runningId === p.id} onClick={() => rollback(p.id)}>
-                    <RotateCcw className="h-3.5 w-3.5" /> Rollback
-                  </Button>
-                )}
-                <Button size="sm" onClick={() => setEditItem({ ...p })}>Edit</Button>
-                <Button
-                  size="sm"
-                  onClick={async () => {
-                    try {
-                      const r = await deploysApi.getDeployKey(p.id);
-                      setKeyModal({ id: p.id, name: p.name, has_key: !!r.has_key, public_key: r.public_key || '' });
-                    } catch (e: unknown) { toast(errMsg(e), 'err'); }
-                  }}
+              <div className="flex items-start justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => setSelectedId(p.id)}
+                  className="flex min-w-0 flex-1 items-start gap-3 text-left"
                 >
-                  Deploy Key
-                </Button>
-                {p.repo_url.includes('github.com') && (
+                  <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] border border-line bg-surface-muted">
+                    <BrandLogo name={p.target_type || 'compose'} size="xs" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-[14px] font-semibold text-fg group-hover:text-accent">
+                        {p.name}
+                      </span>
+                      <Badge
+                        tone={
+                          p.last_status === 'success'
+                            ? 'ok'
+                            : p.last_status === 'failed'
+                              ? 'err'
+                              : p.last_status === 'rolled_back'
+                                ? 'warn'
+                                : 'neutral'
+                        }
+                      >
+                        <StatusDot
+                          active={p.last_status === 'success'}
+                          warn={p.last_status === 'rolled_back'}
+                          danger={p.last_status === 'failed'}
+                          pulse={runningId === p.id}
+                        />
+                        {runningId === p.id ? 'deploying' : p.last_status || 'never run'}
+                      </Badge>
+                    </div>
+                    <p className="mt-1 truncate font-mono text-[11.5px] text-fg-muted">
+                      {p.domain || p.repo_url}
+                    </p>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedId(p.id)}
+                  aria-label={`Open ${p.name}`}
+                  className="rounded-[6px] p-1 text-fg-faint hover:bg-surface-hover hover:text-fg"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-fg-muted">
+                  <Badge>{p.branch}</Badge>
+                  <Badge>{p.target_type || 'compose'}</Badge>
+                  {p.app_port > 0 && <Badge>:{p.app_port}</Badge>}
+                  {p.last_deploy_epoch && (
+                    <span className="font-mono tabular-nums">{fmtTime(p.last_deploy_epoch)}</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {p.prev_image_tag && (
+                    <Button size="sm" disabled={runningId === p.id} onClick={() => rollback(p.id)}>
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    </Button>
+                  )}
+                  <Button size="sm" onClick={() => setSelectedId(p.id)}>
+                    Open
+                  </Button>
                   <Button
                     size="sm"
-                    onClick={async () => {
-                      try {
-                        const r = await githubApi.attachWebhook(p.id);
-                        toast(r.created ? `Attached GitHub webhook #${r.hook_id}` : `Webhook #${r.hook_id} already active`);
-                      } catch (e: unknown) { toast(errMsg(e), 'err'); }
-                    }}
+                    variant="primary"
+                    disabled={runningId === p.id}
+                    onClick={() => void trigger(p.id, p.name)}
                   >
-                    <Link2 className="h-3.5 w-3.5" /> Auto-Webhook
+                    <Play className="h-3.5 w-3.5" /> Deploy
                   </Button>
-                )}
-                <Button size="sm" onClick={() => setHistItem(p)}>
-                  <History className="h-3.5 w-3.5" /> History ({(p.history || []).length})
-                </Button>
-                <Button size="sm" variant="danger" onClick={() => remove(p.id)}>
-                  <Trash2 className="h-3.5 w-3.5" />
-                </Button>
+                </div>
               </div>
-            </Panel>
+            </div>
           ))}
         </div>
       )}
@@ -361,9 +462,17 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
             {step > 1 && <Button onClick={() => setStep(step - 1)}>Back</Button>}
             <Button onClick={() => setOpen(false)}>Cancel</Button>
             {step < 3 ? (
-              <Button variant="primary" disabled={detectBusy} onClick={() => (step === 1 ? void runDetect() : setStep(step + 1))}>{step === 1 && detectBusy ? 'Detecting…' : 'Next'}</Button>
+              <Button
+                variant="primary"
+                disabled={detectBusy}
+                onClick={() => (step === 1 ? void runDetect() : setStep(step + 1))}
+              >
+                {step === 1 && detectBusy ? 'Detecting…' : 'Next'}
+              </Button>
             ) : (
-              <Button variant="primary" onClick={create} disabled={busy}>{busy ? 'Creating…' : 'Create Project'}</Button>
+              <Button variant="primary" onClick={create} disabled={busy}>
+                {busy ? 'Creating…' : 'Create Project'}
+              </Button>
             )}
           </>
         }
@@ -371,22 +480,45 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
         {step === 1 && (
           <div className="space-y-3">
             <label className="block">
-              <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Project name</span>
-              <input value={name} onChange={(e) => setName(e.target.value)} placeholder="my-app" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13px]" />
+              <span className="mb-1 block text-[12px] font-medium text-fg-secondary">Project name</span>
+              <input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="my-app"
+                className="w-full rounded-[6px] border border-line bg-surface-muted px-3 py-2 text-[13px] text-fg outline-none focus:border-line-strong"
+              />
             </label>
             <label className="block">
-              <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Git repository URL</span>
-              <input value={repoUrl} onChange={(e) => setRepoUrl(e.target.value)} onBlur={fetchBranches} placeholder="https://github.com/you/repo.git" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
+              <span className="mb-1 block text-[12px] font-medium text-fg-secondary">Git repository URL</span>
+              <input
+                value={repoUrl}
+                onChange={(e) => setRepoUrl(e.target.value)}
+                onBlur={fetchBranches}
+                placeholder="https://github.com/you/repo.git"
+                className="w-full rounded-[6px] border border-line bg-surface-muted px-3 py-2 font-mono text-[12.5px] text-fg outline-none focus:border-line-strong"
+              />
             </label>
             <div className="flex items-end gap-2">
               <label className="flex-1">
-                <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Branch</span>
+                <span className="mb-1 block text-[12px] font-medium text-fg-secondary">Branch</span>
                 {branches.length > 0 ? (
-                  <select value={branch} onChange={(e) => setBranch(e.target.value)} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13px]">
-                    {branches.map((b) => <option key={b} value={b}>{b}</option>)}
+                  <select
+                    value={branch}
+                    onChange={(e) => setBranch(e.target.value)}
+                    className="w-full rounded-[6px] border border-line bg-surface-muted px-3 py-2 text-[13px] text-fg outline-none focus:border-line-strong"
+                  >
+                    {branches.map((b) => (
+                      <option key={b} value={b}>
+                        {b}
+                      </option>
+                    ))}
                   </select>
                 ) : (
-                  <input value={branch} onChange={(e) => setBranch(e.target.value)} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13px]" />
+                  <input
+                    value={branch}
+                    onChange={(e) => setBranch(e.target.value)}
+                    className="w-full rounded-[6px] border border-line bg-surface-muted px-3 py-2 text-[13px] text-fg outline-none focus:border-line-strong"
+                  />
                 )}
               </label>
               <Button size="sm" onClick={fetchBranches}>Load branches</Button>
@@ -400,48 +532,71 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
         {step === 2 && (
           <div className="space-y-3">
             {!detected && (
-              <div className="rounded-[8px] border border-[#fef3c7] bg-[#fffbeb] px-3 py-2 text-[12.5px] text-[#92400e]">
-                Auto-detection didn't run or failed — configure the target manually below. If this is a private repo, create the project, add a deploy key, then deploy.
-              </div>
+              <Callout tone="warn">
+                Auto-detection did not run or failed — configure the target manually below. For private repos, create the project, add a deploy key, then deploy.
+              </Callout>
             )}
             {detected && (
-              <div className="rounded-[8px] border border-[#ebebeb] bg-[#fafafa] px-3 py-2 text-[12.5px]">
-                <span className="font-medium">Detected: {detected.framework}</span>
-                {detected.package_manager && <span className="ml-2 text-[#666]">({detected.package_manager})</span>}
+              <Callout tone="info">
+                <span className="font-semibold text-fg">Detected: {detected.framework}</span>
+                {detected.package_manager && <span className="ml-2 text-fg-muted">({detected.package_manager})</span>}
                 {(detected.warnings || []).map((w: string, i: number) => (
-                  <div key={i} className="mt-1 text-[11.5px] text-[#b45309]">{w}</div>
+                  <div key={i} className="mt-1 text-[11.5px] text-warn">{w}</div>
                 ))}
-              </div>
+              </Callout>
             )}
             <div className="grid grid-cols-2 gap-2">
               <label className="block">
-                <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Target type</span>
-                <select value={targetType} onChange={(e) => setTargetType(e.target.value)} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 text-[13px]">
+                <span className="mb-1 block text-[12px] font-medium text-fg-secondary">Target type</span>
+                <select
+                  value={targetType}
+                  onChange={(e) => setTargetType(e.target.value)}
+                  className="w-full rounded-[6px] border border-line bg-surface-muted px-3 py-2 text-[13px] text-fg outline-none focus:border-line-strong"
+                >
                   <option value="dockerfile">Dockerfile / Auto</option>
                   <option value="compose">Docker Compose</option>
                   <option value="static">Static Site</option>
                 </select>
               </label>
               <label className="block">
-                <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">App port</span>
-                <input value={appPort} onChange={(e) => setAppPort(e.target.value)} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
+                <span className="mb-1 block text-[12px] font-medium text-fg-secondary">App port</span>
+                <input
+                  value={appPort}
+                  onChange={(e) => setAppPort(e.target.value)}
+                  className="w-full rounded-[6px] border border-line bg-surface-muted px-3 py-2 font-mono text-[12.5px] text-fg outline-none focus:border-line-strong"
+                />
               </label>
             </div>
             {targetType === 'compose' && (
               <label className="block">
-                <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Compose file</span>
-                <input value={composeFile} onChange={(e) => setComposeFile(e.target.value)} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
+                <span className="mb-1 block text-[12px] font-medium text-fg-secondary">Compose file</span>
+                <input
+                  value={composeFile}
+                  onChange={(e) => setComposeFile(e.target.value)}
+                  className="w-full rounded-[6px] border border-line bg-surface-muted px-3 py-2 font-mono text-[12.5px] text-fg outline-none focus:border-line-strong"
+                />
               </label>
             )}
             {genDf && (
               <label className="block">
-                <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Generated Dockerfile.carbon (editable)</span>
-                <textarea value={genDf} onChange={(e) => setGenDf(e.target.value)} rows={6} className="w-full rounded-[6px] border border-[#ebebeb] bg-[#fafafa] px-3 py-2 font-mono text-[11.5px]" />
+                <span className="mb-1 block text-[12px] font-medium text-fg-secondary">Generated Dockerfile.carbon (editable)</span>
+                <textarea
+                  value={genDf}
+                  onChange={(e) => setGenDf(e.target.value)}
+                  rows={6}
+                  className="w-full rounded-[6px] border border-line bg-surface-muted px-3 py-2 font-mono text-[11.5px] text-fg outline-none focus:border-line-strong"
+                />
               </label>
             )}
             <label className="block">
-              <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Environment variables (write-only, 0600)</span>
-              <textarea value={envVars} onChange={(e) => setEnvVars(e.target.value)} rows={3} placeholder="KEY=value" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[11.5px]" />
+              <span className="mb-1 block text-[12px] font-medium text-fg-secondary">Environment variables (write-only, 0600)</span>
+              <textarea
+                value={envVars}
+                onChange={(e) => setEnvVars(e.target.value)}
+                rows={3}
+                placeholder="KEY=value"
+                className="w-full rounded-[6px] border border-line bg-surface-muted px-3 py-2 font-mono text-[11.5px] text-fg outline-none focus:border-line-strong"
+              />
             </label>
           </div>
         )}
@@ -449,29 +604,54 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
         {step === 3 && (
           <div className="space-y-3">
             <label className="block">
-              <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Domain (optional for compose/dockerfile)</span>
-              <input value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="app.example.com" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
+              <span className="mb-1 block text-[12px] font-medium text-fg-secondary">Domain (optional)</span>
+              <input
+                value={domain}
+                onChange={(e) => setDomain(e.target.value)}
+                placeholder="app.example.com"
+                className="w-full rounded-[6px] border border-line bg-surface-muted px-3 py-2 font-mono text-[12.5px] text-fg outline-none focus:border-line-strong"
+              />
             </label>
             <label className="block">
-              <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Health check path</span>
-              <input value={healthPath} onChange={(e) => setHealthPath(e.target.value)} placeholder="/" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
+              <span className="mb-1 block text-[12px] font-medium text-fg-secondary">Health check path</span>
+              <input
+                value={healthPath}
+                onChange={(e) => setHealthPath(e.target.value)}
+                placeholder="/"
+                className="w-full rounded-[6px] border border-line bg-surface-muted px-3 py-2 font-mono text-[12.5px] text-fg outline-none focus:border-line-strong"
+              />
             </label>
-            <label className="flex cursor-pointer items-center gap-2 text-[12.5px]">
+            <label className="flex cursor-pointer items-center gap-2 text-[12.5px] text-fg-secondary">
               <input type="checkbox" checked={autoPublish} onChange={(e) => setAutoPublish(e.target.checked)} />
               <span>Auto-publish via active exposure mode after deploy</span>
             </label>
-            <label className="flex cursor-pointer items-start gap-2 text-[12.5px]">
-              <input type="checkbox" checked={blueGreen} onChange={(e) => setBlueGreen(e.target.checked)} className="mt-0.5" />
-              <span>Zero-downtime blue/green deploys (Dockerfile target + domain required): build beside the live release, health-check, flip the upstream, then drain the old container.</span>
+            <label className="flex cursor-pointer items-start gap-2 text-[12.5px] text-fg-secondary">
+              <input
+                type="checkbox"
+                checked={blueGreen}
+                onChange={(e) => setBlueGreen(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>Zero-downtime blue/green deploys (Dockerfile target + domain required).</span>
             </label>
-            <label className="flex cursor-pointer items-start gap-2 text-[12.5px]">
-              <input type="checkbox" checked={previewEnabled} onChange={(e) => setPreviewEnabled(e.target.checked)} className="mt-0.5" />
-              <span>PR preview deployments (Dockerfile target): ephemeral preview per pull request at <span className="font-mono">pr-&lt;n&gt;.&lt;base&gt;</span>, torn down when the PR closes. Configure the pipeline webhook URL in GitHub repo settings.</span>
+            <label className="flex cursor-pointer items-start gap-2 text-[12.5px] text-fg-secondary">
+              <input
+                type="checkbox"
+                checked={previewEnabled}
+                onChange={(e) => setPreviewEnabled(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>PR preview deployments (ephemeral preview per PR at <code className="font-mono">pr-&lt;n&gt;.&lt;base&gt;</code>).</span>
             </label>
             {previewEnabled && (
               <label className="block">
-                <span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Preview base domain (optional; defaults to the app domain)</span>
-                <input value={previewBaseDomain} onChange={(e) => setPreviewBaseDomain(e.target.value)} placeholder="app.example.com" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-2 font-mono text-[12.5px]" />
+                <span className="mb-1 block text-[12px] font-medium text-fg-secondary">Preview base domain (optional)</span>
+                <input
+                  value={previewBaseDomain}
+                  onChange={(e) => setPreviewBaseDomain(e.target.value)}
+                  placeholder="app.example.com"
+                  className="w-full rounded-[6px] border border-line bg-surface-muted px-3 py-2 font-mono text-[12.5px] text-fg outline-none focus:border-line-strong"
+                />
               </label>
             )}
           </div>
@@ -480,82 +660,16 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') =
 
       <DeployHistoryModal histItem={histItem} onClose={() => setHistItem(null)} />
       <LiveBuildLogModal liveLog={liveLog} onCancel={cancelBuild} onClose={closeLive} toast={toast} />
-      <Modal
-        open={!!editItem}
-        title={editItem ? `Edit ${editItem.name}` : 'Edit Project'}
-        onClose={() => setEditItem(null)}
-        footer={
-          <>
-            <Button onClick={() => setEditItem(null)}>Cancel</Button>
-            <Button
-              variant="primary"
-              onClick={async () => {
-                if (!editItem) return;
-                try {
-                  await deploysApi.update(editItem.id, {
-                    name: editItem.name,
-                    branch: editItem.branch,
-                    app_port: Number(editItem.app_port) || 80,
-                    domain: editItem.domain || '',
-                    health_path: editItem.health_path || '/',
-                    env_vars: editItem.env_vars || '',
-                    auto_publish: !!editItem.auto_publish,
-                    blue_green: !!editItem.blue_green,
-                    preview_enabled: !!editItem.preview_enabled,
-                    preview_base_domain: editItem.preview_base_domain || '',
-                  });
-                  toast('Project updated');
-                  setEditItem(null);
-                  load();
-                } catch (e: unknown) { toast(errMsg(e), 'err'); }
-              }}
-            >
-              Save Changes
-            </Button>
-          </>
-        }
-      >
-        {editItem && (
-          <div className="space-y-3">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <label className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Project name</span><input value={editItem.name} onChange={(e) => setEditItem({ ...editItem, name: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 text-[13px]" /></label>
-              <label className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Branch</span><input value={editItem.branch} onChange={(e) => setEditItem({ ...editItem, branch: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" /></label>
-            </div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <label className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">App port</span><input type="number" value={editItem.app_port} onChange={(e) => setEditItem({ ...editItem, app_port: Number(e.target.value) || 80 })} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" /></label>
-              <label className="block sm:col-span-2"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Domain</span><input value={editItem.domain || ''} onChange={(e) => setEditItem({ ...editItem, domain: e.target.value })} placeholder="app.example.com" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" /></label>
-            </div>
-            <label className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Health check path</span><input value={editItem.health_path || '/'} onChange={(e) => setEditItem({ ...editItem, health_path: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" /></label>
-            <label className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Environment variables (KEY=VALUE per line; values are hidden — a blank value keeps the stored secret)</span><textarea rows={4} value={editItem.env_vars || ''} onChange={(e) => setEditItem({ ...editItem, env_vars: e.target.value })} className="w-full rounded-[6px] border border-[#ebebeb] bg-[#fafafa] p-2.5 font-mono text-[12px]" /></label>
-            <label className="flex items-center gap-2 text-[12.5px] text-[#4d4d4d]">
-              <input type="checkbox" checked={!!editItem.auto_publish} onChange={(e) => setEditItem({ ...editItem, auto_publish: e.target.checked })} />
-              Auto-publish domain after deploy
-            </label>
-            <label className="flex items-center gap-2 text-[12.5px] text-[#4d4d4d]">
-              <input type="checkbox" checked={!!editItem.blue_green} onChange={(e) => setEditItem({ ...editItem, blue_green: e.target.checked })} />
-              Zero-downtime blue/green deploys (Dockerfile target + domain required)
-            </label>
-            <label className="flex items-center gap-2 text-[12.5px] text-[#4d4d4d]">
-              <input type="checkbox" checked={!!editItem.preview_enabled} onChange={(e) => setEditItem({ ...editItem, preview_enabled: e.target.checked })} />
-              PR preview deployments (Dockerfile target)
-            </label>
-            {!!editItem.preview_enabled && (
-              <label className="block"><span className="mb-1 block text-[12px] font-medium text-[#4d4d4d]">Preview base domain (optional)</span><input value={editItem.preview_base_domain || ''} onChange={(e) => setEditItem({ ...editItem, preview_base_domain: e.target.value })} placeholder="app.example.com" className="w-full rounded-[6px] border border-[#ebebeb] px-3 py-1.5 font-mono text-[13px]" /></label>
-            )}
-          </div>
-        )}
-      </Modal>
-
       <PreviewModal previewModal={previewModal} setPreviewModal={setPreviewModal} onReload={load} toast={toast} />
-
       <DeployKeyModal keyModal={keyModal} setKeyModal={setKeyModal} toast={toast} />
-
       <ConfirmDialog
         open={!!confirmState}
         title={confirmState?.title || ''}
         message={confirmState?.message || ''}
         confirmLabel="Confirm"
-        onConfirm={async () => { if (confirmState) await confirmState.onConfirm(); }}
+        onConfirm={async () => {
+          if (confirmState) await confirmState.onConfirm();
+        }}
         onClose={() => setConfirmState(null)}
       />
     </div>
