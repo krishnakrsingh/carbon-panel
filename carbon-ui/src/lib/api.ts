@@ -46,7 +46,7 @@ export interface StackTemplate {
 export interface ToastItem {
   id: number;
   message: string;
-  kind: 'ok' | 'err';
+  kind: 'ok' | 'err' | 'warn';
 }
 
 export type PageId =

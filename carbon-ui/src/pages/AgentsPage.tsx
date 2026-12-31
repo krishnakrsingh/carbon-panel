@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, KeyRound, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { KeyRound, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import { fmtTime, errMsg } from '../lib/api';
 import {
   agentsApi,
@@ -11,9 +11,17 @@ import {
   type McpUndoSnapshot,
 } from '../features/agents/api';
 import { CodeBlock, CopyButton, CreateTokenModal, SCOPE_INFO } from '../features/agents/AgentSnippets';
+import { ApprovalsPanel } from '../features/agents/ApprovalsPanel';
+import type { ApprovalNotificationControls } from '../features/agents/useApprovalNotifications';
 import { Badge, Button, EmptyState, PageHeader, Panel } from '../components/UI';
 
-export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => void }) {
+export function AgentsPage({
+  toast,
+  notifications,
+}: {
+  toast: (m: string, k?: 'ok' | 'err') => void;
+  notifications?: ApprovalNotificationControls;
+}) {
   const [info, setInfo] = useState<McpInfo | null>(null);
   const [tokens, setTokens] = useState<TokenRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -147,6 +155,8 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
       await agentsApi.decideApproval(a.id, decision);
       toast(`${decision === 'deny' ? 'Denied' : decision === 'approve15m' ? 'Approved (15m grant)' : 'Approved'} ${a.tool}`);
       await load();
+      // Keep the global nav badge / watcher in sync immediately.
+      notifications?.refresh();
     } catch (e: unknown) {
       toast(errMsg(e), 'err');
     }
@@ -432,37 +442,12 @@ export function AgentsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err') => 
         </div>
       </Panel>
 
-      <Panel
-        title="Approval Requests"
-        subtitle="Risky calls (launch_app, exec, deploys, power, firewall) pause here in-turn — click Approve and the agent continues immediately."
-        className="mt-4"
-        actions={<Button size="sm" onClick={load}><RefreshCw className="h-3.5 w-3.5" /> Refresh</Button>}
-      >
-        {approvals.filter((a) => a.status === 'pending').length === 0 ? (
-          <p className="text-[13px] text-[#8f8f8f]">No pending approvals. Recent decisions:</p>
-        ) : null}
-        {approvals.length === 0 ? (
-          <p className="mt-1 text-[13px] text-[#8f8f8f]">No approval requests yet.</p>
-        ) : (
-          <div className="space-y-2">
-            {approvals.slice(0, 10).map((a) => (
-              <div key={a.id} className="flex flex-wrap items-center gap-2 rounded-[8px] border border-[#ebebeb] px-3 py-2">
-                <Badge tone={a.status === 'pending' ? 'warn' : a.status === 'approved' || a.status === 'consumed' ? 'ok' : a.status === 'denied' ? 'err' : 'neutral'}>{a.status}</Badge>
-                <span className="font-mono text-[12px] font-medium">{a.tool}</span>
-                <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[#555]" title={a.detail}>{a.detail}</span>
-                <span className="text-[11.5px] text-[#8f8f8f]">{a.token_name} · {fmtTime(a.created_epoch)}</span>
-                {a.status === 'pending' && (
-                  <>
-                    <Button size="sm" variant="primary" onClick={() => decideApproval(a, 'approve')}><Check className="h-3 w-3" /> Once</Button>
-                    <Button size="sm" onClick={() => decideApproval(a, 'approve15m')}>Allow 15m</Button>
-                    <Button size="sm" variant="danger" onClick={() => decideApproval(a, 'deny')}>Deny</Button>
-                  </>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </Panel>
+      <ApprovalsPanel
+        approvals={approvals}
+        onDecide={decideApproval}
+        onRefresh={load}
+        notifications={notifications}
+      />
 
       <Panel
         title="API Tokens"

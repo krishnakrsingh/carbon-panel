@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Bell,
   Box,
+  ChevronDown,
   ExternalLink,
   FolderOpen,
   Keyboard,
@@ -19,9 +20,10 @@ import { api, setAuthExpiredHandler, type PageId, type ToastItem } from './lib/a
 import { StatusDot, ToastStack } from './components/UI';
 import { LoginScreen, SetupScreen, type SetupCompletion } from './features/auth';
 import { ErrorBoundary } from './app/ErrorBoundary';
-import { NAV_GROUPS } from './app/nav';
+import { NAV_GROUPS, type NavItem } from './app/nav';
 import { navigateToPage, readCurrentPage } from './app/router';
 import { useTelemetryStream } from './app/useTelemetryStream';
+import { useApprovalNotifications } from './features/agents/useApprovalNotifications';
 
 interface NotificationItem {
   id: string;
@@ -151,7 +153,7 @@ export function App() {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
-  const toast = useCallback((message: string, kind: 'ok' | 'err' = 'ok') => {
+  const toast = useCallback((message: string, kind: 'ok' | 'err' | 'warn' = 'ok') => {
     const id = Date.now() + Math.random();
     setToasts((p) => {
       if (p.some((x) => x.message === message && x.kind === kind)) {
@@ -161,6 +163,10 @@ export function App() {
     });
     setTimeout(() => setToasts((p) => p.filter((x) => x.id !== id)), 3500);
   }, []);
+
+  // Global MCP approval polling + in-app/browser notifications (same
+  // /api/mcp/approvals endpoint the Agents page uses).
+  const approvalNotifications = useApprovalNotifications({ enabled: !!user, onToast: toast });
 
   const refreshProfile = useCallback(() => {
     api<{ exposure_mode?: 'direct' | 'tunnel'; cloudflare_enabled?: boolean }>('/api/system/profile')
@@ -227,19 +233,39 @@ export function App() {
         ? 'Domains & Tunnels'
         : 'Domains & HTTPS';
 
-  const navGroups = useMemo(
-    () =>
-      NAV_GROUPS.map((g) => ({
+  const { primaryGroups, advancedItems } = useMemo(() => {
+    const isVisible = (item: NavItem) => item.id !== 'hardware' || !!telemetry?.wireless_iface;
+    const relabel = (item: NavItem): NavItem =>
+      item.id === 'tunnels' ? { ...item, label: edgeLabel } : item;
+
+    const primary = NAV_GROUPS.filter((g) => !g.advanced)
+      .map((g) => ({
         ...g,
-        items: g.items
-          .filter((item) => item.id !== 'hardware' || !!telemetry?.wireless_iface)
-          .map((item) => (item.id === 'tunnels' ? { ...item, label: edgeLabel } : item)),
-      })),
-    [edgeLabel, telemetry?.wireless_iface],
+        items: g.items.filter((item) => !item.advanced && isVisible(item)).map(relabel),
+      }))
+      .filter((g) => g.items.length > 0);
+
+    const advanced = NAV_GROUPS.filter((g) => g.advanced)
+      .flatMap((g) => g.items)
+      .filter(isVisible)
+      .map(relabel);
+
+    return { primaryGroups: primary, advancedItems: advanced };
+  }, [edgeLabel, telemetry?.wireless_iface]);
+
+  const [advancedOpen, setAdvancedOpen] = useState<boolean>(() =>
+    NAV_GROUPS.some((g) => g.advanced && g.items.some((i) => i.id === readCurrentPage())),
   );
+  useEffect(() => {
+    if (advancedItems.some((i) => i.id === page)) setAdvancedOpen(true);
+  }, [page, advancedItems]);
+
   const allNav = useMemo(
-    () => navGroups.flatMap((g) => g.items.map((i) => ({ ...i, group: g.label }))),
-    [navGroups],
+    () => [
+      ...primaryGroups.flatMap((g) => g.items.map((i) => ({ ...i, group: g.label }))),
+      ...advancedItems.map((i) => ({ ...i, group: 'Advanced' })),
+    ],
+    [primaryGroups, advancedItems],
   );
 
   const cmdMatches = useMemo(() => {
@@ -398,7 +424,7 @@ export function App() {
         </div>
 
         <nav className="flex-1 overflow-y-auto px-2.5 py-3">
-          {navGroups.map((g, gi) => (
+          {primaryGroups.map((g, gi) => (
             <div key={g.label} className={gi > 0 ? 'mt-4' : ''}>
               <div className="mb-1 px-2.5 font-mono text-[10px] font-medium uppercase tracking-[0.06em] text-[#a1a1a1]">
                 {g.label}
@@ -407,22 +433,83 @@ export function App() {
                 {g.items.map((item) => {
                   const Icon = item.icon;
                   const active = page === item.id;
+                  const showApprovalBadge = item.id === 'agents' && approvalNotifications.pendingCount > 0;
                   return (
                     <button
                       key={item.id}
                       onClick={() => jump(item.id)}
+                      title={item.reason}
                       className={`flex w-full items-center gap-2.5 rounded-[6px] px-2.5 py-1.5 text-[13px] font-medium transition-colors ${
                         active ? 'bg-[#f2f2f2] text-[#171717]' : 'text-[#555] hover:bg-[#f7f7f7] hover:text-[#171717]'
                       }`}
                     >
                       <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#0070f3]' : 'text-[#8f8f8f]'}`} />
-                      <span className="truncate">{item.label}</span>
+                      <span className="min-w-0 truncate">{item.label}</span>
+                      {showApprovalBadge && (
+                        <span
+                          className="ml-auto inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-[#c50000] px-1 font-mono text-[9.5px] font-semibold leading-none text-white"
+                          title={`${approvalNotifications.pendingCount} pending approval${approvalNotifications.pendingCount === 1 ? '' : 's'}`}
+                        >
+                          {approvalNotifications.pendingCount > 99 ? '99+' : approvalNotifications.pendingCount}
+                        </span>
+                      )}
                     </button>
                   );
                 })}
               </div>
             </div>
           ))}
+
+          {advancedItems.length > 0 && (
+            <div className="mt-4 border-t border-[#ebebeb] pt-2">
+              <button
+                type="button"
+                onClick={() => setAdvancedOpen((v) => !v)}
+                aria-expanded={advancedOpen}
+                aria-controls="nav-advanced-items"
+                className="mb-1 flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left transition-colors hover:bg-[#f7f7f7]"
+              >
+                <span className="font-mono text-[10px] font-medium uppercase tracking-[0.06em] text-[#a1a1a1]">
+                  Advanced &amp; frozen
+                </span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 shrink-0 text-[#a1a1a1] transition-transform ${advancedOpen ? '' : '-rotate-90'}`}
+                />
+              </button>
+              {advancedOpen && (
+                <div id="nav-advanced-items" className="space-y-0.5">
+                  {advancedItems.map((item) => {
+                    const Icon = item.icon;
+                    const active = page === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        onClick={() => jump(item.id)}
+                        title={item.reason}
+                        className={`flex w-full items-center gap-2.5 rounded-[6px] px-2.5 py-1.5 text-[13px] font-medium transition-colors ${
+                          active ? 'bg-[#f2f2f2] text-[#171717]' : 'text-[#555] hover:bg-[#f7f7f7] hover:text-[#171717]'
+                        }`}
+                      >
+                        <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-[#0070f3]' : 'text-[#8f8f8f]'}`} />
+                        <span className="min-w-0 flex-1 truncate text-left">{item.label}</span>
+                        {item.frozen && (
+                          <span
+                            title="Frozen per docs/PRODUCT.md non-goals — no new feature work"
+                            className="shrink-0 rounded border border-[#ebebeb] px-1 py-px font-mono text-[9px] font-medium uppercase tracking-wide text-[#a1a1a1]"
+                          >
+                            frozen
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                  <p className="px-2.5 pt-1.5 pb-1 text-[10.5px] leading-snug text-[#b0b0b0]">
+                    Power-user and frozen panels kept reachable. Frozen areas receive no new feature work.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
         </nav>
 
         <div className="relative border-t border-[#ebebeb] bg-[#fafafa] px-3.5 py-3">
@@ -597,7 +684,7 @@ export function App() {
           {page === 'terminal' && <TerminalPage />}
           {page === 'cron' && <CronPage toast={toast} />}
           {page === 'hardware' && <HardwarePage />}
-          {page === 'agents' && <AgentsPage toast={toast} />}
+          {page === 'agents' && <AgentsPage toast={toast} notifications={approvalNotifications} />}
           {page === 'activity' && <ActivityPage />}
           {page === 'settings' && <SettingsPage toast={toast} onProfileChange={refreshProfile} />}
           {page === 'sites' && <SitesPage toast={toast} />}

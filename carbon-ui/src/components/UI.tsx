@@ -277,8 +277,9 @@ export function ToastStack({ items }: { items: ToastItem[] }) {
       {items.map((t) => (
         <div
           key={t.id}
+          role={t.kind === 'err' ? 'alert' : 'status'}
           className={`max-w-sm rounded-[8px] px-3.5 py-2.5 text-[13px] font-medium text-white shadow-[0_8px_20px_rgba(0,0,0,0.16)] ${
-            t.kind === 'err' ? 'bg-[#c50000]' : 'bg-[#171717]'
+            t.kind === 'err' ? 'bg-[#c50000]' : t.kind === 'warn' ? 'bg-[#b45309]' : 'bg-[#171717]'
           }`}
         >
           {t.message}

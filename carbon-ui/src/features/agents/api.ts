@@ -42,6 +42,9 @@ export interface McpApprovalRecord {
   status: string;
   created_epoch: number;
   expires_epoch: number;
+  /** Server-side display truncation marker (detail capped at 2000 chars). */
+  detail_truncated?: boolean;
+  detail_len?: number;
 }
 
 export interface McpInfo {
