@@ -1,5 +1,7 @@
 # Carbon
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/krishnakrsingh-carbon-panel-dnzsqa?v=bc7913e990134d234a787603a56d0155)](https://m8ven.ai/mcp/krishnakrsingh-carbon-panel-dnzsqa?s=readme)
+
 **A guardrailed control plane for AI agents on your Linux server.**
 
 Coding agents (Claude Code, Codex, OpenCode, Cursor) can write an app in minutes and then wreck your server in seconds. Carbon gives an agent a real Ubuntu box through **one MCP endpoint** — scoped tokens, in-turn operator approvals, hard-blocked destructive commands, undo snapshots, and a full audit trail. The web UI is the operator console: watch, approve, roll back.
