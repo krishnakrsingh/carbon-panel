@@ -119,7 +119,7 @@ body:
     id: docs_reference
     attributes:
       label: Relevant docs or code references
-      description: Links to docs/SECURITY.md, docs/STATUS.md, or source paths (e.g. carbon-server/src/features/mcp/exec.rs).
+      description: Links to docs/SECURITY.md, docs/ROADMAP.md, or source paths (e.g. carbon-server/src/features/mcp/exec.rs).
 
   - type: checkboxes
     id: checks

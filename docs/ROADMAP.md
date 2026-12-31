@@ -2,7 +2,7 @@
 
 Principle: **validation beats features.** Every phase ends with an observable, testable outcome - not a LOC metric.
 
-_See `docs/STATUS.md` for the current snapshot (what is done, what is left, the safety-moat target, decisions, and next steps) and `docs/VERIFICATION.md` for dated evidence._
+_Single source of truth for progress and next gates. See [docs/VERIFICATION.md](VERIFICATION.md) for dated evidence and [docs/README.md](README.md) for the full docs index._
 
 ## Phase 0 — Reset (done in v3.0)
 
@@ -42,17 +42,18 @@ Outcome: an agent deploys a repo to a fresh Ubuntu VPS with DB + TLS + backups +
 
 Outcome: a compromised or hallucinating agent cannot trivially destroy the host, and an operator can undo what it does.
 
-- [~] **Privilege separation (foundation landed, migration incremental):** unprivileged `carbon` service + narrow root helper. Added `carbon-priv-helper` (stdin config, slug-only validation, `nginx -t` gate + rollback), `platform/privileged.rs` broker, `packaging/carbon.sudoers`, `carbon-hardened.service`, and idempotent `harden-privsep.sh`; Nginx vhost write/remove/reload now route through the helper when the service is non-root (root path unchanged). Helper install/validate/remove smoke-tested on Ubuntu 24.04. **Remaining:** move WAF include generation, `/etc/cron.d` install, and apt actions behind the same helper; switch the default unit after those migrate.
+- [~] **Privilege separation (Unix-socket daemon landed, `docker` group caveat remains):** unprivileged `carbon` service + narrow root helper daemon (`carbon-priv-helper --daemon --socket /run/carbon/priv.sock`, `SO_PEERCRED` peer-UID check) replacing `sudo`, which `NoNewPrivileges=true` + `RestrictSUIDSGID=true` blocked. Allowlisted Nginx vhost, WAF include, and `/etc/cron.d` actions live in `carbon-priv-helper`; `harden-privsep.sh` installs both `carbon-priv-helper.service` and `carbon-hardened.service`. **Remaining:** proxy allowed Docker operations through the helper so `SupplementaryGroups=docker` can be removed, migrate `apt` actions, and make the hardened unit default.
 - [x] **Exec sandboxing:**
   - [x] Per-token workspace root (`workspace_root`) enforced on `run_command`, `batch_exec`, `start_job` with symlink-canonicalized containment and tests.
-  - [x] Extended deny-list with tests (device-node writes, recursive chmod/chown on system dirs, setuid/setgid on absolute paths, sudoers/ld.so.preload/auth-file writes, mass-kill variants).
-  - [x] Optional container sandbox mode (`CARBON_MCP_EXEC_SANDBOX=container`, image/memory/pids configurable): locked-down `docker run` (`--cap-drop ALL`, `no-new-privileges`, pids/mem caps, workspace bind-mount, env-key forwarding, timeout `docker kill`); argv builder unit-tested.
+  - [x] Extended deny-list with tests (secondary defense-in-depth, NOT the primary boundary).
+  - [x] **Default-on container sandbox** for both `run_command` and `start_job` (`--cap-drop ALL`, `no-new-privileges`, `--read-only` + `tmpfs /tmp`, `--network none`, `--user 65534:65534`, pids/mem caps, workspace-only bind mount; explicit `CARBON_MCP_EXEC_SANDBOX=host` opt-out warns). Verified live by `scripts/security_sandbox_probe.py --docker-probe`.
+- [x] **Minimal default MCP surface:** only `launchpad` (23) ∪ `observer` (18) = **34 unique tools** are active by default; extended catalog (124 total) requires `CARBON_MCP_FULL_SURFACE=1`.
 - [~] **Real undo:** snapshot state before mutating deploy/DB/site operations; restore verified by automated tests.
   - [x] File writes/creates/deletes/moves/chmod recorded as undo steps (new file removal, empty-dir cleanup, rename back, recycle-bin restore, previous mode); `write_file`/`patch_file` capped at 8 MiB / 2 MiB.
   - [x] `restore_db_backup` records an undo entry from the pre-restore snapshot; `drop_database` takes a mandatory pre-drop snapshot and records `RestoreDatabaseBackup` (refuses if snapshot fails).
   - [x] `bulk_delete` is recycle-bin recoverable (cap 100) with per-item trash restore undo.
   - [x] Nginx config snapshot undo: every vhost overwrite/removal keeps a bounded 10-copy history plus an explicit undo-snapshot; `publish_app` records `RestoreNginxConfig`/`RemoveCaddySite`; restore re-runs `nginx -t` + reload.
-  - [ ] Container definition/image + named-volume snapshot undo (volume tarball + inspect-JSON recreate).
+  - [x] `RollbackFidelity` (`complete` / `partial` / `irreversible`) badges surfaced in Recovery UI, plus `RestoreContainerSpec` (non-secret recreate recipe) and `RestoreVolumeArchive` (validated tar/tar.gz under `<data-dir>/undo-volumes/`). **Remaining:** automatically capture container/volume snapshots before every destructive container/volume mutation and assert round-trip restore in `vps_golden_path.py`.
 - [x] **Secrets at rest:** XChaCha20-Poly1305 (`enc:v1:`) for panel config, GitHub/Cloudflare/tunnel credentials, deploy env vars/webhook secrets, and notification secrets; key from `CARBON_SECRET_KEY` (64 hex) or `<config-dir>/secret.key` (`0600`); startup `migrate_at_rest()` seals legacy plaintext; legacy plaintext passes through on load; documented in `docs/SECURITY.md` / `docs/OPERATIONS.md`.
 - [x] **Approval hardening:**
   - [x] Approvals bound to token + tool + full payload digest + expiry; single-use 10-minute pass; display raised to 2000 chars with explicit truncation marker while digest binds all bytes.
@@ -81,8 +82,8 @@ Outcome: pairing and using Carbon from a coding agent feels effortless.
 ## Phase 4 — Distribution (ongoing)
 
 - [~] Signed GitHub release binaries (x86_64 + arm64) with checksums: `.github/workflows/release.yml` builds embedded-UI gnu binaries for both arches, emits `.sha256`, keyless cosign `.sig`/`.pem`, and a dual-arch tarball, and publishes the Release (the duplicate publish job was removed from `build.yml`). **Not yet executed on a real `v*` tag**; installer still has source fallback.
-- [~] Design partner program: `docs/DESIGN_PARTNERS.md` defines the 5-user program, onboarding/weekly checklists, feedback template and learnings table; actual onboarding of 5 users is real-world work.
-- [~] 60-second demo + launch post: `docs/LAUNCH_POST.md` (post + short variants + checklist), `scripts/demo_60s.md` (timed storyboard + recording guide) and `scripts/demo_wsl.sh` (one-command WSL/Pebble run) are ready; the actual screen recording is not.
+- [~] Design partner program: `docs/launch/DESIGN_PARTNERS.md` defines the 5-user program, onboarding/weekly checklists, feedback template and learnings table; actual onboarding of 5 users is real-world work.
+- [~] 60-second demo + launch post: `docs/launch/LAUNCH_POST.md` (post + short variants + checklist), `docs/launch/demo_60s.md` (timed storyboard + recording guide) and `scripts/demo_wsl.sh` (one-command WSL/Pebble run) are ready; the actual screen recording is not.
 - [x] Public issue templates scoped to the golden path and safety: `golden_path_bug.yml`, `safety_issue.yml` (private-reporting guardrail), and updated `config.yml` contact links.
 
 ## Explicit non-goals

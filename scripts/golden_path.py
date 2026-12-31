@@ -316,6 +316,8 @@ def run(binary: Path, port: int) -> None:
         _, info, _ = http_json(opener, "GET", f"{base}/api/mcp/info", expect=200)
         check(info.get("endpoint") == "/mcp", "MCP endpoint is /mcp")
         check(info.get("total_tool_count", 0) >= 20, f"tools registered: {info.get('total_tool_count')}")
+        check(info.get("exec_sandbox_mode") == "container", "default exec_sandbox_mode is container")
+        check(info.get("full_surface_enabled") is False, "default full_surface_enabled is False")
         _, created, _ = http_json(
             opener,
             "POST",

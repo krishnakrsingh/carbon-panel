@@ -1,40 +1,53 @@
-//! Optional container sandbox for agent shell commands.
+//! Container sandbox for agent shell commands (`run_command`, `start_job`).
 //!
-//! The default execution mode is a bounded host shell (deny-list + workspace
-//! containment + time/output caps). Operators can opt into a stronger boundary
-//! with `CARBON_MCP_EXEC_SANDBOX=container`: every `run_command` is launched
-//! inside a locked-down, ephemeral Docker container with the workspace
-//! bind-mounted. This is defense-in-depth against a compromised agent; it is
-//! not a VM boundary against a kernel exploit.
+//! Container isolation is the **default** execution mode: every agent shell
+//! command runs inside an ephemeral, locked-down Docker container with:
+//! - `--cap-drop ALL`
+//! - `--security-opt no-new-privileges`
+//! - `--read-only` rootfs + `--tmpfs /tmp:nosuid,nodev,size=64m`
+//! - `--network none` (overridable via `CARBON_MCP_EXEC_SANDBOX_NETWORK`)
+//! - `--user 65534:65534` (overridable via `CARBON_MCP_EXEC_SANDBOX_USER`)
+//! - `--pids-limit` and `--memory` caps
+//! - only the token's `workspace_root` bind-mounted
 //!
-//! The argv construction is a pure function so the security-relevant flags are
+//! Static deny-lists in `exec.rs` are secondary defense-in-depth — the OS
+//! container boundary is what stops obfuscated shell/interpreter bypasses.
+//! Operators may explicitly opt out with `CARBON_MCP_EXEC_SANDBOX=host` (which
+//! logs a loud warning).
+//!
+//! The argv construction is a pure function so security-relevant flags are
 //! unit-tested without a Docker daemon.
 
 /// Sandbox backend selected by the environment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SandboxMode {
-    /// Run directly on the host (current default).
+    /// Run directly on the host (explicit opt-out only).
     Host,
-    /// Run inside an ephemeral locked-down container.
+    /// Run inside an ephemeral locked-down container (default).
     Container,
 }
 
 impl SandboxMode {
     pub fn from_env() -> Self {
-        match std::env::var("CARBON_MCP_EXEC_SANDBOX")
-            .ok()
-            .as_deref()
-            .map(str::trim)
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
-            Some("container" | "docker" | "1" | "true") => SandboxMode::Container,
-            _ => SandboxMode::Host,
-        }
+        let raw = std::env::var("CARBON_MCP_EXEC_SANDBOX").ok();
+        parse_mode(raw.as_deref())
     }
 
     pub fn is_container(self) -> bool {
         self == SandboxMode::Container
+    }
+}
+
+/// Pure mode parser: defaults to [`SandboxMode::Container`] unless explicitly
+/// opted out via `host`, `unsafe-host`, `none`, `0`, or `false`.
+pub fn parse_mode(raw: Option<&str>) -> SandboxMode {
+    match raw
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("host" | "unsafe-host" | "none" | "0" | "false") => SandboxMode::Host,
+        _ => SandboxMode::Container,
     }
 }
 
@@ -45,6 +58,24 @@ pub fn sandbox_image() -> String {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "ubuntu:24.04".to_string())
+}
+
+/// Container network mode (`none` by default to prevent exfiltration/SSRF).
+pub fn sandbox_network() -> String {
+    std::env::var("CARBON_MCP_EXEC_SANDBOX_NETWORK")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "none".to_string())
+}
+
+/// Container user (`65534:65534` nobody:nogroup by default).
+pub fn sandbox_user() -> String {
+    std::env::var("CARBON_MCP_EXEC_SANDBOX_USER")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "65534:65534".to_string())
 }
 
 /// Resource caps for sandbox containers (kept conservative; overridable via env
@@ -77,14 +108,29 @@ pub fn new_container_name() -> String {
 pub const DOCKER_LAUNCHER_PATH: &str =
     "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
+/// Validate a simple Docker option token (no leading `-`, no whitespace/NUL).
+fn valid_token(s: &str, label: &str) -> Result<(), String> {
+    if s.is_empty()
+        || s.starts_with('-')
+        || s.contains('\0')
+        || s.contains('\n')
+        || s.chars()
+            .any(|c| !(c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_' | '.')))
+    {
+        return Err(format!("invalid sandbox {label}"));
+    }
+    Ok(())
+}
+
 /// Build the `docker run ...` argument vector (everything after `docker`).
 ///
 /// `mount_root` is the single allow-listed workspace root bind-mounted into the
 /// container (at the same absolute path); `workdir` is the validated working
 /// directory *inside* that root. Mounting the root — not the agent-controlled
-/// cwd — is what stops `cwd: "/"` from bind-mounting the host filesystem.
+/// cwd — stops `cwd: "/"` from bind-mounting the host filesystem.
 /// Only the named environment keys are forwarded (their values are inherited
 /// by the docker client process via `-e KEY`, never placed in argv).
+#[allow(clippy::too_many_arguments)]
 pub fn build_run_args(
     image: &str,
     name: &str,
@@ -95,14 +141,46 @@ pub fn build_run_args(
     memory_bytes: u64,
     pids_limit: u32,
 ) -> Result<Vec<String>, String> {
+    build_run_args_with_options(
+        image,
+        name,
+        mount_root,
+        workdir,
+        command,
+        env_keys,
+        memory_bytes,
+        pids_limit,
+        &sandbox_network(),
+        &sandbox_user(),
+    )
+}
+
+/// Full builder exposing network and user flags explicitly for deterministic
+/// unit tests.
+#[allow(clippy::too_many_arguments)]
+pub fn build_run_args_with_options(
+    image: &str,
+    name: &str,
+    mount_root: &str,
+    workdir: &str,
+    command: &str,
+    env_keys: &[String],
+    memory_bytes: u64,
+    pids_limit: u32,
+    network: &str,
+    user: &str,
+) -> Result<Vec<String>, String> {
     for (label, p) in [("mount root", mount_root), ("workdir", workdir)] {
         if !p.starts_with('/') || p.contains('\0') || p.contains('\n') || p.contains(':') {
-            return Err(format!("sandbox {label} must be a single absolute path without ':'"));
+            return Err(format!(
+                "sandbox {label} must be a single absolute path without ':'"
+            ));
         }
     }
     if !name
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        || name.is_empty()
         || name.len() > 128
     {
         return Err("invalid sandbox container name".into());
@@ -110,6 +188,8 @@ pub fn build_run_args(
     if image.is_empty() || image.contains('\0') || image.starts_with('-') {
         return Err("invalid sandbox image".into());
     }
+    valid_token(network, "network")?;
+    valid_token(user, "user")?;
 
     let mut args: Vec<String> = vec![
         "run".into(),
@@ -122,6 +202,13 @@ pub fn build_run_args(
         "ALL".into(),
         "--security-opt".into(),
         "no-new-privileges".into(),
+        "--read-only".into(),
+        "--tmpfs".into(),
+        "/tmp:nosuid,nodev,size=64m".into(),
+        "--network".into(),
+        network.into(),
+        "--user".into(),
+        user.into(),
         "--pids-limit".into(),
         pids_limit.to_string(),
         "--memory".into(),
@@ -151,27 +238,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mode_defaults_host_and_parses_env() {
-        assert_eq!(SandboxMode::from_env(), SandboxMode::Host);
-        // Parsing logic is factored through a pure helper below.
-        assert_eq!(parse_mode("container"), SandboxMode::Container);
-        assert_eq!(parse_mode("DOCKER"), SandboxMode::Container);
-        assert_eq!(parse_mode("1"), SandboxMode::Container);
-        assert_eq!(parse_mode("host"), SandboxMode::Host);
-        assert_eq!(parse_mode(""), SandboxMode::Host);
-    }
-
-    fn parse_mode(v: &str) -> SandboxMode {
-        match v.trim().to_ascii_lowercase().as_str() {
-            "container" | "docker" | "1" | "true" => SandboxMode::Container,
-            _ => SandboxMode::Host,
-        }
+    fn mode_defaults_container_and_requires_explicit_host_opt_out() {
+        assert_eq!(parse_mode(None), SandboxMode::Container);
+        assert_eq!(parse_mode(Some("")), SandboxMode::Container);
+        assert_eq!(parse_mode(Some("container")), SandboxMode::Container);
+        assert_eq!(parse_mode(Some("DOCKER")), SandboxMode::Container);
+        assert_eq!(parse_mode(Some("1")), SandboxMode::Container);
+        assert_eq!(parse_mode(Some("host")), SandboxMode::Host);
+        assert_eq!(parse_mode(Some("unsafe-host")), SandboxMode::Host);
+        assert_eq!(parse_mode(Some("0")), SandboxMode::Host);
+        assert_eq!(parse_mode(Some("false")), SandboxMode::Host);
     }
 
     #[test]
     fn argv_is_locked_down_and_mounts_workspace_root_only() {
         let keys = vec!["FOO".to_string(), "BAD-KEY".to_string()];
-        let args = build_run_args(
+        let args = build_run_args_with_options(
             "ubuntu:24.04",
             "carbon-exec-abc123",
             "/srv/app",
@@ -180,11 +262,17 @@ mod tests {
             &keys,
             1_000_000_000,
             256,
+            "none",
+            "65534:65534",
         )
         .unwrap();
         let joined = args.join(" ");
         assert!(joined.contains("--cap-drop ALL"));
         assert!(joined.contains("no-new-privileges"));
+        assert!(joined.contains("--read-only"));
+        assert!(joined.contains("--tmpfs /tmp:nosuid,nodev,size=64m"));
+        assert!(joined.contains("--network none"));
+        assert!(joined.contains("--user 65534:65534"));
         assert!(joined.contains("--pids-limit 256"));
         // The root is mounted, not the agent-controlled subdir/cwd.
         assert!(joined.contains("-v /srv/app:/srv/app"));
@@ -202,13 +290,98 @@ mod tests {
     }
 
     #[test]
-    fn rejects_bad_paths_and_name() {
-        assert!(build_run_args("img", "n", "relative", "/tmp", "c", &[], 1, 16).is_err());
-        assert!(build_run_args("img", "n", "/srv/app", "relative", "c", &[], 1, 16).is_err());
-        assert!(build_run_args("img", "bad name", "/tmp", "/tmp", "c", &[], 1, 16).is_err());
-        assert!(build_run_args("-evil", "n", "/tmp", "/tmp", "c", &[], 1, 16).is_err());
-        // A colon would corrupt the -v spec.
-        assert!(build_run_args("img", "n", "/srv/a:b", "/srv/a:b", "c", &[], 1, 16).is_err());
+    fn rejects_bad_paths_name_network_and_user() {
+        assert!(build_run_args_with_options(
+            "img",
+            "n",
+            "relative",
+            "/tmp",
+            "c",
+            &[],
+            1,
+            16,
+            "none",
+            "65534:65534"
+        )
+        .is_err());
+        assert!(build_run_args_with_options(
+            "img",
+            "n",
+            "/srv/app",
+            "relative",
+            "c",
+            &[],
+            1,
+            16,
+            "none",
+            "65534:65534"
+        )
+        .is_err());
+        assert!(build_run_args_with_options(
+            "img",
+            "bad name",
+            "/tmp",
+            "/tmp",
+            "c",
+            &[],
+            1,
+            16,
+            "none",
+            "65534:65534"
+        )
+        .is_err());
+        assert!(build_run_args_with_options(
+            "-evil",
+            "n",
+            "/tmp",
+            "/tmp",
+            "c",
+            &[],
+            1,
+            16,
+            "none",
+            "65534:65534"
+        )
+        .is_err());
+        assert!(build_run_args_with_options(
+            "img",
+            "n",
+            "/srv/a:b",
+            "/srv/a:b",
+            "c",
+            &[],
+            1,
+            16,
+            "none",
+            "65534:65534"
+        )
+        .is_err());
+        assert!(build_run_args_with_options(
+            "img",
+            "n",
+            "/tmp",
+            "/tmp",
+            "c",
+            &[],
+            1,
+            16,
+            "--privileged",
+            "65534:65534"
+        )
+        .is_err());
+        assert!(build_run_args_with_options(
+            "img",
+            "n",
+            "/tmp",
+            "/tmp",
+            "c",
+            &[],
+            1,
+            16,
+            "none",
+            "0 0"
+        )
+        .is_err());
     }
 
     #[test]

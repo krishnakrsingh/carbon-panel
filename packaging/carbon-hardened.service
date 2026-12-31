@@ -1,15 +1,17 @@
 [Unit]
 Description=Carbon Panel Server (hardened, unprivileged service user)
 Documentation=https://github.com/krishnakrsingh/carbon-panel
-After=network-online.target docker.service nginx.service
+After=network-online.target docker.service nginx.service carbon-priv-helper.service
 Wants=network-online.target
+Requires=carbon-priv-helper.service
 
 [Service]
 Type=simple
 User=carbon
 Group=carbon
-# Docker control is granted via the docker group; Nginx writes go through the
-# root helper in packaging/carbon.sudoers.
+# Docker control is still granted via the docker group (documented root-equiv
+# caveat in docs/SECURITY.md). Privileged Nginx/WAF/cron writes go through
+# carbon-priv-helper.service over /run/carbon/priv.sock (SO_PEERCRED gated).
 SupplementaryGroups=docker
 ExecStart=/usr/local/bin/carbon serve
 Restart=on-failure
@@ -19,19 +21,19 @@ TimeoutStopSec=20
 # State locations owned by the carbon user (see harden-privsep.sh).
 Environment=CARBON_CONFIG_DIR=/etc/carbon-panel
 Environment=CARBON_DATA_DIR=/var/lib/carbon/data
-Environment=CARBON_PRIV_HELPER=/usr/local/libexec/carbon-priv-helper
+Environment=CARBON_PRIV_SOCKET=/run/carbon/priv.sock
+Environment=CARBON_MCP_EXEC_SANDBOX=container
 EnvironmentFile=-/etc/carbon-panel/carbon.env
 
-# Hardening flags (the service process itself is unprivileged).
+# Hardening flags remain active because sudo is no longer used.
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
-# Note: ProtectSystem=strict is intentionally not set yet because the service
-# still writes some host state (WAF includes, cron.d) directly. Those paths are
-# migrated to the helper incrementally; see docs/SECURITY.md.
+# ProtectSystem=strict is enabled once apt actions move off-process.
+ProtectSystem=full
 
 [Install]
 WantedBy=multi-user.target

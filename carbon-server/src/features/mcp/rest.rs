@@ -76,6 +76,15 @@ pub async fn info(
     axum::Extension(st): axum::Extension<std::sync::Arc<super::McpState>>,
 ) -> impl IntoResponse {
     let all_tools = all_tool_names();
+    let full_surface = super::toolsets::full_surface_enabled();
+    let active_tool_count = if full_surface {
+        all_tools.len()
+    } else {
+        all_tools
+            .iter()
+            .filter(|t| super::toolsets::is_minimal_surface_tool(t))
+            .count()
+    };
     let os_support = crate::platform::distro::detect_os_support();
     Json(json!({
         "endpoint": "/mcp",
@@ -84,6 +93,9 @@ pub async fn info(
         "presets": super::toolsets::preset_catalog(&all_tools),
         "toolsets": super::toolsets::toolset_catalog(&all_tools),
         "total_tool_count": all_tools.len(),
+        "active_tool_count": active_tool_count,
+        "full_surface_enabled": full_surface,
+        "exec_sandbox_mode": format!("{:?}", super::exec_sandbox::SandboxMode::from_env()).to_ascii_lowercase(),
         "default_preset": super::toolsets::DEFAULT_PAIR_PRESET,
         "ubuntu_supported": os_support.ubuntu_supported,
         "support_tier": os_support.support_tier,
@@ -117,14 +129,26 @@ pub async fn create_token(
     Json(body): Json<CreateTokenRequest>,
 ) -> impl IntoResponse {
     let expires = super::TokenStore::expiry_from_days(body.expires_days);
+    let scopes = if body.scopes.is_empty() {
+        vec!["read".to_string(), "deploy".to_string()]
+    } else {
+        body.scopes
+    };
+    let preset = body.preset.or_else(|| {
+        if body.toolsets.is_empty() {
+            Some(super::toolsets::DEFAULT_PAIR_PRESET.to_string())
+        } else {
+            None
+        }
+    });
     let require_approval =
-        super::tokens::resolve_require_approval(&body.scopes, body.require_approval);
+        super::tokens::resolve_require_approval(&scopes, body.require_approval);
     match state.tokens.create_with_profile_in_workspace(
         &body.name,
-        body.scopes,
+        scopes,
         expires,
         require_approval,
-        body.preset,
+        preset,
         body.toolsets,
         body.workspace_root,
     ) {
@@ -279,6 +303,7 @@ pub async fn list_undo() -> impl IntoResponse {
             json!({
                 "id": u.id,
                 "kind": u.kind,
+                "fidelity": u.fidelity,
                 "tool": u.tool,
                 "target_path": u.target_path,
                 "summary": u.summary,

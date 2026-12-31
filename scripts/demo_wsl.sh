@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # demo_wsl.sh — run the automated WSL2 + Pebble golden path for Carbon Panel.
 #
-# This is the scripted backbone of scripts/demo_60s.md. It deliberately does
+# This is the scripted backbone of docs/launch/demo_60s.md. It deliberately does
 # NOT re-implement any validation logic: it locates a Linux carbon binary and
 # execs the existing scripts/vps_golden_path.py with the WSL/Pebble flags.
 #
@@ -113,7 +113,7 @@ echo " binary : $BIN"
 echo " path   : launch_app -> TLS -> backup -> mutate -> restore -> undo"
 echo " note   : the automated validator mints a non-approval token, so"
 echo "          it does NOT click the approval gate. Record the approval"
-echo "          and audit beats separately — see scripts/demo_60s.md."
+echo "          and audit beats separately — see docs/launch/demo_60s.md."
 echo "=============================================================="
 
 cd "$REPO_ROOT"

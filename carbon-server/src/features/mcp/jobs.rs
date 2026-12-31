@@ -64,12 +64,30 @@ impl JobStore {
             }
         }
         let cwd_path = Path::new(&cwd);
-        if !cwd_path.is_absolute()
-            || !crate::features::host::files::is_safe_path(cwd_path)
-            || !cwd_path.is_dir()
-        {
+        if !cwd_path.is_absolute() || !cwd_path.is_dir() {
             return Err(format!("invalid working directory: {cwd}"));
         }
+        let sandbox = super::exec_sandbox::SandboxMode::from_env();
+        let sandbox_root = if sandbox.is_container() {
+            let root_str = std::env::var("CARBON_MCP_EXEC_SANDBOX_ROOT")
+                .ok()
+                .or_else(|| std::env::var("CARBON_MCP_WORKSPACE").ok())
+                .ok_or_else(|| {
+                    "container sandbox requires CARBON_MCP_EXEC_SANDBOX_ROOT or CARBON_MCP_WORKSPACE for background jobs"
+                        .to_string()
+                })?;
+            super::exec::cwd_within_workspace(&root_str, &cwd)?;
+            Some(
+                Path::new(&root_str)
+                    .canonicalize()
+                    .map_err(|e| format!("sandbox root unavailable '{root_str}': {e}"))?,
+            )
+        } else {
+            if !crate::features::host::files::is_safe_path(cwd_path) {
+                return Err(format!("invalid working directory: {cwd}"));
+            }
+            None
+        };
         let id = format!(
             "job-{}-{}",
             now_secs() % 100_000,
@@ -109,10 +127,51 @@ impl JobStore {
         let jobs_arc = self.jobs.clone();
         let job_id = id.clone();
         tokio::spawn(async move {
-            let mut cmd = Command::new("/bin/sh");
-            cmd.arg("-lc")
-                .arg(&command)
-                .current_dir(&cwd)
+            let mut sandbox_name: Option<String> = None;
+            let mut cmd = if let Some(root) = sandbox_root {
+                let name = super::exec_sandbox::new_container_name();
+                let workdir = Path::new(&cwd)
+                    .canonicalize()
+                    .unwrap_or_else(|_| std::path::PathBuf::from(&cwd));
+                let args = match super::exec_sandbox::build_run_args(
+                    &super::exec_sandbox::sandbox_image(),
+                    &name,
+                    &root.to_string_lossy(),
+                    &workdir.to_string_lossy(),
+                    &command,
+                    &[],
+                    super::exec_sandbox::sandbox_memory_bytes(),
+                    super::exec_sandbox::sandbox_pids_limit(),
+                ) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        let mut map = jobs_arc.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(j) = map.get_mut(&job_id) {
+                            j.snap.status = "failed".into();
+                            j.snap.finished_epoch = Some(now_secs());
+                            j.snap.log_tail = e;
+                        }
+                        return;
+                    }
+                };
+                sandbox_name = Some(name);
+                let mut c = Command::new("docker");
+                c.args(&args);
+                c.env_clear();
+                c.env("PATH", super::exec_sandbox::DOCKER_LAUNCHER_PATH);
+                if let Ok(home) = std::env::var("HOME") {
+                    c.env("HOME", home);
+                }
+                c
+            } else {
+                eprintln!(
+                    "WARNING: EXEC_SANDBOX_DISABLED — running background job directly on host (CARBON_MCP_EXEC_SANDBOX=host)"
+                );
+                let mut c = Command::new("/bin/sh");
+                c.arg("-lc").arg(&command);
+                c
+            };
+            cmd.current_dir(&cwd)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -189,6 +248,14 @@ impl JobStore {
                             let _ = pid;
                         }
                         let _ = child.start_kill();
+                        if let Some(name) = sandbox_name.as_deref() {
+                            let _ = Command::new("docker")
+                                .args(["kill", name])
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .spawn();
+                        }
                         let _ =
                             tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
                                 .await;

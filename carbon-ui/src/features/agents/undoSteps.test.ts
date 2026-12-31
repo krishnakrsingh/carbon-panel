@@ -26,6 +26,11 @@ const SAMPLE_FIELDS: Record<string, Record<string, unknown>> = {
   chmod_back: { path: '/srv/app/run.sh', mode: '755' },
   restore_nginx_config: { site_name: 'shop', snapshot: '/var/backups/shop.conf' },
   remove_caddy_site: { name: 'shop' },
+  restore_container_spec: { name: 'shop-app', image: 'nginx:1.27' },
+  restore_volume_archive: {
+    volume: 'shop-data',
+    archive_path: '/var/lib/carbon/data/undo-volumes/shop-data-1.tar.gz',
+  },
 };
 
 describe('describeStep', () => {

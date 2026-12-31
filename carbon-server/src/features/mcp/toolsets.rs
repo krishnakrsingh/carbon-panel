@@ -29,6 +29,27 @@ pub struct PresetInfo {
 
 pub const DEFAULT_PAIR_PRESET: &str = "launchpad";
 
+/// Whether the extended tool catalog beyond the minimal `launchpad` +
+/// `observer` surface is enabled on this server. Defaults to `false` so a
+/// fresh install exposes only the lean golden-path surface (set
+/// `CARBON_MCP_FULL_SURFACE=1` to unlock all 124 tools).
+pub fn full_surface_enabled() -> bool {
+    parse_full_surface(std::env::var("CARBON_MCP_FULL_SURFACE").ok().as_deref())
+}
+
+pub fn parse_full_surface(raw: Option<&str>) -> bool {
+    matches!(
+        raw.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("1" | "true" | "yes" | "on")
+    )
+}
+
+/// True when `tool` belongs to the minimal default surface (`launchpad` or
+/// `observer`).
+pub fn is_minimal_surface_tool(tool: &str) -> bool {
+    LAUNCHPAD_TOOLS.contains(&tool) || OBSERVER_TOOLS.contains(&tool)
+}
+
 pub const TOOLSET_IDS: &[&str] = &[
     "core",
     "launch",
@@ -615,5 +636,20 @@ mod tests {
         assert!(tool_allowed_for_auth("launch_app", &legacy));
         assert!(tool_allowed_for_auth("run_command", &legacy));
         assert!(tool_allowed_for_auth("system_power", &legacy));
+    }
+
+    #[test]
+    fn minimal_surface_defaults_off_and_includes_launchpad_and_observer() {
+        assert!(!parse_full_surface(None));
+        assert!(!parse_full_surface(Some("0")));
+        assert!(!parse_full_surface(Some("false")));
+        assert!(parse_full_surface(Some("1")));
+        assert!(parse_full_surface(Some("true")));
+
+        assert!(is_minimal_surface_tool("launch_app"));
+        assert!(is_minimal_surface_tool("undo_change"));
+        assert!(is_minimal_surface_tool("host_overview"));
+        assert!(!is_minimal_surface_tool("run_command"));
+        assert!(!is_minimal_surface_tool("system_power"));
     }
 }

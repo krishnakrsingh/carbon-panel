@@ -1,7 +1,7 @@
 # Carbon Panel — Design Partner Program
 
 *Last updated: 2026-12-31. This is a working program doc; the program is
-pre-launch alongside Phase 4 distribution (see [`docs/STATUS.md`](STATUS.md)).*
+pre-launch alongside Phase 4 distribution (see [`docs/ROADMAP.md`](../ROADMAP.md)).*
 
 > **The goal:** make "give your AI agent a safe server" work on a real
 > operator's real box — not just in CI and WSL. Design partners get
@@ -29,19 +29,19 @@ who fits most of these:
 You do **not** need to be a security expert or a Linux admin. If the golden
 path fails on your box, that is exactly the kind of result this program is
 for — please report it (use the
-[golden-path bug template](../.github/ISSUE_TEMPLATE/golden_path_bug.yml)).
+[golden-path bug template](../../.github/ISSUE_TEMPLATE/golden_path_bug.yml)).
 
 **Less ideal for the first cohort:** multi-tenant hosting providers,
 Kubernetes clusters, teams that need SSO/RBAC today, or anyone expecting a
 full Coolify/Dokploy feature set. Carbon's scope is deliberately narrow (see
-the non-goals in [`docs/PRODUCT.md`](PRODUCT.md)).
+the non-goals in [`docs/PRODUCT.md`](../PRODUCT.md)).
 
 ---
 
 ## 2. What partners get
 
 - **White-glove install and pairing** on your VPS: we run
-  [`packaging/install.sh`](../packaging/install.sh) together, choose a safe
+  [`packaging/install.sh`](../../packaging/install.sh) together, choose a safe
   bind/tunnel setup, and pair your agent with a least-privilege
   `launchpad` token.
 - **A direct feedback channel** with the maintainer (the exact channel —
@@ -51,11 +51,11 @@ the non-goals in [`docs/PRODUCT.md`](PRODUCT.md)).
 - **Priority triage of blockers** you hit during the four weeks, and early
   access to release builds (including the new checksummed/cosign-signed
   artifacts from
-  [`.github/workflows/release.yml`](../.github/workflows/release.yml) once the
+  [`.github/workflows/release.yml`](../../.github/workflows/release.yml) once the
   first tagged release ships).
 - **Influence over the roadmap:** partner findings are appended to the
-  learnings table below and feed [`docs/STATUS.md`](STATUS.md) and
-  [`docs/ROADMAP.md`](ROADMAP.md).
+  learnings table below and feed [`docs/ROADMAP.md`](../ROADMAP.md) and
+  [`docs/ROADMAP.md`](../ROADMAP.md).
 - Optional **public credit** (name/handle) if you want it; your apps, domains,
   IPs and data stay private by default.
 - Carbon itself is MIT-licensed and free to use; the program is a
@@ -70,15 +70,15 @@ the non-goals in [`docs/PRODUCT.md`](PRODUCT.md)).
    prefer to give feedback.
 2. **Run the golden path once** with support:
    - on a disposable/test VPS, run
-     [`scripts/vps_golden_path.py`](../scripts/vps_golden_path.py)
+     [`scripts/vps_golden_path.py`](../../scripts/vps_golden_path.py)
      (public mode, real TLS) or
-     [`scripts/remote_golden_path.py`](../scripts/remote_golden_path.py)
+     [`scripts/remote_golden_path.py`](../../scripts/remote_golden_path.py)
      against an existing box;
    - on a workstation/WSL2, use
-     [`scripts/demo_wsl.sh`](../scripts/demo_wsl.sh)
+     [`scripts/demo_wsl.sh`](../../scripts/demo_wsl.sh)
      (`--local --pebble`) as the fast reference run.
    Share the redacted result so we can record it in
-   [`docs/VERIFICATION.md`](VERIFICATION.md).
+   [`docs/VERIFICATION.md`](../VERIFICATION.md).
 3. **Use Carbon for real (or realistic) agent work for ~4 weeks** — deploy
    an app, trigger backups/restores, exercise approvals and undo.
 4. **Send one short feedback note per week** using the template in §5 (async
@@ -197,8 +197,8 @@ Copy this into the agreed channel or a private doc each week:
 ```
 
 When a note contains a reproducible defect, open the matching issue template
-([golden-path bug](../.github/ISSUE_TEMPLATE/golden_path_bug.yml) or
-[safety feedback](../.github/ISSUE_TEMPLATE/safety_issue.yml)) and put the
+([golden-path bug](../../.github/ISSUE_TEMPLATE/golden_path_bug.yml) or
+[safety feedback](../../.github/ISSUE_TEMPLATE/safety_issue.yml)) and put the
 issue number in the learnings table.
 
 ---

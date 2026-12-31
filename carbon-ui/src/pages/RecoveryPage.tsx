@@ -138,6 +138,23 @@ function SnapshotCard({
               {title}
             </h3>
             <Badge tone={meta.badgeTone}>{meta.label}</Badge>
+            {snapshot.fidelity && (
+              <Badge
+                tone={
+                  snapshot.fidelity === 'complete'
+                    ? 'ok'
+                    : snapshot.fidelity === 'irreversible'
+                      ? 'err'
+                      : 'warn'
+                }
+              >
+                {snapshot.fidelity === 'complete'
+                  ? 'Complete rollback'
+                  : snapshot.fidelity === 'irreversible'
+                    ? 'Irreversible'
+                    : 'Partial rollback'}
+              </Badge>
+            )}
           </div>
           <div className="mt-0.5 min-w-0">
             <span

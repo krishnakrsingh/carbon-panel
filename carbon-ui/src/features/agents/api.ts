@@ -87,6 +87,7 @@ export interface McpUndoRestoreResult {
 export interface McpUndoSnapshot {
   id: string;
   kind?: string;
+  fidelity?: 'complete' | 'partial' | 'irreversible';
   tool?: string;
   target_path: string;
   summary?: string;

@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Harden a Carbon Panel installation: run the service as an unprivileged
-# `carbon` user and delegate Nginx mutations to the root helper.
+# `carbon` user and delegate Nginx/WAF/cron mutations to the root-owned
+# `carbon-priv-helper.service` Unix-socket daemon (SO_PEERCRED gated).
 #
 # Usage (as root, from the repo root or a release directory):
 #   sudo packaging/harden-privsep.sh [path/to/carbon-priv-helper]
 #
 # Idempotent. Existing state under /etc/carbon-panel and /var/lib/carbon is
-# preserved and re-owned to the service user. The current root-run service is
-# replaced by the hardened unit (a backup is kept).
+# preserved and re-owned to the service user.
 set -euo pipefail
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -38,6 +38,8 @@ fi
 if getent group docker >/dev/null 2>&1; then
   usermod -aG docker carbon
 fi
+CARBON_UID="$(id -u carbon)"
+CARBON_GID="$(id -g carbon)"
 
 echo "[2/6] installing privileged helper"
 install -d -m 0755 /usr/local/libexec
@@ -47,42 +49,42 @@ echo "[3/6] preparing state directories"
 install -d -o carbon -g carbon -m 0750 /var/lib/carbon
 install -d -o carbon -g carbon -m 0750 /var/lib/carbon/data
 install -d -o carbon -g carbon -m 0750 /etc/carbon-panel
-# Existing root-owned state (redb, JSON mirrors, secret.key, certs) must be
-# writable by the service identity.
 chown -R carbon:carbon /etc/carbon-panel /var/lib/carbon
 
-echo "[4/6] installing sudoers policy"
-install -o root -g root -m 0440 "$SCRIPT_DIR/carbon.sudoers" /etc/sudoers.d/carbon-panel
-if command -v visudo >/dev/null 2>&1; then
-  visudo -cf /etc/sudoers.d/carbon-panel
-fi
+echo "[4/6] installing carbon-priv-helper.service (SO_PEERCRED uid=${CARBON_UID}, gid=${CARBON_GID})"
+sed \
+  -e "s/__CARBON_UID__/${CARBON_UID}/g" \
+  -e "s/__CARBON_GID__/${CARBON_GID}/g" \
+  "$SCRIPT_DIR/carbon-priv-helper.service" > /etc/systemd/system/carbon-priv-helper.service
+chmod 0644 /etc/systemd/system/carbon-priv-helper.service
 
-echo "[5/6] installing hardened systemd unit"
+echo "[5/6] installing hardened carbon.service"
 if [ -f /etc/systemd/system/carbon.service ] && [ ! -f /etc/systemd/system/carbon.service.root-bak ]; then
   cp -a /etc/systemd/system/carbon.service /etc/systemd/system/carbon.service.root-bak
 fi
 install -m 0644 "$SCRIPT_DIR/carbon-hardened.service" /etc/systemd/system/carbon.service
 systemctl daemon-reload
 
-echo "[6/6] restarting Carbon"
-systemctl enable carbon >/dev/null 2>&1 || true
+echo "[6/6] starting carbon-priv-helper and Carbon"
+systemctl enable carbon-priv-helper carbon >/dev/null 2>&1 || true
+systemctl restart carbon-priv-helper
+sleep 1
 systemctl restart carbon
 sleep 2
+systemctl --no-pager --full status carbon-priv-helper | head -n 10 || true
 systemctl --no-pager --full status carbon | head -n 12 || true
 
 cat <<'NOTE'
 
-Done. Carbon now runs as the unprivileged `carbon` user.
+Done. Carbon now runs as the unprivileged `carbon` user with
+NoNewPrivileges=true and RestrictSUIDSGID=true kept active.
 
-What is delegated to root today:
-  - Nginx vhost install/remove/reload via /usr/local/libexec/carbon-priv-helper
-    (sudoers: /etc/sudoers.d/carbon-panel).
-  - Docker control via membership in the `docker` group.
+Transport:
+  - /run/carbon/priv.sock (root:carbon 0660, SO_PEERCRED uid verified)
+  - Docker control via membership in the `docker` group (root-equiv caveat
+    documented in docs/SECURITY.md).
+  - Container exec sandbox enabled by default (CARBON_MCP_EXEC_SANDBOX=container).
 
-Still performed in-process (documented remaining work in docs/SECURITY.md):
-  - WAF include-file generation under /etc/nginx,
-  - /etc/cron.d job installation,
-  - package installation.
 On failure, restore the previous unit:
   cp /etc/systemd/system/carbon.service.root-bak /etc/systemd/system/carbon.service \
     && systemctl daemon-reload && systemctl restart carbon

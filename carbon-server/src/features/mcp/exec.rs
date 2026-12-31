@@ -1,5 +1,8 @@
 //! Guarded shell execution backing the MCP `run_command` tool.
 //!
+//! By default every invocation executes inside a locked-down ephemeral Docker
+//! container (`exec_sandbox.rs`). The static deny-list (`blocked_reason`) is
+//! secondary defense-in-depth, NOT the primary security boundary.
 //! Every invocation is bounded by a wall-clock timeout, a stdout/stderr byte
 //! cap, a validated working directory and a process-group kill on timeout so a
 //! runaway child (or its grandchildren) cannot outlive the request.
@@ -86,6 +89,14 @@ pub fn cwd_within_workspace(root: &str, cwd: &str) -> Result<(), String> {
 /// Returns `Err` only for setup problems (bad cwd, spawn failure). A non-zero
 /// exit status is reported through [`ExecOutcome::exit_code`].
 pub async fn run(limits: ExecLimits, req: ExecRequest<'_>) -> Result<ExecOutcome, String> {
+    run_with_mode(limits, req, SandboxMode::from_env()).await
+}
+
+async fn run_with_mode(
+    limits: ExecLimits,
+    req: ExecRequest<'_>,
+    sandbox: SandboxMode,
+) -> Result<ExecOutcome, String> {
     let command = req.command.trim();
     if command.is_empty() {
         return Err("command is required".into());
@@ -97,7 +108,6 @@ pub async fn run(limits: ExecLimits, req: ExecRequest<'_>) -> Result<ExecOutcome
         return Err(format!("command refused by safety deny-list: {reason}"));
     }
 
-    let sandbox = SandboxMode::from_env();
     let cwd = Path::new(req.cwd);
     if !cwd.is_absolute() {
         return Err(format!("unsafe working directory: {}", req.cwd));
@@ -159,9 +169,8 @@ pub async fn run(limits: ExecLimits, req: ExecRequest<'_>) -> Result<ExecOutcome
         }
     }
 
-    // Optional container sandbox (CARBON_MCP_EXEC_SANDBOX=container). The
-    // default remains a bounded host shell. `sandbox` and its confined root
-    // were resolved during path validation above.
+    // Container sandbox is the default (exec_sandbox.rs). Explicit opt-out
+    // (`CARBON_MCP_EXEC_SANDBOX=host`) logs a warning on every execution.
     let mut sandbox_name: Option<String> = None;
     let mut cmd = if sandbox.is_container() {
         let name = new_container_name();
@@ -195,6 +204,9 @@ pub async fn run(limits: ExecLimits, req: ExecRequest<'_>) -> Result<ExecOutcome
         }
         c
     } else {
+        eprintln!(
+            "WARNING: EXEC_SANDBOX_DISABLED — running MCP command directly on host (CARBON_MCP_EXEC_SANDBOX=host)"
+        );
         let mut c = Command::new("/bin/sh");
         c.arg("-lc").arg(command);
         c
@@ -777,7 +789,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn runs_command_and_captures_output() {
-        let out = run(
+        let out = run_with_mode(
             limits(),
             ExecRequest {
                 command: "echo hello-carbon",
@@ -786,6 +798,7 @@ mod tests {
                 env: None,
                 workspace_root: None,
             },
+            SandboxMode::Host,
         )
         .await
         .expect("run should succeed");
@@ -797,7 +810,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn kills_command_on_timeout() {
-        let out = run(
+        let out = run_with_mode(
             limits(),
             ExecRequest {
                 command: "sleep 30",
@@ -806,6 +819,7 @@ mod tests {
                 env: None,
                 workspace_root: None,
             },
+            SandboxMode::Host,
         )
         .await
         .expect("run should return outcome even on timeout");
@@ -822,7 +836,7 @@ mod tests {
             max_timeout: Duration::from_secs(30),
             max_output_bytes: cap,
         };
-        let out = run(
+        let out = run_with_mode(
             lim,
             ExecRequest {
                 command: "seq 1 500",
@@ -831,6 +845,7 @@ mod tests {
                 env: None,
                 workspace_root: None,
             },
+            SandboxMode::Host,
         )
         .await
         .expect("run should succeed");
@@ -839,6 +854,24 @@ mod tests {
         assert!(out.stdout.contains("500"));
         assert!(!out.stdout.contains("1\n2\n"));
         assert!(out.stdout.len() <= cap);
+    }
+
+    #[tokio::test]
+    async fn default_container_mode_fails_closed_without_workspace_root() {
+        let err = run_with_mode(
+            limits(),
+            ExecRequest {
+                command: "echo hi",
+                cwd: "/",
+                timeout: None,
+                env: None,
+                workspace_root: None,
+            },
+            SandboxMode::Container,
+        )
+        .await
+        .expect_err("container mode must fail closed without workspace_root");
+        assert!(err.contains("container sandbox requires"));
     }
 
     #[test]

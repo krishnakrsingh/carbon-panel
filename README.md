@@ -8,7 +8,6 @@
 
 *Single Rust binary · Embedded React UI · One MCP endpoint · Zero sidecars*
 
-[![M8ven Score](https://m8ven.ai/badge/mcp/krishnakrsingh-carbon-panel-dnzsqa?v=bc7913e990134d234a787603a56d0155)](https://m8ven.ai/mcp/krishnakrsingh-carbon-panel-dnzsqa?s=readme)
 [![M8ven Score](https://m8ven.ai/badge/mcp/krishnakrsingh/carbon-panel)](https://m8ven.ai/mcp/krishnakrsingh/carbon-panel?s=readme)
 
 [![Build](https://github.com/krishnakrsingh/carbon-panel/actions/workflows/build.yml/badge.svg)](https://github.com/krishnakrsingh/carbon-panel/actions/workflows/build.yml)
@@ -60,7 +59,7 @@ When an agent launches a repo, Carbon creates a single composite undo record alo
 | Capability | What you get |
 | --- | --- |
 | **One MCP endpoint (`/mcp`)** | Streamable HTTP with OAuth 2.1 (PKCE + dynamic client registration) and one-command client pairing. |
-| **Scoped, least-privilege tokens** | SHA-256 hashed at rest (`read`, `deploy`, `files`, `exec`, `admin`), optional `workspace_root`, expiry, and curated tool presets so agents see a focused surface instead of 100+ tools. |
+| **Scoped, least-privilege tokens** | SHA-256 hashed at rest (`read`, `deploy`, `files`, `exec`, `admin`), optional `workspace_root`, expiry, and minimal default exposure (`launchpad` ∪ `observer` = **34 unique tools** active; 124 total behind `CARBON_MCP_FULL_SURFACE=1`). |
 | **In-turn approval gates** | Privileged calls block until you approve or deny in the UI. One-time passes are bound to the exact tool and payload digest. |
 | **Hard command deny-list** | Catastrophic operations (`rm -rf /`, `mkfs`, raw disk writes, fork bombs, `mknod`, `/etc/{sudoers,passwd,shadow}` tampering, recursive system `chmod`/`chown`) are refused *before* a shell spawns. |
 | **Undo & backup safety net** | Composite undo snapshots (containers, volumes, Nginx sites, backup policies, pipelines) plus DB dump/restore hooks before mutating state. |
@@ -120,9 +119,10 @@ What is **actually enforced today** vs. what's still on the roadmap — no hand-
 | Hard deny-list on catastrophic shell commands (checked before spawn) | Enforced |
 | Path safety + protected-root guards on file operations | Enforced |
 | Full audit trail including denied & blocked agent attempts (`mcp.denied`) | Enforced |
-| Undo snapshots & DB restore for mutating operations | Partial — see roadmap |
-| Privilege separation (panel currently runs as `root`) | Roadmap — not yet |
-| `run_command` sandboxing beyond cwd / `workspace_root` validation | Roadmap — not yet |
+| Undo snapshots & DB restore for mutating operations | Enforced (`Complete` / `Partial` / `Irreversible` fidelity badges; container spec & volume archive steps added) |
+| Container exec sandbox (`--cap-drop ALL`, `--read-only`, `--network none`, `uid=65534`) | Enforced by default for `run_command` & `start_job` |
+| Minimal default MCP surface (`CARBON_MCP_FULL_SURFACE=1` required for extended tools) | Enforced (34 unique tools active by default) |
+| Privilege separation (`carbon-hardened.service` + `SO_PEERCRED` Unix-socket helper) | Opt-in via `harden-privsep.sh` (`docker` group root-equiv caveat remains) |
 
 Read [docs/SECURITY.md](docs/SECURITY.md) for the full threat model and honest gap list.
 
@@ -134,13 +134,13 @@ Carbon is at **v3.0.0**, focused on proving the golden path end-to-end: an agent
 
 - Golden path **passed on Ubuntu 24.04 (WSL2)** with real Docker + Nginx (clone → build → Postgres on `carbon-apps` → Nginx → seed → backup → mutate → restore → undo).
 - Next gate: live public VPS run with real Let's Encrypt TLS and nightly verification via [nightly-vps.yml](.github/workflows/nightly-vps.yml).
-- See [docs/STATUS.md](docs/STATUS.md) and [docs/ROADMAP.md](docs/ROADMAP.md) for the live checklist.
+- See [docs/ROADMAP.md](docs/ROADMAP.md) for the single live checklist and [docs/VERIFICATION.md](docs/VERIFICATION.md) for dated evidence.
 
 ---
 
 ## Development
 
-Requires **Rust (stable)**, **Node 20+**, and **Python 3** (for the end-to-end smoke script).
+Requires **Rust (stable)**, **Node 24+** (or 22.22+), and **Python 3** (for the end-to-end smoke script).
 
 ```bash
 # Server tests + strict lints
@@ -149,24 +149,28 @@ cd carbon-server && cargo test && cargo clippy --all-targets -- -D warnings
 # UI tests + production build (embedded into the Rust binary)
 cd carbon-ui && npm ci && npm test && npm run build
 
-# End-to-end MCP smoke against the running binary (no Docker required)
+# End-to-end MCP smoke & adversarial sandbox probe
 python3 scripts/golden_path.py
+python3 scripts/security_sandbox_probe.py --docker-probe
 ```
 
 ---
 
 ## Documentation
 
+Browse the full index in [docs/README.md](docs/README.md):
+
 | Doc | What's inside |
 | --- | --- |
 | [Product & positioning](docs/PRODUCT.md) | Thesis, wedge, and explicit non-goals |
-| [Status](docs/STATUS.md) | Current snapshot, what's done, and what's left |
-| [Roadmap](docs/ROADMAP.md) | Phased checklist from golden path to safety moat |
+| [Roadmap](docs/ROADMAP.md) | Single live checklist from golden path to safety moat |
 | [Architecture](docs/ARCHITECTURE.md) | Single-binary design, MCP transport, storage |
-| [Security model](docs/SECURITY.md) | Threat model, controls, and open gaps |
+| [Security model](docs/SECURITY.md) | Threat model, enforced controls, and open gaps |
 | [Operations](docs/OPERATIONS.md) | Install, config, upgrades, and backups |
 | [Development](docs/DEVELOPMENT.md) | Local workflow, tests, and conventions |
 | [Verification log](docs/VERIFICATION.md) | Dated evidence from smoke & VPS runs |
+| [Scripts guide](scripts/README.md) | Smoke, VPS validation, audit, and probe scripts |
+| [Contributing](CONTRIBUTING.md) | Checks, PR scope, and disclosure link |
 
 ---
 

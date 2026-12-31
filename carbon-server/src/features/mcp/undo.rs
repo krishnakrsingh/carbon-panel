@@ -16,6 +16,61 @@ use crate::core::time::now_secs;
 
 const MAX_SNAPSHOTS: usize = 50;
 
+/// How faithfully an undo snapshot can restore the prior state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum RollbackFidelity {
+    /// All mutated state is captured and restorable automatically.
+    Complete,
+    /// Primary structure is restorable, but some external/data state may remain.
+    #[default]
+    Partial,
+    /// No automatic restoration is guaranteed (manual intervention required).
+    Irreversible,
+}
+
+/// Derive a truthful default fidelity rating from a snapshot's kind and steps.
+pub fn compute_fidelity(kind: &UndoKind, steps: &[UndoStep]) -> RollbackFidelity {
+    if *kind == UndoKind::File {
+        return RollbackFidelity::Complete;
+    }
+    if steps.is_empty() {
+        return RollbackFidelity::Irreversible;
+    }
+    let has_best_effort_only = steps.iter().any(|s| {
+        matches!(
+            s,
+            UndoStep::RollbackDeployPipeline { .. }
+                | UndoStep::RemoveGithubWebhook { .. }
+                | UndoStep::RemoveCloudflareDnsRecord { .. }
+        )
+    });
+    if has_best_effort_only {
+        RollbackFidelity::Partial
+    } else {
+        RollbackFidelity::Complete
+    }
+}
+
+/// Validate that a volume archive path is a `.tar.gz` / `.tar` inside the
+/// Carbon data dir's `undo-volumes` directory (no traversal).
+pub fn safe_volume_archive_path(raw: &str) -> bool {
+    let p = Path::new(raw);
+    if !p.is_absolute() || raw.contains('\0') || raw.contains("..") {
+        return false;
+    }
+    let name_ok = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| {
+            (n.ends_with(".tar.gz") || n.ends_with(".tar"))
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        });
+    let base = crate::platform::paths::data_dir().join("undo-volumes");
+    name_ok && p.starts_with(&base)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum UndoKind {
@@ -104,6 +159,26 @@ pub enum UndoStep {
     RemoveCaddySite {
         name: String,
     },
+    /// Recreate a container from its captured non-secret inspect recipe.
+    /// Secret env values are intentionally omitted and listed by key only.
+    RestoreContainerSpec {
+        name: String,
+        image: String,
+        #[serde(default)]
+        env_keys: Vec<String>,
+        #[serde(default)]
+        ports: Vec<String>,
+        #[serde(default)]
+        mounts: Vec<String>,
+        #[serde(default)]
+        network: Option<String>,
+    },
+    /// Restore a named Docker volume from a tar/tar.gz snapshot archive stored
+    /// under `<data-dir>/undo-volumes/`.
+    RestoreVolumeArchive {
+        volume: String,
+        archive_path: String,
+    },
 }
 
 /// Docker object references interpolated into API paths must be simple
@@ -127,6 +202,8 @@ pub struct UndoEntry {
     pub prev_content: String,
     #[serde(default)]
     pub kind: UndoKind,
+    #[serde(default)]
+    pub fidelity: RollbackFidelity,
     #[serde(default)]
     pub summary: String,
     #[serde(default)]
@@ -193,6 +270,7 @@ pub fn record_snapshot(tool: &str, path: &Path) -> Option<String> {
         prev_bytes_len: content.len(),
         prev_content: content,
         kind: UndoKind::File,
+        fidelity: RollbackFidelity::Complete,
         summary: format!("Restore file {target_path}"),
         steps: Vec::new(),
     });
@@ -202,6 +280,18 @@ pub fn record_snapshot(tool: &str, path: &Path) -> Option<String> {
 /// Record a multi-step reversible action (e.g. `launch_app`). Steps are stored
 /// in execution order and replayed in **reverse** order during rollback.
 pub fn record_composite(tool: &str, target: &str, summary: &str, steps: Vec<UndoStep>) -> String {
+    let fidelity = compute_fidelity(&UndoKind::Composite, &steps);
+    record_composite_with_fidelity(tool, target, summary, steps, fidelity)
+}
+
+/// Record a composite action with an explicit [`RollbackFidelity`] rating.
+pub fn record_composite_with_fidelity(
+    tool: &str,
+    target: &str,
+    summary: &str,
+    steps: Vec<UndoStep>,
+    fidelity: RollbackFidelity,
+) -> String {
     let id = new_undo_id();
     push_entry(UndoEntry {
         id: id.clone(),
@@ -211,6 +301,7 @@ pub fn record_composite(tool: &str, target: &str, summary: &str, steps: Vec<Undo
         prev_bytes_len: 0,
         prev_content: String::new(),
         kind: UndoKind::Composite,
+        fidelity,
         summary: summary.to_string(),
         steps,
     });
@@ -488,6 +579,114 @@ pub async fn restore_snapshot_async(id: &str) -> Result<(String, Vec<String>), S
                     Err(e) => actions.push(format!("skipped caddy site {name}: {e}")),
                 }
             }
+            UndoStep::RestoreContainerSpec {
+                name,
+                image,
+                env_keys,
+                ports,
+                mounts,
+                network,
+            } => {
+                if !safe_docker_ref(&name)
+                    || image.is_empty()
+                    || image.starts_with('-')
+                    || image.contains('\0')
+                {
+                    actions.push(format!("skipped container restore {name}: invalid spec"));
+                } else {
+                    let mut cmd = tokio::process::Command::new("docker");
+                    cmd.args(["run", "-d", "--name", &name]);
+                    if let Some(net) = network.as_deref().filter(|n| safe_docker_ref(n)) {
+                        cmd.args(["--network", net]);
+                    }
+                    for p in ports.iter().filter(|p| !p.starts_with('-') && !p.contains('\0')) {
+                        cmd.args(["-p", p]);
+                    }
+                    for m in mounts.iter().filter(|m| !m.starts_with('-') && !m.contains('\0')) {
+                        cmd.args(["-v", m]);
+                    }
+                    cmd.arg(&image);
+                    match cmd.output().await {
+                        Ok(o) if o.status.success() => {
+                            let note = if env_keys.is_empty() {
+                                String::new()
+                            } else {
+                                format!(
+                                    " (re-supply secret env keys manually: {})",
+                                    env_keys.join(", ")
+                                )
+                            };
+                            actions.push(format!(
+                                "recreated container {name} from {image}{note}"
+                            ));
+                        }
+                        Ok(o) => actions.push(format!(
+                            "skipped container restore {name}: {}",
+                            String::from_utf8_lossy(&o.stderr).trim()
+                        )),
+                        Err(e) => actions.push(format!("skipped container restore {name}: {e}")),
+                    }
+                }
+            }
+            UndoStep::RestoreVolumeArchive {
+                volume,
+                archive_path,
+            } => {
+                if !safe_docker_ref(&volume) || !safe_volume_archive_path(&archive_path) {
+                    actions.push(format!(
+                        "skipped volume restore {volume}: invalid volume or archive path"
+                    ));
+                } else if !Path::new(&archive_path).is_file() {
+                    actions.push(format!(
+                        "skipped volume restore {volume}: archive {archive_path} missing"
+                    ));
+                } else {
+                    let parent = Path::new(&archive_path)
+                        .parent()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let file_name = Path::new(&archive_path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    let flags = if file_name.ends_with(".tar.gz") {
+                        "-xzf"
+                    } else {
+                        "-xf"
+                    };
+                    let out = tokio::process::Command::new("docker")
+                        .args([
+                            "run",
+                            "--rm",
+                            "--cap-drop",
+                            "ALL",
+                            "--network",
+                            "none",
+                            "-v",
+                            &format!("{volume}:/target"),
+                            "-v",
+                            &format!("{parent}:/backup:ro"),
+                            "alpine:3.20",
+                            "tar",
+                            flags,
+                            &format!("/backup/{file_name}"),
+                            "-C",
+                            "/target",
+                        ])
+                        .output()
+                        .await;
+                    match out {
+                        Ok(o) if o.status.success() => actions.push(format!(
+                            "restored volume {volume} from archive {file_name}"
+                        )),
+                        Ok(o) => actions.push(format!(
+                            "skipped volume restore {volume}: {}",
+                            String::from_utf8_lossy(&o.stderr).trim()
+                        )),
+                        Err(e) => actions.push(format!("skipped volume restore {volume}: {e}")),
+                    }
+                }
+            }
         }
     }
     crate::features::observability::activity::record(
@@ -540,6 +739,7 @@ mod tests {
             prev_bytes_len: 0,
             prev_content: String::new(),
             kind: UndoKind::Composite,
+            fidelity: RollbackFidelity::Partial,
             summary: "Launched myapp.com".into(),
             steps: vec![
                 UndoStep::DeleteDeployPipeline {
@@ -607,5 +807,45 @@ mod tests {
         assert!(json.contains("\"type\":\"restore_database_backup\""));
         assert!(json.contains("\"type\":\"chmod_back\""));
         assert!(json.contains("\"type\":\"restore_nginx_config\""));
+    }
+
+    #[test]
+    fn fidelity_and_container_volume_steps_roundtrip() {
+        assert_eq!(
+            compute_fidelity(&UndoKind::File, &[]),
+            RollbackFidelity::Complete
+        );
+        assert_eq!(
+            compute_fidelity(&UndoKind::Composite, &[]),
+            RollbackFidelity::Irreversible
+        );
+        assert_eq!(
+            compute_fidelity(
+                &UndoKind::Composite,
+                &[UndoStep::RemoveCloudflareDnsRecord {
+                    record_id: "r1".into()
+                }]
+            ),
+            RollbackFidelity::Partial
+        );
+        let step = UndoStep::RestoreContainerSpec {
+            name: "app".into(),
+            image: "nginx:1.27".into(),
+            env_keys: vec!["DB_PASS".into()],
+            ports: vec!["127.0.0.1:8080:80".into()],
+            mounts: vec!["app-data:/data".into()],
+            network: Some("carbon-apps".into()),
+        };
+        let vol = UndoStep::RestoreVolumeArchive {
+            volume: "app-data".into(),
+            archive_path: "/var/lib/carbon/data/undo-volumes/app-data-1.tar.gz".into(),
+        };
+        let json = serde_json::to_string(&vec![step, vol]).expect("serialize");
+        assert!(json.contains("\"type\":\"restore_container_spec\""));
+        assert!(json.contains("\"type\":\"restore_volume_archive\""));
+        assert!(!safe_volume_archive_path("/etc/passwd"));
+        assert!(!safe_volume_archive_path(
+            "/var/lib/carbon/data/undo-volumes/../evil.tar.gz"
+        ));
     }
 }

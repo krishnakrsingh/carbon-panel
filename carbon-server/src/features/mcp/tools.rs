@@ -3250,6 +3250,11 @@ impl ServerHandler for CarbonMcp {
             .into_iter()
             .filter(|tool| {
                 let name = tool.name.as_ref();
+                if !super::toolsets::full_surface_enabled()
+                    && !super::toolsets::is_minimal_surface_tool(name)
+                {
+                    return false;
+                }
                 let scope_ok = match required_scope(name) {
                     None => true,
                     Some(scope) => auth.as_ref().is_some_and(|a| a.has_scope(scope)),
@@ -3272,6 +3277,21 @@ impl ServerHandler for CarbonMcp {
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
         let auth = McpAuth::from_context(&context);
         let name = request.name.as_ref();
+        if !super::toolsets::full_surface_enabled()
+            && !super::toolsets::is_minimal_surface_tool(name)
+        {
+            if let Some(ref a) = auth {
+                crate::features::observability::activity::record(
+                    "mcp.denied",
+                    &format!("[{}] {name} blocked by minimal surface mode", a.token_name),
+                    "err",
+                );
+            }
+            return Ok(tool_error(format!(
+                "tool '{name}' is disabled in minimal-surface mode (set CARBON_MCP_FULL_SURFACE=1 to enable extended tools)"
+            ))
+            .into());
+        }
         if let Some(ref a) = auth {
             if !super::toolsets::tool_allowed_for_auth(name, a) {
                 crate::features::observability::activity::record(

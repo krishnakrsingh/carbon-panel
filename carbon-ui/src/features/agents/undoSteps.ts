@@ -29,6 +29,8 @@ export const KNOWN_UNDO_STEP_TYPES = [
   'chmod_back',
   'restore_nginx_config',
   'remove_caddy_site',
+  'restore_container_spec',
+  'restore_volume_archive',
 ] as const;
 
 type Scalar = string | number | boolean;
@@ -106,6 +108,17 @@ export function describeStep(step: UndoStepDescriptor | null | undefined): strin
     }
     case 'remove_caddy_site':
       return `Remove Caddy site ${field(step, 'name')}`.trim();
+    case 'restore_container_spec': {
+      const name = field(step, 'name');
+      const image = field(step, 'image');
+      return `Recreate container ${name} from ${image}`.replace(/\s+/g, ' ').trim();
+    }
+    case 'restore_volume_archive': {
+      const volume = field(step, 'volume');
+      const archive = field(step, 'archive_path');
+      const base = archive ? archive.split(/[\\/]/).pop() || archive : '';
+      return `Restore volume ${volume}${base ? ` from ${base}` : ''}`.trim();
+    }
     case 'remove_container':
       return `Remove container ${field(step, 'id')}`.trim();
     case 'remove_volume':

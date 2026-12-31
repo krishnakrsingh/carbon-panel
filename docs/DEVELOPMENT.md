@@ -3,7 +3,7 @@
 ## Prerequisites
 
 - Rust stable (`cargo`, `clippy`, `rustfmt`)
-- Node 20+ and npm (UI build is embedded into the binary at compile time)
+- Node 24+ (or 22.22+) and npm (UI build is embedded into the binary at compile time)
 - Python 3.10+ (golden-path script and CI gates)
 - Linux for anything that touches real Docker/Nginx/systemd; unit tests and UI build work on any OS.
 

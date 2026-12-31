@@ -331,12 +331,22 @@ export function App() {
       setUser(res.username || loginUser.trim());
       refreshProfile();
     } catch (err: unknown) {
-      const e2 = err as { data?: { totp_required?: boolean }; message?: string };
+      const e2 = err as { status?: number; data?: { totp_required?: boolean }; message?: string };
       if (e2.data?.totp_required) {
         setNeedTotp(true);
         setLoginErr('Two-factor enabled: enter the 6-digit authenticator code (or a recovery code).');
       } else {
-        setLoginErr(e2.message || 'Invalid credentials');
+        const raw = (e2.message || '').trim();
+        const status = e2.status;
+        if (status && status >= 500 && (!raw || /^HTTP \d+$/i.test(raw))) {
+          setLoginErr(`Cannot reach the Carbon server (HTTP ${status}). Make sure the backend service is running and try again.`);
+        } else if ((status === 401 || status === 403) && (!raw || /^HTTP \d+$/i.test(raw))) {
+          setLoginErr('Invalid username or password.');
+        } else if (/failed to fetch|networkerror/i.test(raw)) {
+          setLoginErr('Network error — unable to reach the Carbon server.');
+        } else {
+          setLoginErr(raw || 'Invalid credentials');
+        }
       }
     } finally {
       setLoginBusy(false);

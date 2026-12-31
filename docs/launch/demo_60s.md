@@ -7,10 +7,10 @@ single live 60-second run. The real golden path builds and deploys containers
 and takes several minutes the first time; the video uses cuts, time-lapse and
 two captures so every claim on screen is real.
 
-The automated backbone is [`scripts/vps_golden_path.py`](vps_golden_path.py)
+The automated backbone is [`scripts/vps_golden_path.py`](../../scripts/vps_golden_path.py)
 run in WSL2 with the Pebble ACME test CA — the exact same validator documented
-in [`docs/VERIFICATION.md`](../docs/VERIFICATION.md). A thin wrapper,
-[`scripts/demo_wsl.sh`](demo_wsl.sh), runs it with the right flags.
+in [`docs/VERIFICATION.md`](../VERIFICATION.md). A thin wrapper,
+[`scripts/demo_wsl.sh`](../../scripts/demo_wsl.sh), runs it with the right flags.
 
 > **Honesty rule for the recording:** the automated validator mints a token
 > with `require_approval: false` so it can run unattended
@@ -33,8 +33,8 @@ cd /mnt/c/Users/krish/Downloads/carbon-panel
 
 # 0.2 Build the UI FIRST. rust-embed bakes carbon-ui/dist into the binary
 #     (carbon-server/src/app/static_ui.rs:8). No native Node in this WSL?
-#     Use the Node 20 container (or build on Windows with Node 20).
-docker run --rm -v "$PWD/carbon-ui":/ui -w /ui node:20 \
+#     Use the Node 24 container (or build on Windows with Node 24).
+docker run --rm -v "$PWD/carbon-ui":/ui -w /ui node:24 \
   bash -lc "npm ci && npm run build"
 test -f carbon-ui/dist/index.html && echo "UI dist OK"
 
@@ -339,7 +339,7 @@ Alternative: **Terminalizer** (needs Node): `terminalizer record demo`,
   backup → mutate → restore → `undo_change`, green in WSL2 Ubuntu 24.04 with
   real Docker + Nginx.
 
-**Do NOT claim yet (see [`docs/STATUS.md`](../docs/STATUS.md)):**
+**Do NOT claim yet (see [`docs/ROADMAP.md`](../ROADMAP.md)):**
 
 - "14 nights green on a public VPS" — the public-VPS/real-Let's-Encrypt gate
   is still pending; Pebble proves the ACME code path locally, not public

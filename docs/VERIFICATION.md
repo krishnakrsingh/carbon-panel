@@ -23,7 +23,7 @@ What landed in this batch (see `docs/ROADMAP.md` checkboxes):
 - **Reverse-proxy coexistence** (`edge/proxy_coexist.rs`): `ss -ltnp` parser (Nginx/Caddy/Apache/other), managed Caddy adapter (`sites.d/*.caddy` + import + validate/reload), conflict guidance; launch treats Caddy TLS as Caddy-managed.
 - **Privilege-separation foundation**: `src/bin/carbon-priv-helper.rs` (stdin content, slug-only names, 2 MiB cap, `nginx -t` gate + rollback), `platform/privileged.rs` broker, `packaging/carbon.sudoers`, `carbon-hardened.service`, `harden-privsep.sh`; Nginx write/remove/reload route via helper only when non-root (root path unchanged).
 - **Phase 3**: `golden_path` MCP prompt (scope-gated), Codex TOML + OpenCode JSON pairing in `setup.sh`, `carbon pair` CLI guide; UI approval cards/notifications + nav declutter (subagent, 41 tests).
-- **Phase 4 artifacts**: `release.yml` (dual-arch + checksums + cosign), golden-path/safety issue forms, `demo_60s.md` + `demo_wsl.sh`, `LAUNCH_POST.md`, `DESIGN_PARTNERS.md`; removed the duplicate release job from `build.yml`; updated issue-template config.
+- **Phase 4 artifacts**: `release.yml` (dual-arch + checksums + cosign), golden-path/safety issue forms, `docs/launch/demo_60s.md` + `scripts/demo_wsl.sh`, `docs/launch/LAUNCH_POST.md`, `docs/launch/DESIGN_PARTNERS.md`; removed the duplicate release job from `build.yml`; updated issue-template config.
 
 Still not verified / not code-complete: real public-VPS Let's Encrypt + 14-night gate (use `remote_golden_path.py` on a clean box); full privsep migration of WAF/cron/apt writes and switching the default unit; container/volume snapshot undo; true mobile push; first real tag run of `release.yml`; actual 60-second screen recording and 5 design partners.
 

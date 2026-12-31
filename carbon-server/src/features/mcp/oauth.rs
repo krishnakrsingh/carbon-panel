@@ -241,9 +241,9 @@ label{{display:flex;gap:8px;align-items:center;font-size:13px;margin:6px 0}}</st
 <option value="full">Full (all tools in granted scopes — highest context)</option>
 </select></label>
 <label><input type="checkbox" name="scope_read" value="1" checked> read (telemetry, logs, DB stats)</label>
-<label><input type="checkbox" name="scope_files" value="1" checked> files (read/write/patch files)</label>
+<label><input type="checkbox" name="scope_files" value="1"> files (read/write/patch files)</label>
 <label><input type="checkbox" name="scope_deploy" value="1" checked> deploy (stacks, deploys, DBs, backups)</label>
-<label><input type="checkbox" name="scope_exec" value="1"> exec (shell commands)</label>
+<label><input type="checkbox" name="scope_exec" value="1"> exec (shell commands — sandboxed in container by default)</label>
 <label><input type="checkbox" name="require_approval" value="1" checked> Require operator approval for privileged calls</label>
 <button type="submit">Approve Access</button></form></div></body></html>"#,
         escape_html(&cname),

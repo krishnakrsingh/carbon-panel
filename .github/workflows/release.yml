@@ -93,10 +93,10 @@ jobs:
 
       # The UI must be built BEFORE the Rust binary because rust-embed bakes
       # carbon-ui/dist into the binary at compile time.
-      - name: Setup Node 20
+      - name: Setup Node 24
         uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
           cache-dependency-path: carbon-ui/package-lock.json
 
@@ -192,10 +192,10 @@ jobs:
 
       # The tarball ships a copy of the exact UI build. Rebuild it here rather
       # than threading dist through build artifacts (fast and tag-accurate).
-      - name: Setup Node 20
+      - name: Setup Node 24
         uses: actions/setup-node@v7
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
           cache-dependency-path: carbon-ui/package-lock.json
 
@@ -382,7 +382,7 @@ jobs:
             real Docker + Nginx and the **Pebble** ACME test CA.
           - A run on a **public VPS with real Let's Encrypt**, plus the
             14-consecutive-night gate, is still pending. See
-            `docs/STATUS.md` and `docs/VERIFICATION.md` for the dated log.
+            `docs/ROADMAP.md` and `docs/VERIFICATION.md` for the dated log.
           - Keyless release signing is introduced by this workflow. Older
             releases may only have checksums / optional minisign signatures
             produced by `build.yml`.

@@ -104,7 +104,7 @@ without the installer, do `carbon init --user admin --password '<12+ chars>'
 --bind 127.0.0.1:18080` followed by `carbon serve` first.
 
 > **A note on `carbon pair`:** a one-word `carbon pair` CLI is on the roadmap
-> ([`docs/ROADMAP.md`](ROADMAP.md), Phase 3). It is **not a shipped command
+> ([`docs/ROADMAP.md`](../ROADMAP.md), Phase 3). It is **not a shipped command
 > yet** — the `curl … /mcp/setup.sh?code=… | bash` line above is the working
 > equivalent today: it exchanges the pairing code for a scoped token and
 > merges the MCP config for the clients it detects (keeping a `.bak`).
@@ -112,7 +112,7 @@ without the installer, do `carbon init --user admin --password '<12+ chars>'
 ### What is actually proven (and what isn't)
 
 I would rather under-claim. Here is the honest scoreboard from
-[`docs/STATUS.md`](STATUS.md) and [`docs/VERIFICATION.md`](VERIFICATION.md):
+[`docs/ROADMAP.md`](../ROADMAP.md) and [`docs/VERIFICATION.md`](../VERIFICATION.md):
 
 **Verified:**
 
@@ -136,7 +136,7 @@ I would rather under-claim. Here is the honest scoreboard from
   not current features. The deny-list and workspace root are defense-in-depth,
   **not a container sandbox**.
 - **Signed releases:** a release workflow
-  ([`.github/workflows/release.yml`](../.github/workflows/release.yml)) now
+  ([`.github/workflows/release.yml`](../../.github/workflows/release.yml)) now
   builds x86_64/arm64 binaries with SHA-256 checksums and **keyless cosign**
   signatures (`.sig`/`.pem`) plus a versioned tarball. Until the first `v*` tag
   actually runs it, treat signed published releases as "in progress"; the
@@ -150,8 +150,8 @@ endpoint (`/mcp`), the embedded React UI and health probes; state lives in a
 `0600` `redb` directory. Every MCP call passes authentication, scope/preset
 checks, an optional approval gate, and the same domain handlers as the web
 console. The full picture is in
-[`docs/ARCHITECTURE.md`](ARCHITECTURE.md), and the threat model + open gaps
-are in [`docs/SECURITY.md`](SECURITY.md).
+[`docs/ARCHITECTURE.md`](../ARCHITECTURE.md), and the threat model + open gaps
+are in [`docs/SECURITY.md`](../SECURITY.md).
 
 ### Why not just use Coolify / Dokploy / Portainer?
 
@@ -168,10 +168,10 @@ app (or one about to launch), I want to white-glove your first run. You get
 help installing and pairing, a direct line to me, and your feedback shapes
 the roadmap; I ask for a 30-minute call, one golden-path run, and a few
 weekly notes for a month. Details and the (anonymized) learnings table:
-[`docs/DESIGN_PARTNERS.md`](DESIGN_PARTNERS.md).
+[`docs/launch/DESIGN_PARTNERS.md`](DESIGN_PARTNERS.md).
 
 The 60-second demo storyboard and the exact WSL commands are in
-[`scripts/demo_60s.md`](../scripts/demo_60s.md) (the recorded video link goes
+[`docs/launch/demo_60s.md`](demo_60s.md) (the recorded video link goes
 here once it's cut).
 
 Repo: <https://github.com/krishnakrsingh/carbon-panel>
@@ -208,8 +208,8 @@ Repo: <https://github.com/krishnakrsingh/carbon-panel>
       progress" wording above (do not flip it early).
 - [ ] Public-VPS golden path run recorded in `docs/VERIFICATION.md` **or** the
       post keeps the WSL/Pebble-only claim.
-- [ ] Demo video recorded from `scripts/demo_60s.md` and the link inserted.
-- [ ] All links in this file resolve (docs/DESIGN_PARTNERS.md,
-      docs/ARCHITECTURE.md, docs/SECURITY.md, scripts/demo_60s.md).
+- [ ] Demo video recorded from `docs/launch/demo_60s.md` and the link inserted.
+- [ ] All links in this file resolve (docs/launch/DESIGN_PARTNERS.md,
+      docs/ARCHITECTURE.md, docs/SECURITY.md, docs/launch/demo_60s.md).
 - [ ] Replace `<...>` placeholders and confirm the install URL works from a
       clean Ubuntu host.
