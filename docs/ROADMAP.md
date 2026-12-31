@@ -33,6 +33,8 @@ Outcome: an agent deploys a repo to a fresh Ubuntu VPS with DB + TLS + backups +
 - [ ] Backup → destroy → restore proven in the nightly run.
 - [ ] Rollback proven in the nightly run (container + DB + config).
 - [ ] One-page verification log per release with dates and host details (started: `docs/VERIFICATION.md`).
+- [ ] **Coexist with an already-provisioned operator box (newly discovered on the first real VPS):** real buyers often have live apps and an existing reverse proxy (the audited box runs **Caddy** owning `:80/:443`, not Nginx). Carbon must detect the owner of 80/443 and either (a) integrate with the existing Nginx, (b) add a Caddy adapter, or (c) deploy new apps on free ports / via tunnel without touching the host proxy. Never clobber existing sites. Read-only audit: `scripts/audit_vps_readonly.sh`; SSH runner: `scripts/remote_golden_path.py`.
+- [ ] **Provider-neutral nightly:** run the self-cleaning golden path repeatedly over SSH against one persistent cheap VPS (secrets `VPS_HOST`/`VPS_SSH_KEY`/`VPS_PASSWORD` via `golden-path-remote.yml`) to accumulate the 14 green nights without Hetzner.
 
 **Exit criteria:** 60-second demo video from a real VPS; zero manual steps outside install + pairing.
 
