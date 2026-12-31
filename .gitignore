@@ -38,3 +38,6 @@ deploys.json
 crons.json
 .env
 .env.*
+
+# VPS audit reports (may contain infra details)
+audit-vps*.txt
