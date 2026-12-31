@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Toaster, toast as sonnerToast } from 'sonner';
 import {
   Bell,
   Bot,
@@ -6,7 +7,6 @@ import {
   ExternalLink,
   GitBranch,
   History,
-  Keyboard,
   Layers,
   LayoutDashboard,
   Menu,
@@ -21,8 +21,8 @@ import {
   TerminalSquare,
   X,
 } from 'lucide-react';
-import { api, errMsg, setAuthExpiredHandler, type PageId, type ToastItem } from './lib/api';
-import { Callout, Kbd, StatusDot, ToastStack } from './components/UI';
+import { api, errMsg, setAuthExpiredHandler, type PageId } from './lib/api';
+import { Callout, Kbd, StatusDot } from './components/UI';
 import { LoginScreen, SetupScreen, type SetupCompletion } from './features/auth';
 import { ErrorBoundary } from './app/ErrorBoundary';
 import {
@@ -60,7 +60,6 @@ interface VersionInfo {
   release_url?: string;
 }
 
-// Route-level code splitting for primary & secondary pages.
 const OverviewPage = React.lazy(() => import('./pages/OverviewPage').then((m) => ({ default: m.OverviewPage })));
 const AgentsPage = React.lazy(() => import('./pages/AgentsPage').then((m) => ({ default: m.AgentsPage })));
 const FirewallPage = React.lazy(() => import('./pages/FirewallPage').then((m) => ({ default: m.FirewallPage })));
@@ -125,7 +124,6 @@ export function App() {
       return true;
     }
   });
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -135,7 +133,7 @@ export function App() {
       /* ignore */
     }
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', darkMode ? '#09090b' : '#fafafa');
+    if (meta) meta.setAttribute('content', darkMode ? '#0a0a0d' : '#f4f4f6');
   }, [darkMode]);
 
   useEffect(() => {
@@ -167,12 +165,9 @@ export function App() {
   }, []);
 
   const toast = useCallback((message: string, kind: 'ok' | 'err' | 'warn' = 'ok') => {
-    const id = Date.now() + Math.random();
-    setToasts((p) => {
-      if (p.some((x) => x.message === message && x.kind === kind)) return p;
-      return [...p.slice(-2), { id, message, kind }];
-    });
-    setTimeout(() => setToasts((p) => p.filter((x) => x.id !== id)), 3500);
+    if (kind === 'err') sonnerToast.error(message);
+    else if (kind === 'warn') sonnerToast.warning(message);
+    else sonnerToast.success(message);
   }, []);
 
   const approvalNotifications = useApprovalNotifications({ enabled: !!user, onToast: toast });
@@ -395,55 +390,61 @@ export function App() {
 
   if (!initialized || setupComplete) {
     return (
-      <SetupScreen
-        darkMode={darkMode}
-        onToggleDark={() => setDarkMode((v) => !v)}
-        setupUser={setupUser}
-        setSetupUser={setSetupUser}
-        setupPass={setupPass}
-        setSetupPass={setSetupPass}
-        setupPass2={setupPass2}
-        setSetupPass2={setSetupPass2}
-        setupBind={setupBind}
-        setSetupBind={setSetupBind}
-        setupToken={setupToken}
-        setSetupToken={setSetupToken}
-        setupTokenRequired={setupTokenRequired}
-        setupMode={setupMode}
-        setSetupMode={setSetupMode}
-        setupCfEnabled={setupCfEnabled}
-        setSetupCfEnabled={setSetupCfEnabled}
-        setupErr={setupErr}
-        setSetupErr={setSetupErr}
-        setupBusy={setupBusy}
-        setupComplete={setupComplete}
-        onSubmit={handleSetup}
-        onEnterDashboard={() => {
-          const uname = setupComplete?.username || setupUser.trim();
-          setSetupComplete(null);
-          setInitialized(true);
-          setUser(uname);
-        }}
-      />
+      <>
+        <SetupScreen
+          darkMode={darkMode}
+          onToggleDark={() => setDarkMode((v) => !v)}
+          setupUser={setupUser}
+          setSetupUser={setSetupUser}
+          setupPass={setupPass}
+          setSetupPass={setSetupPass}
+          setupPass2={setupPass2}
+          setSetupPass2={setSetupPass2}
+          setupBind={setupBind}
+          setSetupBind={setSetupBind}
+          setupToken={setupToken}
+          setSetupToken={setSetupToken}
+          setupTokenRequired={setupTokenRequired}
+          setupMode={setupMode}
+          setSetupMode={setSetupMode}
+          setupCfEnabled={setupCfEnabled}
+          setSetupCfEnabled={setSetupCfEnabled}
+          setupErr={setupErr}
+          setSetupErr={setSetupErr}
+          setupBusy={setupBusy}
+          setupComplete={setupComplete}
+          onSubmit={handleSetup}
+          onEnterDashboard={() => {
+            const uname = setupComplete?.username || setupUser.trim();
+            setSetupComplete(null);
+            setInitialized(true);
+            setUser(uname);
+          }}
+        />
+        <Toaster theme={darkMode ? 'dark' : 'light'} position="bottom-right" />
+      </>
     );
   }
 
   if (!user) {
     return (
-      <LoginScreen
-        darkMode={darkMode}
-        onToggleDark={() => setDarkMode((v) => !v)}
-        loginUser={loginUser}
-        setLoginUser={setLoginUser}
-        loginPass={loginPass}
-        setLoginPass={setLoginPass}
-        loginTotp={loginTotp}
-        setLoginTotp={setLoginTotp}
-        needTotp={needTotp}
-        loginErr={loginErr}
-        loginBusy={loginBusy}
-        onSubmit={handleLogin}
-      />
+      <>
+        <LoginScreen
+          darkMode={darkMode}
+          onToggleDark={() => setDarkMode((v) => !v)}
+          loginUser={loginUser}
+          setLoginUser={setLoginUser}
+          loginPass={loginPass}
+          setLoginPass={setLoginPass}
+          loginTotp={loginTotp}
+          setLoginTotp={setLoginTotp}
+          needTotp={needTotp}
+          loginErr={loginErr}
+          loginBusy={loginBusy}
+          onSubmit={handleLogin}
+        />
+        <Toaster theme={darkMode ? 'dark' : 'light'} position="bottom-right" />
+      </>
     );
   }
 
@@ -454,47 +455,46 @@ export function App() {
 
   return (
     <div className="flex min-h-screen bg-canvas text-fg">
-      {/* Sidebar backdrop on mobile */}
       {sidebarOpen && (
         <div
-          className="fixed inset-0 z-30 bg-black/50 backdrop-blur-[1px] md:hidden"
+          className="fixed inset-0 z-30 bg-black/55 backdrop-blur-[2px] md:hidden"
           onClick={() => setSidebarOpen(false)}
           aria-hidden="true"
         />
       )}
 
-      {/* Sidebar */}
+      {/* Borderless tonal sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-[228px] shrink-0 flex-col border-r border-line bg-surface transition-transform md:sticky md:top-0 md:h-screen md:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-[232px] shrink-0 flex-col bg-sidebar transition-transform md:sticky md:top-0 md:h-screen md:translate-x-0 ${
           sidebarOpen ? 'translate-x-0 shadow-2xl' : '-translate-x-full'
         }`}
       >
-        <div className="flex h-12 items-center justify-between border-b border-line px-3.5">
+        <div className="flex h-14 items-center justify-between px-4">
           <button
             type="button"
             onClick={() => jump('overview')}
             className="flex min-w-0 items-center gap-2.5 text-left"
           >
-            <img src="/logo.jpg" alt="Carbon" className="h-6 w-6 rounded-[6px] border border-line object-cover" />
+            <img src="/logo.jpg" alt="Carbon" className="h-6 w-6 rounded-md object-cover" />
             <div className="min-w-0">
-              <div className="text-[13px] font-semibold leading-none tracking-[-0.02em] text-fg">Carbon</div>
-              <div className="mt-0.5 truncate font-mono text-[10px] text-fg-muted">Agent Control Plane</div>
+              <div className="text-[13.5px] font-semibold leading-none tracking-[-0.02em] text-fg">Carbon</div>
+              <div className="mt-0.5 truncate text-[10.5px] text-fg-muted">Agent Control Plane</div>
             </div>
           </button>
           <button
             type="button"
             onClick={() => setSidebarOpen(false)}
             aria-label="Close sidebar"
-            className="rounded p-1 text-fg-muted hover:bg-surface-hover hover:text-fg md:hidden"
+            className="rounded-md p-1 text-fg-muted hover:bg-surface-hover hover:text-fg md:hidden"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-2 py-3" aria-label="Primary navigation">
+        <nav className="flex-1 overflow-y-auto px-2.5 py-2" aria-label="Primary navigation">
           {primaryGroups.map((g, gi) => (
             <div key={g.label} className={gi > 0 ? 'mt-5' : ''}>
-              <div className="mb-1 px-2.5 font-mono text-[10px] font-semibold uppercase tracking-[0.07em] text-fg-faint">
+              <div className="mb-1 px-2.5 text-[10.5px] font-medium text-fg-faint">
                 {g.label}
               </div>
               <div className="space-y-0.5">
@@ -508,17 +508,17 @@ export function App() {
                       type="button"
                       onClick={() => jump(item.id)}
                       title={item.reason}
-                      className={`flex w-full items-center gap-2.5 rounded-[6px] px-2.5 py-1.5 text-[13px] font-medium transition-colors ${
+                      className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-colors ${
                         active
                           ? 'bg-surface-active text-fg'
                           : 'text-fg-secondary hover:bg-surface-hover hover:text-fg'
                       }`}
                     >
-                      <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-fg' : 'text-fg-faint'}`} />
+                      <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-fg' : 'text-fg-muted'}`} />
                       <span className="min-w-0 truncate">{item.label}</span>
                       {showApprovalBadge && (
                         <span
-                          className="ml-auto inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-warn-subtle border border-warn-border px-1 font-mono text-[10px] font-semibold leading-none text-warn tabular-nums"
+                          className="ml-auto inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-full bg-warn-subtle px-1 font-mono text-[10px] font-semibold leading-none text-warn tabular-nums"
                           title={`${approvalNotifications.pendingCount} pending approval${approvalNotifications.pendingCount === 1 ? '' : 's'}`}
                         >
                           {approvalNotifications.pendingCount > 99 ? '99+' : approvalNotifications.pendingCount}
@@ -531,45 +531,44 @@ export function App() {
             </div>
           ))}
 
-          {/* Quick system utilities (keeps sidebar lean while keeping security/shell 1 click away) */}
-          <div className="mt-3 space-y-0.5 border-t border-line-subtle pt-2.5">
+          <div className="mt-5 space-y-0.5">
             <button
               type="button"
               onClick={() => jump('security')}
-              className={`flex w-full items-center gap-2.5 rounded-[6px] px-2.5 py-1.5 text-[12.5px] font-medium transition-colors ${
+              className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium transition-colors ${
                 page === 'security'
                   ? 'bg-surface-active text-fg'
                   : 'text-fg-muted hover:bg-surface-hover hover:text-fg'
               }`}
             >
-              <ShieldCheck className={`h-3.5 w-3.5 shrink-0 ${page === 'security' ? 'text-fg' : 'text-fg-faint'}`} />
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
               <span className="min-w-0 truncate">Security Center</span>
             </button>
             <button
               type="button"
               onClick={() => jump('terminal')}
-              className={`flex w-full items-center gap-2.5 rounded-[6px] px-2.5 py-1.5 text-[12.5px] font-medium transition-colors ${
+              className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium transition-colors ${
                 page === 'terminal'
                   ? 'bg-surface-active text-fg'
                   : 'text-fg-muted hover:bg-surface-hover hover:text-fg'
               }`}
             >
-              <TerminalSquare className={`h-3.5 w-3.5 shrink-0 ${page === 'terminal' ? 'text-fg' : 'text-fg-faint'}`} />
+              <TerminalSquare className="h-3.5 w-3.5 shrink-0" />
               <span className="min-w-0 truncate">Terminal</span>
             </button>
           </div>
 
           {advancedItems.length > 0 && (
-            <div className="mt-4 border-t border-line pt-2">
+            <div className="mt-4 pt-2">
               <button
                 type="button"
                 onClick={() => setAdvancedOpen((v) => !v)}
                 aria-expanded={advancedOpen}
                 aria-controls="nav-advanced-items"
-                className="mb-1 flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left transition-colors hover:bg-surface-hover"
+                className="mb-1 flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-surface-hover"
               >
-                <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.07em] text-fg-faint">
-                  Advanced &amp; frozen
+                <span className="text-[10.5px] font-medium text-fg-faint">
+                  Advanced
                 </span>
                 <ChevronDown
                   className={`h-3.5 w-3.5 shrink-0 text-fg-faint transition-transform ${advancedOpen ? '' : '-rotate-90'}`}
@@ -586,39 +585,33 @@ export function App() {
                         type="button"
                         onClick={() => jump(item.id)}
                         title={item.reason}
-                        className={`flex w-full items-center gap-2.5 rounded-[6px] px-2.5 py-1.5 text-[12.5px] font-medium transition-colors ${
+                        className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium transition-colors ${
                           active
                             ? 'bg-surface-active text-fg'
                             : 'text-fg-muted hover:bg-surface-hover hover:text-fg'
                         }`}
                       >
-                        <Icon className={`h-3.5 w-3.5 shrink-0 ${active ? 'text-fg' : 'text-fg-faint'}`} />
+                        <Icon className="h-3.5 w-3.5 shrink-0" />
                         <span className="min-w-0 flex-1 truncate text-left">{item.label}</span>
                         {item.frozen && (
-                          <span
-                            title="Frozen per docs/PRODUCT.md non-goals — no new feature work"
-                            className="shrink-0 rounded border border-line px-1 py-px font-mono text-[9px] font-medium uppercase tracking-wide text-fg-faint"
-                          >
+                          <span className="shrink-0 rounded bg-surface-muted px-1.5 py-px text-[9.5px] text-fg-faint">
                             frozen
                           </span>
                         )}
                       </button>
                     );
                   })}
-                  <p className="px-2.5 pt-1.5 pb-1 text-[10.5px] leading-snug text-fg-faint">
-                    Power-user and frozen panels kept reachable. No new feature work.
-                  </p>
                 </div>
               )}
             </div>
           )}
         </nav>
 
-        <div className="relative border-t border-line bg-surface-muted px-3 py-2.5">
+        <div className="relative px-3.5 py-3.5">
           <button
             type="button"
             onClick={() => (remoteHosts.length > 0 ? setHostsOpen((v) => !v) : jump('settings'))}
-            className="mb-1.5 flex w-full items-center justify-between gap-2 rounded-[5px] py-0.5 font-mono text-[11.5px] font-medium text-fg hover:text-accent"
+            className="mb-1.5 flex w-full items-center justify-between gap-2 rounded-md py-0.5 font-mono text-[11px] font-medium text-fg-secondary hover:text-fg"
             title={remoteHosts.length > 0 ? 'Switch remote host' : 'Add remote hosts in Settings'}
           >
             <span className="flex min-w-0 items-center gap-2">
@@ -628,17 +621,15 @@ export function App() {
             {remoteHosts.length > 0 && <Server className="h-3 w-3 shrink-0 text-fg-muted" />}
           </button>
           {hostsOpen && remoteHosts.length > 0 && (
-            <div className="absolute right-2 bottom-full left-2 z-40 mb-1 overflow-hidden rounded-[8px] border border-line bg-surface shadow-[0_12px_32px_rgba(0,0,0,0.4)]">
-              <div className="border-b border-line px-3 py-1.5 font-mono text-[10px] uppercase tracking-[0.06em] text-fg-muted">
-                Remote Hosts
-              </div>
+            <div className="absolute right-2 bottom-full left-2 z-40 mb-1 overflow-hidden rounded-xl bg-surface p-1 shadow-[0_16px_40px_rgba(0,0,0,0.45)]">
+              <div className="px-2.5 py-1.5 text-[10.5px] font-medium text-fg-muted">Remote Hosts</div>
               {remoteHosts.map((h) => (
                 <a
                   key={h.id}
                   href={h.url}
                   target="_blank"
                   rel="noreferrer"
-                  className="flex items-center justify-between gap-2 px-3 py-2 text-[12px] text-fg hover:bg-surface-hover"
+                  className="flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[12px] text-fg hover:bg-surface-hover"
                 >
                   <span className="truncate font-medium">{h.name}</span>
                   <ExternalLink className="h-3 w-3 shrink-0 text-fg-muted" />
@@ -647,21 +638,20 @@ export function App() {
               <button
                 type="button"
                 onClick={() => { setHostsOpen(false); jump('settings'); }}
-                className="block w-full border-t border-line px-3 py-1.5 text-left text-[11.5px] font-medium text-accent hover:bg-surface-hover"
+                className="block w-full rounded-lg px-2.5 py-1.5 text-left text-[11.5px] font-medium text-accent hover:bg-surface-hover"
               >
                 Manage hosts →
               </button>
             </div>
           )}
           <div className="flex items-center justify-between text-[11.5px] text-fg-muted">
-            <span className="truncate font-mono">{user}</span>
+            <span className="truncate">{user}</span>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setDarkMode((v) => !v)}
                 aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
-                title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
-                className="rounded p-1 text-fg-muted hover:bg-surface-hover hover:text-fg"
+                className="rounded-md p-1 text-fg-muted hover:bg-surface-hover hover:text-fg"
               >
                 {darkMode ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
               </button>
@@ -682,13 +672,13 @@ export function App() {
 
       {/* Main */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex h-12 items-center justify-between gap-2 border-b border-line bg-canvas/85 px-4 backdrop-blur-md md:px-6">
+        <header className="sticky top-0 z-20 flex h-11 items-center justify-between gap-2 bg-canvas/85 px-5 backdrop-blur-md md:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
               aria-label="Open menu"
-              className="rounded-[6px] p-1.5 text-fg-secondary hover:bg-surface-hover md:hidden"
+              className="rounded-lg p-1 text-fg-secondary hover:bg-surface-hover md:hidden"
             >
               <Menu className="h-4 w-4" />
             </button>
@@ -699,12 +689,12 @@ export function App() {
             </div>
           </div>
 
-          <div className="relative flex items-center gap-1.5 sm:gap-2">
+          <div className="relative flex items-center gap-1.5">
             {approvalNotifications.pendingCount > 0 && (
               <button
                 type="button"
                 onClick={() => jump('agents')}
-                className="inline-flex h-7 items-center gap-1.5 rounded-full border border-warn-border bg-warn-subtle px-2.5 text-[11.5px] font-semibold text-warn transition-colors hover:brightness-95 dark:hover:brightness-110"
+                className="inline-flex h-7 items-center gap-1.5 rounded-full bg-warn-subtle px-2.5 text-[11.5px] font-semibold text-warn transition-opacity hover:opacity-90"
               >
                 <StatusDot warn pulse />
                 <ShieldAlert className="h-3.5 w-3.5" />
@@ -712,16 +702,16 @@ export function App() {
               </button>
             )}
 
-            {/* Global kill-switch / pause toggle */}
+            {/* Single global kill-switch pill */}
             <button
               type="button"
               disabled={pauseBusy}
               onClick={togglePauseAll}
-              title={pausedAll ? 'Resume all MCP agent access' : 'Emergency pause: block all MCP agent calls'}
-              className={`inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 font-mono text-[10.5px] font-semibold uppercase tracking-[0.04em] transition-colors disabled:opacity-60 ${
+              title={pausedAll ? 'Resume all MCP agent access' : 'Click to pause all MCP agent calls'}
+              className={`inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-[11.5px] font-medium transition-colors disabled:opacity-60 ${
                 pausedAll
-                  ? 'border-danger-border bg-danger-subtle text-danger'
-                  : 'border-ok-border bg-ok-subtle text-ok hover:border-danger-border hover:bg-danger-subtle hover:text-danger'
+                  ? 'bg-danger-subtle text-danger'
+                  : 'bg-ok-subtle text-ok hover:bg-danger-subtle hover:text-danger'
               }`}
             >
               {pausedAll ? (
@@ -732,7 +722,7 @@ export function App() {
               ) : (
                 <>
                   <StatusDot active />
-                  <span className="hidden sm:inline">Agents Live</span>
+                  <span className="hidden sm:inline">Agents live</span>
                   <Pause className="h-3 w-3 sm:hidden" />
                 </>
               )}
@@ -742,9 +732,8 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setUpdateOpen(true)}
-                className="hidden h-7 items-center gap-1.5 rounded-full border border-accent-border bg-accent-subtle px-2.5 text-[11px] font-medium text-accent hover:brightness-95 lg:inline-flex"
+                className="hidden h-7 items-center gap-1.5 rounded-full bg-accent-subtle px-2.5 text-[11px] font-medium text-accent lg:inline-flex"
               >
-                <span className="h-1.5 w-1.5 rounded-full bg-accent" />
                 v{versionInfo.latest}
               </button>
             )}
@@ -752,41 +741,29 @@ export function App() {
             <button
               type="button"
               onClick={() => { setCmdQuery(''); setCmdOpen(true); }}
-              className="inline-flex h-7 items-center gap-2 rounded-[6px] border border-line bg-surface px-2 text-[12px] text-fg-muted transition-colors hover:border-line-strong hover:text-fg"
+              className="inline-flex h-7 items-center gap-2 rounded-lg bg-surface px-2.5 text-[12px] text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
             >
               <Search className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">Jump to…</span>
               <Kbd className="hidden md:inline-flex">⌘K</Kbd>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShortcutsOpen(true)}
-              aria-label="Keyboard shortcuts"
-              title="Keyboard shortcuts (?)"
-              className="hidden h-7 w-7 items-center justify-center rounded-[6px] border border-line bg-surface text-fg-muted hover:border-line-strong hover:text-fg sm:inline-flex"
-            >
-              <Keyboard className="h-3.5 w-3.5" />
             </button>
 
             <button
               type="button"
               onClick={() => setBellOpen((v) => !v)}
               aria-label="Notifications"
-              title="Notifications"
-              className="relative inline-flex h-7 w-7 items-center justify-center rounded-[6px] border border-line bg-surface text-fg-muted hover:border-line-strong hover:text-fg"
+              className="relative inline-flex h-7 w-7 items-center justify-center rounded-lg bg-surface text-fg-muted hover:bg-surface-hover hover:text-fg"
             >
               <Bell className="h-3.5 w-3.5" />
               {unreadNotifs > 0 && (
-                <span className="absolute -top-1 -right-1 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-danger px-1 font-mono text-[9px] font-semibold text-white tabular-nums">
+                <span className="absolute -top-0.5 -right-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-danger px-1 font-mono text-[9px] font-semibold text-white tabular-nums">
                   {unreadNotifs}
                 </span>
               )}
             </button>
 
             {bellOpen && (
-              <div className="absolute top-9 right-0 z-40 w-80 overflow-hidden rounded-[10px] border border-line bg-surface shadow-[0_16px_40px_rgba(0,0,0,0.45)]">
-                <div className="flex items-center justify-between border-b border-line px-3.5 py-2">
+              <div className="absolute top-10 right-0 z-40 w-80 overflow-hidden rounded-xl bg-surface shadow-[0_20px_48px_rgba(0,0,0,0.5)]">
+                <div className="flex items-center justify-between px-4 py-2.5">
                   <span className="text-[12.5px] font-semibold text-fg">Notifications</span>
                   <button
                     type="button"
@@ -803,12 +780,12 @@ export function App() {
                     Mark all read
                   </button>
                 </div>
-                <div className="max-h-72 divide-y divide-line overflow-y-auto">
+                <div className="max-h-72 overflow-y-auto px-2 pb-2">
                   {notifs.length === 0 ? (
                     <div className="px-4 py-6 text-center text-[12px] text-fg-muted">No notifications.</div>
                   ) : (
                     notifs.slice(0, 8).map((n) => (
-                      <div key={n.id} className={`px-3.5 py-2.5 text-[12px] ${n.read ? 'opacity-65' : ''}`}>
+                      <div key={n.id} className={`rounded-lg px-3 py-2 text-[12px] hover:bg-surface-hover ${n.read ? 'opacity-65' : ''}`}>
                         <div className="font-medium text-fg">{n.title}</div>
                         <div className="mt-0.5 text-fg-muted">{n.detail}</div>
                       </div>
@@ -820,31 +797,30 @@ export function App() {
           </div>
         </header>
 
-        {/* Global paused kill-switch banner */}
         {pausedAll && (
-          <div className="border-b border-danger-border bg-danger-subtle px-4 py-2 md:px-6">
-            <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-2 text-[12.5px] text-danger">
+          <div className="mx-5 mb-2 md:mx-7">
+            <div className="mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-2 rounded-xl bg-danger-subtle px-4 py-2.5 text-[12.5px] text-danger">
               <span className="flex items-center gap-2 font-medium">
                 <StatusDot danger pulse />
-                All MCP agent access is paused. Every incoming tool call is blocked until you resume.
+                All MCP agent access is paused. Incoming tool calls are blocked until you resume.
               </span>
               <button
                 type="button"
                 disabled={pauseBusy}
                 onClick={togglePauseAll}
-                className="rounded-[5px] border border-danger-border bg-surface px-2.5 py-1 text-[11.5px] font-semibold text-danger hover:bg-surface-hover disabled:opacity-50"
+                className="rounded-lg bg-surface px-3 py-1 text-[11.5px] font-semibold text-fg hover:bg-surface-hover disabled:opacity-50"
               >
-                Resume agent access
+                Resume
               </button>
             </div>
           </div>
         )}
 
-        <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 py-5 pb-20 md:px-6 md:pb-8">
+        <main className="mx-auto w-full max-w-[1280px] flex-1 px-5 pt-2 pb-20 md:px-6 md:pb-8">
           {telemetry?.reboot_required && (
             <Callout
               tone="warn"
-              className="mb-4"
+              className="mb-5"
               action={
                 <button
                   type="button"
@@ -860,7 +836,7 @@ export function App() {
           )}
           <ErrorBoundary resetKey={page}>
             <React.Suspense
-              fallback={<div className="py-10 text-center text-[13px] text-fg-muted">Loading…</div>}
+              fallback={<div className="py-12 text-center text-[13px] text-fg-muted">Loading…</div>}
             >
               {page === 'overview' && (
                 <OverviewPage
@@ -908,7 +884,7 @@ export function App() {
       </div>
 
       {/* Mobile Bottom Nav */}
-      <nav className="fixed inset-x-0 bottom-0 z-30 grid h-14 grid-cols-5 border-t border-line bg-surface md:hidden">
+      <nav className="fixed inset-x-0 bottom-0 z-30 grid h-14 grid-cols-5 bg-sidebar/95 backdrop-blur-md md:hidden">
         {([
           ['overview', 'Home', LayoutDashboard],
           ['agents', 'Agents', Bot],
@@ -936,14 +912,14 @@ export function App() {
       {/* Ctrl+K Command Palette */}
       {cmdOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 pt-[14vh] p-4 backdrop-blur-[2px]"
+          className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 pt-[14vh] p-4 backdrop-blur-[3px]"
           onClick={() => setCmdOpen(false)}
         >
           <div
-            className="w-full max-w-lg overflow-hidden rounded-[12px] border border-line bg-surface shadow-[0_20px_50px_rgba(0,0,0,0.5)]"
+            className="w-full max-w-lg overflow-hidden rounded-2xl bg-surface shadow-[0_24px_64px_rgba(0,0,0,0.6)]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center border-b border-line px-4">
+            <div className="flex items-center px-4">
               <Search className="h-4 w-4 text-fg-muted" />
               <input
                 autoFocus
@@ -954,7 +930,7 @@ export function App() {
               />
               <Kbd>Esc</Kbd>
             </div>
-            <div className="max-h-80 overflow-y-auto p-1.5">
+            <div className="max-h-80 overflow-y-auto px-2 pb-2">
               {cmdMatches.map((m) => {
                 const Icon = m.icon;
                 return (
@@ -962,19 +938,19 @@ export function App() {
                     key={m.id}
                     type="button"
                     onClick={() => jump(m.id)}
-                    className="flex w-full items-center justify-between rounded-[6px] px-3 py-2 text-[13px] text-fg hover:bg-surface-hover"
+                    className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-[13px] text-fg hover:bg-surface-hover"
                   >
                     <span className="flex items-center gap-2.5">
                       <Icon className="h-4 w-4 text-fg-muted" />
                       {m.label}
                     </span>
-                    <span className="font-mono text-[10.5px] text-fg-muted">{m.group}</span>
+                    <span className="text-[11px] text-fg-muted">{m.group}</span>
                   </button>
                 );
               })}
               {!cmdQuery.trim() && (
                 <>
-                  <div className="mt-1.5 border-t border-line px-3 pt-2 pb-1 font-mono text-[10px] uppercase tracking-[0.06em] text-fg-faint">
+                  <div className="mt-2 px-3 pt-2 pb-1 text-[10.5px] font-medium text-fg-faint">
                     Quick Actions
                   </div>
                   {[
@@ -1011,17 +987,17 @@ export function App() {
                       key={qa.label}
                       type="button"
                       onClick={qa.run}
-                      className="flex w-full items-center justify-between rounded-[6px] px-3 py-1.5 text-[12.5px] text-fg-secondary hover:bg-surface-hover hover:text-fg"
+                      className="flex w-full items-center justify-between rounded-lg px-3 py-1.5 text-[12.5px] text-fg-secondary hover:bg-surface-hover hover:text-fg"
                     >
                       <span>{qa.label}</span>
-                      <span className="font-mono text-[10.5px] text-fg-muted">{qa.hint}</span>
+                      <span className="text-[11px] text-fg-muted">{qa.hint}</span>
                     </button>
                   ))}
                 </>
               )}
               {searchHits.length > 0 && (
                 <>
-                  <div className="mt-1.5 border-t border-line px-3 pt-2 pb-1 font-mono text-[10px] uppercase tracking-[0.06em] text-fg-faint">
+                  <div className="mt-2 px-3 pt-2 pb-1 text-[10.5px] font-medium text-fg-faint">
                     Resources
                   </div>
                   {searchHits.map((h, i) => (
@@ -1029,7 +1005,7 @@ export function App() {
                       key={`${h.kind}-${h.label}-${i}`}
                       type="button"
                       onClick={() => jump(h.page)}
-                      className="flex w-full items-center justify-between gap-2 rounded-[6px] px-3 py-2 text-left text-[13px] text-fg hover:bg-surface-hover"
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-[13px] text-fg hover:bg-surface-hover"
                     >
                       <span className="min-w-0 truncate">
                         <span className="font-medium">{h.label}</span>
@@ -1047,32 +1023,32 @@ export function App() {
 
       {shortcutsOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[3px]"
           onClick={() => setShortcutsOpen(false)}
         >
           <div
-            className="w-full max-w-sm overflow-hidden rounded-[12px] border border-line bg-surface shadow-[0_20px_50px_rgba(0,0,0,0.5)]"
+            className="w-full max-w-sm overflow-hidden rounded-2xl bg-surface p-5 shadow-[0_24px_64px_rgba(0,0,0,0.6)]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-line px-4 py-3">
+            <div className="mb-3 flex items-center justify-between">
               <span className="text-[14px] font-semibold text-fg">Keyboard Shortcuts</span>
               <button
                 type="button"
                 onClick={() => setShortcutsOpen(false)}
                 aria-label="Close shortcuts"
-                className="rounded p-1 text-fg-muted hover:bg-surface-hover hover:text-fg"
+                className="rounded-lg p-1 text-fg-muted hover:bg-surface-hover hover:text-fg"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="divide-y divide-line px-4 py-1 text-[13px]">
+            <div className="space-y-2.5 text-[13px]">
               {[
-                ['Ctrl / ⌘ + K', 'Command palette & global search'],
+                ['⌘ K', 'Command palette & global search'],
                 ['?', 'Toggle this shortcut guide'],
-                ['Ctrl + S', 'Save file inside editor'],
-                ['Esc', 'Close modal or minimize approval dialog'],
+                ['Ctrl S', 'Save file inside editor'],
+                ['Esc', 'Close modal or minimize approval'],
               ].map(([k, desc]) => (
-                <div key={k} className="flex items-center justify-between gap-3 py-2.5">
+                <div key={k} className="flex items-center justify-between gap-3">
                   <span className="text-fg-secondary">{desc}</span>
                   <Kbd>{k}</Kbd>
                 </div>
@@ -1084,30 +1060,30 @@ export function App() {
 
       {updateOpen && versionInfo && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[3px]"
           onClick={() => setUpdateOpen(false)}
         >
           <div
-            className="w-full max-w-lg overflow-hidden rounded-[12px] border border-line bg-surface shadow-[0_20px_50px_rgba(0,0,0,0.5)]"
+            className="w-full max-w-lg overflow-hidden rounded-2xl bg-surface p-5 shadow-[0_24px_64px_rgba(0,0,0,0.6)]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
-              <span className="text-[14.5px] font-semibold text-fg">Update available: {versionInfo.latest}</span>
+            <div className="mb-3 flex items-center justify-between">
+              <span className="text-[15px] font-semibold text-fg">Update available: {versionInfo.latest}</span>
               <button
                 type="button"
                 onClick={() => setUpdateOpen(false)}
                 aria-label="Close update dialog"
-                className="rounded p-1 text-fg-muted hover:bg-surface-hover hover:text-fg"
+                className="rounded-lg p-1 text-fg-muted hover:bg-surface-hover hover:text-fg"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="space-y-3 p-5 text-[13px]">
+            <div className="space-y-3 text-[13px]">
               <div className="font-mono text-[12px] text-fg-muted">
                 Current: v{versionInfo.current} → Latest: {versionInfo.latest}
               </div>
               {versionInfo.notes && (
-                <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded-[8px] border border-line bg-surface-muted p-3 font-mono text-[11.5px] text-fg-secondary">
+                <pre className="max-h-56 overflow-auto whitespace-pre-wrap rounded-xl bg-surface-muted p-3 font-mono text-[11.5px] text-fg-secondary">
                   {versionInfo.notes}
                 </pre>
               )}
@@ -1116,7 +1092,7 @@ export function App() {
                   href={versionInfo.release_url}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-[6px] bg-primary px-3 text-[13px] font-medium text-primary-fg hover:opacity-90"
+                  className="inline-flex h-8.5 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-[13px] font-medium text-primary-fg hover:opacity-90"
                 >
                   View Release <ExternalLink className="h-3.5 w-3.5" />
                 </a>
@@ -1126,7 +1102,6 @@ export function App() {
         </div>
       )}
 
-      {/* Global one-at-a-time approval dialog; the Agents page owns the full panel. */}
       <GlobalApprovalModal
         approvals={approvalNotifications.approvals}
         refresh={approvalNotifications.refresh}
@@ -1135,7 +1110,7 @@ export function App() {
         onOpenAgents={() => jump('agents')}
       />
 
-      <ToastStack items={toasts} />
+      <Toaster theme={darkMode ? 'dark' : 'light'} position="bottom-right" richColors />
     </div>
   );
 }

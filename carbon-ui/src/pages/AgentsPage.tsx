@@ -1,6 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { KeyRound, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
-import { fmtTime, errMsg } from '../lib/api';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  BookOpen,
+  Bot,
+  History,
+  KeyRound,
+  Plug,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
+import { errMsg, fmtTime } from '../lib/api';
 import {
   agentsApi,
   type McpApprovalRecord as ApprovalRecord,
@@ -10,10 +22,38 @@ import {
   type McpTokenRecord as TokenRecord,
   type McpUndoSnapshot,
 } from '../features/agents/api';
-import { CodeBlock, CopyButton, CreateTokenModal, SCOPE_INFO } from '../features/agents/AgentSnippets';
+import {
+  AGENT_CLIENTS,
+  CodeBlock,
+  CopyButton,
+  CreateTokenModal,
+  SCOPE_INFO,
+  detectAgentClient,
+} from '../features/agents/AgentSnippets';
 import { ApprovalsPanel } from '../features/agents/ApprovalsPanel';
 import type { ApprovalNotificationControls } from '../features/agents/useApprovalNotifications';
-import { Badge, Button, EmptyState, PageHeader, Panel } from '../components/UI';
+import {
+  Badge,
+  Button,
+  Callout,
+  CopyField,
+  EmptyState,
+  Panel,
+  StatusDot,
+  Tabs,
+  type TabItem,
+} from '../components/UI';
+
+type AgentTabId = 'connected' | 'connect' | 'approvals' | 'runbook';
+
+function relativeSeen(epoch: number): string {
+  if (!epoch) return 'never used';
+  const diff = Math.max(0, Math.round(Date.now() / 1000 - epoch));
+  if (diff < 60) return 'just now';
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  return fmtTime(epoch);
+}
 
 export function AgentsPage({
   toast,
@@ -24,6 +64,8 @@ export function AgentsPage({
   notifications?: ApprovalNotificationControls;
   onPauseChange?: (paused: boolean) => void;
 }) {
+  const [tab, setTab] = useState<AgentTabId>('connected');
+  const [showRevoked, setShowRevoked] = useState(false);
   const [info, setInfo] = useState<McpInfo | null>(null);
   const [tokens, setTokens] = useState<TokenRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -55,6 +97,8 @@ export function AgentsPage({
   const presets = info?.presets ?? [];
   const totalToolCount = info?.total_tool_count ?? 0;
   const tok = revealed?.token || '<YOUR_TOKEN>';
+  const pendingCount = approvals.filter((a) => a.status === 'pending').length;
+
   const starterPrompt =
     'Use the carbon MCP server to deploy my repo owner/app to myapp.com with Postgres, SSL, and daily backups using launch_app (preview with dry_run=true first).';
 
@@ -75,7 +119,9 @@ export function AgentsPage({
       setTokens(t);
       setApprovals(Array.isArray(a) ? a : []);
       setPublicUrl(p?.public_url || null);
-      setPausedAll(!!st?.paused_all);
+      const isPaused = !!st?.paused_all;
+      setPausedAll(isPaused);
+      onPauseChange?.(isPaused);
       setSessions(Array.isArray(ss) ? ss : []);
       setUndos(Array.isArray(un) ? un : []);
       setRunbook(rb?.content || '');
@@ -91,10 +137,45 @@ export function AgentsPage({
     let es: EventSource | null = null;
     try {
       es = new EventSource('/api/mcp/approvals/stream');
-      es.onmessage = () => { load(); };
-    } catch { /* ignore SSE fallback */ }
-    return () => { es?.close(); };
+      es.onmessage = () => {
+        load();
+      };
+    } catch {
+      /* ignore SSE fallback */
+    }
+    return () => {
+      es?.close();
+    };
   }, []);
+
+  const sessionByToken = useMemo(() => {
+    const map = new Map<string, McpSession>();
+    for (const s of sessions) map.set(s.token_id, s);
+    return map;
+  }, [sessions]);
+
+  const activeTokens = useMemo(() => tokens.filter((t) => t.active && !t.revoked), [tokens]);
+  const visibleTokens = useMemo(
+    () => (showRevoked ? tokens : tokens.filter((t) => !t.revoked)),
+    [tokens, showRevoked],
+  );
+
+  // Fleet summary grouped by detected client type (e.g. "1 Antigravity", "2 Claude Code")
+  const clientCounts = useMemo(() => {
+    const counts = new Map<string, { meta: ReturnType<typeof detectAgentClient>; count: number }>();
+    for (const t of activeTokens) {
+      const meta = detectAgentClient(t.name);
+      const prev = counts.get(meta.id);
+      if (prev) prev.count += 1;
+      else counts.set(meta.id, { meta, count: 1 });
+    }
+    return Array.from(counts.values()).sort((a, b) => b.count - a.count);
+  }, [activeTokens]);
+
+  const totalCalls = useMemo(
+    () => sessions.reduce((sum, s) => sum + (s.calls || 0), 0),
+    [sessions],
+  );
 
   const toggleScope = (s: string) =>
     setScopes((p) => {
@@ -107,7 +188,7 @@ export function AgentsPage({
 
   const create = async () => {
     if (!name.trim()) {
-      toast('Token name is required', 'err');
+      toast('Agent name is required', 'err');
       return;
     }
     if (scopes.length === 0) {
@@ -132,7 +213,8 @@ export function AgentsPage({
       setDays('');
       setWorkspaceRoot('');
       setRequireApproval(true);
-      toast(`Token "${res.record.name}" created (${res.record.preset || 'full'})`);
+      setTab('connected');
+      toast(`Connected "${res.record.name}"`);
       await load();
     } catch (e: unknown) {
       toast(errMsg(e), 'err');
@@ -144,7 +226,7 @@ export function AgentsPage({
   const revoke = async (t: TokenRecord) => {
     try {
       await agentsApi.revokeToken(t.id);
-      toast(`Revoked "${t.name}"`);
+      toast(`Disconnected "${t.name}"`);
       if (revealed?.record.id === t.id) setRevealed(null);
       await load();
     } catch (e: unknown) {
@@ -155,22 +237,9 @@ export function AgentsPage({
   const decideApproval = async (a: ApprovalRecord, decision: 'approve' | 'approve15m' | 'deny') => {
     try {
       await agentsApi.decideApproval(a.id, decision);
-      toast(`${decision === 'deny' ? 'Denied' : decision === 'approve15m' ? 'Approved (15m grant)' : 'Approved'} ${a.tool}`);
+      toast(`${decision === 'deny' ? 'Denied' : decision === 'approve15m' ? 'Approved (15m)' : 'Approved'} ${a.tool}`);
       await load();
-      // Keep the global nav badge / watcher in sync immediately.
       notifications?.refresh();
-    } catch (e: unknown) {
-      toast(errMsg(e), 'err');
-    }
-  };
-
-  const togglePauseAll = async () => {
-    try {
-      const r = await agentsApi.setPaused(!pausedAll);
-      const next = !!r.paused_all;
-      setPausedAll(next);
-      onPauseChange?.(next);
-      toast(next ? 'All AI agents paused' : 'AI agents resumed', next ? 'warn' : 'ok');
     } catch (e: unknown) {
       toast(errMsg(e), 'err');
     }
@@ -179,10 +248,12 @@ export function AgentsPage({
   const createPair = async () => {
     try {
       const selected = presets.find((p) => p.id === pairPreset);
-      const pairScopes = selected?.recommended_scopes?.length ? selected.recommended_scopes : ['read', 'files', 'deploy'];
+      const pairScopes = selected?.recommended_scopes?.length
+        ? selected.recommended_scopes
+        : ['read', 'files', 'deploy'];
       const r = await agentsApi.createPair('paired-agent', pairScopes, pairPreset);
       setPairCode(r);
-      toast(`Pairing code ${r.code} ready (${pairPreset} · 5m TTL)`);
+      toast(`Pairing code ${r.code} ready (5m TTL)`);
     } catch (e: unknown) {
       toast(errMsg(e), 'err');
     }
@@ -193,8 +264,7 @@ export function AgentsPage({
       {
         id: 'antigravity',
         label: 'Antigravity',
-        where: '~/.gemini/config/mcp_config.json (shared by IDE, app and CLI)',
-        lang: 'json',
+        where: '~/.gemini/config/mcp_config.json',
         code: JSON.stringify(
           { mcpServers: { carbon: { serverUrl: endpoint, headers: { Authorization: `Bearer ${tok}` } } } },
           null,
@@ -204,8 +274,7 @@ export function AgentsPage({
       {
         id: 'claude',
         label: 'Claude Code',
-        where: '.mcp.json in your project, or run the CLI command below',
-        lang: 'json',
+        where: '.mcp.json or CLI command below',
         code: JSON.stringify(
           { mcpServers: { carbon: { type: 'http', url: endpoint, headers: { Authorization: `Bearer ${tok}` } } } },
           null,
@@ -216,8 +285,7 @@ export function AgentsPage({
       {
         id: 'opencode',
         label: 'OpenCode',
-        where: '~/.config/opencode/opencode.json (or opencode.json in the project)',
-        lang: 'json',
+        where: '~/.config/opencode/opencode.json',
         code: JSON.stringify(
           {
             $schema: 'https://opencode.ai/config.json',
@@ -239,8 +307,7 @@ export function AgentsPage({
       {
         id: 'generic',
         label: 'Cursor / other',
-        where: 'Any client speaking MCP Streamable HTTP',
-        lang: 'json',
+        where: 'Any MCP Streamable HTTP client',
         code: JSON.stringify(
           { mcpServers: { carbon: { url: endpoint, headers: { Authorization: `Bearer ${tok}` } } } },
           null,
@@ -253,348 +320,505 @@ export function AgentsPage({
 
   const activeClient = snippets.find((s) => s.id === client) || snippets[0];
 
+  const tabItems: TabItem<AgentTabId>[] = [
+    { id: 'connected', label: 'Connected', icon: Bot, count: activeTokens.length },
+    { id: 'connect', label: 'Pair & Setup', icon: Plug },
+    {
+      id: 'approvals',
+      label: 'Approvals',
+      icon: ShieldAlert,
+      count: pendingCount,
+      tone: pendingCount > 0 ? 'warn' : 'neutral',
+    },
+    { id: 'runbook', label: 'Runbook', icon: BookOpen },
+  ];
+
   return (
-    <div>
-      <PageHeader
-        title="AI Agents"
-        subtitle="Connect Claude Code, OpenCode, Antigravity and any MCP client to deploy and operate this server."
-        actions={
-          <>
-            <Button size="sm" variant={pausedAll ? 'primary' : 'danger'} onClick={togglePauseAll}>
-              {pausedAll ? 'Resume All Agents' : 'Pause All Agents'}
-            </Button>
-            <select
-              aria-label="Pairing preset"
-              value={pairPreset}
-              onChange={(e) => setPairPreset(e.target.value)}
-              className="rounded-[6px] border border-[#ebebeb] bg-white px-2 py-1 text-[12px] text-[#171717] outline-none"
-            >
-              {(presets.length > 0 ? presets : [{ id: 'launchpad', label: 'Launchpad', tool_count: 20 }]).map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.label} ({p.tool_count} tools)
-                </option>
-              ))}
-            </select>
-            <Button size="sm" onClick={createPair}>
-              <KeyRound className="h-3.5 w-3.5" />
-              Pair in 10s
-            </Button>
-            <Button size="sm" onClick={load} disabled={loading}>
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
-            </Button>
-            <Button size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
-              <Plus className="h-3.5 w-3.5" />
-              New Token
-            </Button>
-          </>
-        }
-      />
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <Tabs
+          items={tabItems}
+          active={tab}
+          onChange={setTab}
+          variant="pill"
+          ariaLabel="Agents workspace"
+        />
+        <div className="flex items-center gap-1.5">
+          <Button size="sm" variant="ghost" onClick={load} disabled={loading} aria-label="Refresh agents">
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+          </Button>
+          <Button size="sm" variant="primary" onClick={() => setCreateOpen(true)}>
+            <Plus className="h-3.5 w-3.5" /> Connect Agent
+          </Button>
+        </div>
+      </div>
 
       {pausedAll && (
-        <div className="mb-4 rounded-[8px] border border-[#fecaca] bg-[#fef2f2] px-4 py-2.5 text-[13px] text-[#991b1b]">
-          <strong>Global Kill-Switch Active:</strong> All <code>/mcp</code> requests return <code>503</code> until resumed.
+        <Callout tone="danger" title="All agent access is paused">
+          Incoming <code>/mcp</code> requests return <code>503</code> until you resume from the top bar.
+        </Callout>
+      )}
+
+      {revealed && (
+        <Callout
+          tone="ok"
+          title={`Token for "${revealed.record.name}" created — copy now (shown once)`}
+          action={
+            <div className="flex items-center gap-2">
+              <CopyButton text={revealed.token} label="Copy token" />
+              <Button size="sm" variant="ghost" onClick={() => setRevealed(null)}>Dismiss</Button>
+            </div>
+          }
+        >
+          <code className="mt-1.5 block truncate rounded-lg bg-surface-muted px-3 py-2 font-mono text-[12px] text-fg">
+            {revealed.token}
+          </code>
+        </Callout>
+      )}
+
+      {/* CONNECTED AGENTS TAB */}
+      {tab === 'connected' && (
+        <div className="space-y-4">
+          {/* Fleet summary bar: shows e.g. 1 Antigravity · 2 Claude Code · 1 Cursor */}
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+            <div className="rounded-xl bg-surface px-4 py-3.5">
+              <div className="text-[11.5px] font-medium text-fg-muted">Connected agents</div>
+              <div className="mt-1.5 text-[24px] font-semibold leading-none tracking-[-0.03em] text-fg tabular-nums">
+                {activeTokens.length}
+              </div>
+              <div className="mt-1.5 text-[11.5px] text-fg-faint">
+                {sessions.length} active session{sessions.length === 1 ? '' : 's'}
+              </div>
+            </div>
+            <div className="rounded-xl bg-surface px-4 py-3.5">
+              <div className="text-[11.5px] font-medium text-fg-muted">Total calls</div>
+              <div className="mt-1.5 text-[24px] font-semibold leading-none tracking-[-0.03em] text-fg tabular-nums">
+                {totalCalls}
+              </div>
+              <div className="mt-1.5 text-[11.5px] text-fg-faint">Since server start</div>
+            </div>
+            <div className="rounded-xl bg-surface px-4 py-3.5">
+              <div className="text-[11.5px] font-medium text-fg-muted">Pending approvals</div>
+              <div
+                className={`mt-1.5 text-[24px] font-semibold leading-none tracking-[-0.03em] tabular-nums ${
+                  pendingCount > 0 ? 'text-warn' : 'text-fg'
+                }`}
+              >
+                {pendingCount}
+              </div>
+              <div className="mt-1.5 text-[11.5px] text-fg-faint">
+                {pendingCount > 0 ? 'Needs review' : 'Queue clear'}
+              </div>
+            </div>
+            <div className="rounded-xl bg-surface px-4 py-3.5">
+              <div className="text-[11.5px] font-medium text-fg-muted">By client</div>
+              {clientCounts.length === 0 ? (
+                <div className="mt-2 text-[12px] text-fg-faint">None yet</div>
+              ) : (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {clientCounts.map(({ meta, count }) => (
+                    <span
+                      key={meta.id}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-surface-muted px-2 py-0.5 text-[11.5px] font-medium text-fg"
+                    >
+                      <img
+                        src={meta.logo}
+                        alt=""
+                        className={`h-3 w-3 object-contain ${meta.invertDark ? 'dark:invert' : ''}`}
+                      />
+                      <span className="tabular-nums">{count}</span> {meta.label}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Agent identity cards */}
+          <Panel
+            title="Agent fleet"
+            subtitle="Every paired agent identity, its live activity, and scoped permissions"
+            actions={
+              tokens.some((t) => t.revoked) ? (
+                <button
+                  type="button"
+                  onClick={() => setShowRevoked((v) => !v)}
+                  className="text-[12px] font-medium text-fg-muted hover:text-fg"
+                >
+                  {showRevoked ? 'Hide revoked' : `Show revoked (${tokens.filter((t) => t.revoked).length})`}
+                </button>
+              ) : undefined
+            }
+            bodyClass={visibleTokens.length > 0 ? 'p-4' : 'p-0'}
+          >
+            {loading && tokens.length === 0 ? (
+              <div className="p-8 text-center text-[13px] text-fg-muted">Loading agents…</div>
+            ) : visibleTokens.length === 0 ? (
+              <EmptyState
+                icon={<Bot className="h-5 w-5" />}
+                title="No agents connected yet"
+                desc="Pair Antigravity, Claude Code, Codex, Cursor, or OpenCode to manage this server with scoped permissions and approvals."
+                action={
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <Button variant="primary" onClick={() => setCreateOpen(true)}>
+                      <Plus className="h-3.5 w-3.5" /> Connect Agent
+                    </Button>
+                    <Button onClick={() => setTab('connect')}>
+                      <Plug className="h-3.5 w-3.5" /> Pair &amp; Setup
+                    </Button>
+                  </div>
+                }
+              />
+            ) : (
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                {visibleTokens.map((t) => {
+                  const meta = detectAgentClient(t.name);
+                  const session = sessionByToken.get(t.id);
+                  const expired = t.expires_epoch != null && t.expires_epoch * 1000 < Date.now();
+                  const recentlyActive =
+                    !t.revoked &&
+                    !expired &&
+                    t.last_used_epoch > 0 &&
+                    Date.now() / 1000 - t.last_used_epoch < 600;
+                  const statusTone = t.revoked ? 'err' : expired ? 'warn' : recentlyActive ? 'ok' : 'neutral';
+                  const statusLabel = t.revoked
+                    ? 'Revoked'
+                    : expired
+                      ? 'Expired'
+                      : recentlyActive
+                        ? 'Online'
+                        : 'Idle';
+
+                  return (
+                    <div
+                      key={t.id}
+                      className="flex flex-col justify-between gap-3 rounded-xl bg-surface-muted p-4 transition-colors hover:bg-surface-hover"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface">
+                            <img
+                              src={meta.logo}
+                              alt={meta.label}
+                              className={`h-4.5 w-4.5 object-contain ${meta.invertDark ? 'dark:invert' : ''}`}
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="truncate text-[13.5px] font-semibold text-fg">{t.name}</span>
+                              <span className="text-[11px] text-fg-muted">{meta.label}</span>
+                            </div>
+                            <div className="mt-0.5 truncate font-mono text-[11px] text-fg-faint">
+                              {t.display} · seen {relativeSeen(t.last_used_epoch)}
+                            </div>
+                          </div>
+                        </div>
+                        <Badge tone={statusTone}>
+                          <StatusDot
+                            active={statusTone === 'ok'}
+                            warn={statusTone === 'warn'}
+                            danger={statusTone === 'err'}
+                            pulse={recentlyActive}
+                          />
+                          {statusLabel}
+                        </Badge>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge tone={t.preset && t.preset !== 'full' ? 'blue' : 'neutral'}>
+                          {t.preset || 'full'}
+                          {t.exposed_tool_count != null && t.total_tool_count
+                            ? ` · ${t.exposed_tool_count}/${t.total_tool_count}`
+                            : ''}
+                        </Badge>
+                        {t.scopes.map((s) => (
+                          <Badge key={s}>{s}</Badge>
+                        ))}
+                        {t.require_approval && <Badge tone="warn">approval gate</Badge>}
+                        {t.workspace_root && <Badge tone="blue">{t.workspace_root}</Badge>}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11.5px]">
+                        <div className="flex items-center gap-2 font-mono text-fg-muted tabular-nums">
+                          <Activity className="h-3.5 w-3.5 text-fg-faint" />
+                          <span>{session?.calls || 0} calls</span>
+                          {session?.last_tool && (
+                            <span className="truncate text-accent">· {session.last_tool}</span>
+                          )}
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={t.revoked}
+                          onClick={() => revoke(t)}
+                        >
+                          <Trash2 className="h-3 w-3" /> {t.revoked ? 'Revoked' : 'Disconnect'}
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Panel>
+
+          {/* Supported clients quick launch when few agents connected */}
+          {activeTokens.length === 0 && (
+            <Panel title="Supported clients" subtitle="Click any client to create a scoped identity for it">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+                {AGENT_CLIENTS.slice(0, 6).map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => {
+                      setName(c.defaultName);
+                      setCreateOpen(true);
+                    }}
+                    className="flex items-center gap-2.5 rounded-xl bg-surface-muted px-3 py-2.5 text-left transition-colors hover:bg-surface-hover"
+                  >
+                    <img
+                      src={c.logo}
+                      alt=""
+                      className={`h-4 w-4 shrink-0 object-contain ${c.invertDark ? 'dark:invert' : ''}`}
+                    />
+                    <span className="truncate text-[12.5px] font-medium text-fg">{c.label}</span>
+                  </button>
+                ))}
+              </div>
+            </Panel>
+          )}
+
+          {/* Compact recent undo snapshots if any exist */}
+          {undos.length > 0 && (
+            <Panel title="Recent undo snapshots" subtitle="Reversible agent changes" bodyClass="px-2 pb-2 pt-1">
+              <div className="space-y-0.5">
+                {undos.slice(0, 5).map((u) => (
+                  <div
+                    key={u.id}
+                    className="flex items-center justify-between gap-3 rounded-lg px-3 py-2 text-[12px] hover:bg-surface-hover"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <History className="h-3.5 w-3.5 shrink-0 text-accent" />
+                      <span className="truncate font-mono text-fg">{u.summary || u.target_path}</span>
+                    </div>
+                    <Button
+                      size="sm"
+                      onClick={async () => {
+                        try {
+                          await agentsApi.restoreUndo(u.id);
+                          toast('Rolled back snapshot');
+                          load();
+                        } catch (e: unknown) {
+                          toast(errMsg(e), 'err');
+                        }
+                      }}
+                    >
+                      Undo
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </Panel>
+          )}
         </div>
       )}
 
-      {pairCode && (
-        <Panel
-          title={`One-Command Pairing Code: ${pairCode.code} (${pairCode.preset || 'launchpad'})`}
-          subtitle="Single-use, 5-minute TTL. Auto-detects Antigravity, Cursor, Claude Code, VS Code & Windsurf and merges cleanly with a .bak backup."
-          className="mb-4 border-[#a7f3d0]"
-          actions={<Button size="sm" onClick={() => setPairCode(null)}>Dismiss</Button>}
-        >
-          <CodeBlock code={pairCode.setup_command} />
-        </Panel>
+      {/* PAIR & SETUP TAB */}
+      {tab === 'connect' && (
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+          <div className="space-y-4 xl:col-span-7">
+            <Panel
+              title="Quick pair"
+              subtitle="Single-use code (5m TTL) that auto-configures Claude Code, Codex, OpenCode, Cursor, VS Code & Windsurf"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Pairing preset"
+                  value={pairPreset}
+                  onChange={(e) => setPairPreset(e.target.value)}
+                  className="h-8.5 rounded-lg bg-surface-muted px-3 text-[12.5px] text-fg outline-none focus:bg-surface-hover"
+                >
+                  {(presets.length > 0
+                    ? presets
+                    : [{ id: 'launchpad', label: 'Launchpad', tool_count: 23 }]
+                  ).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label} ({p.tool_count} tools)
+                    </option>
+                  ))}
+                </select>
+                <Button size="md" variant="primary" onClick={createPair}>
+                  <KeyRound className="h-3.5 w-3.5" /> Generate pairing code
+                </Button>
+              </div>
+
+              {pairCode && (
+                <div className="mt-3.5 space-y-2 rounded-xl bg-ok-subtle p-3.5">
+                  <div className="flex items-center justify-between gap-2 text-[12px]">
+                    <span className="font-semibold text-ok">
+                      Code <code className="font-mono">{pairCode.code}</code> · {pairCode.preset || 'launchpad'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPairCode(null)}
+                      className="text-[11.5px] text-fg-muted hover:text-fg"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                  <CodeBlock code={pairCode.setup_command} />
+                </div>
+              )}
+            </Panel>
+
+            <Panel
+              title="Manual client config"
+              subtitle={activeClient.where}
+              actions={
+                <div className="inline-flex flex-wrap gap-1 rounded-lg bg-surface-muted p-0.5">
+                  {snippets.map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => setClient(s.id)}
+                      className={`rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                        s.id === client ? 'bg-surface-active text-fg' : 'text-fg-muted hover:text-fg'
+                      }`}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
+              }
+              bodyClass="space-y-3 px-5 pb-5 pt-2"
+            >
+              {!revealed && (
+                <p className="text-[12px] text-warn">
+                  Using placeholder token — click <strong>Connect Agent</strong> to populate a real credential.
+                </p>
+              )}
+              <CodeBlock code={activeClient.code} />
+              {activeClient.cli && (
+                <div>
+                  <div className="mb-1.5 text-[11.5px] font-medium text-fg-muted">CLI shortcut</div>
+                  <CodeBlock code={activeClient.cli} />
+                </div>
+              )}
+            </Panel>
+          </div>
+
+          <div className="space-y-4 xl:col-span-5">
+            <Panel
+              title="MCP endpoint"
+              subtitle="Streamable HTTP transport"
+              actions={
+                <Badge tone={info?.ubuntu_supported ? 'ok' : 'warn'}>
+                  {info?.ubuntu_supported ? 'Ubuntu LTS' : 'Dev host'}
+                </Badge>
+              }
+              bodyClass="space-y-4 px-5 pb-5 pt-2"
+            >
+              <CopyField label="Server URL" value={endpoint} />
+              <div className="grid grid-cols-2 gap-3 text-[12.5px]">
+                <div className="rounded-lg bg-surface-muted px-3 py-2.5">
+                  <div className="text-[10.5px] text-fg-muted">Transport</div>
+                  <div className="mt-0.5 font-mono text-fg">{info?.transport || 'streamable-http'}</div>
+                </div>
+                <div className="rounded-lg bg-surface-muted px-3 py-2.5">
+                  <div className="text-[10.5px] text-fg-muted">Auth</div>
+                  <div className="mt-0.5 font-mono text-fg">Bearer token</div>
+                </div>
+                <div className="rounded-lg bg-surface-muted px-3 py-2.5">
+                  <div className="text-[10.5px] text-fg-muted">Exec timeout</div>
+                  <div className="mt-0.5 font-mono text-fg tabular-nums">
+                    {info ? `${info.exec_timeout_secs}s / ${info.exec_max_timeout_secs}s` : '—'}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-surface-muted px-3 py-2.5">
+                  <div className="text-[10.5px] text-fg-muted">Workspace</div>
+                  <div className="mt-0.5 truncate font-mono text-fg" title={info?.workspace || ''}>
+                    {info?.workspace || '—'}
+                  </div>
+                </div>
+              </div>
+              {isLoopback && (
+                <p className="rounded-lg bg-warn-subtle px-3 py-2 text-[12px] text-warn">
+                  Loopback URL — enable Panel HTTPS or a Cloudflare Tunnel under <strong>Resources → Domains</strong> for remote agents.
+                </p>
+              )}
+            </Panel>
+
+            <Panel
+              title="Scope reference"
+              subtitle="Least-privilege capabilities per agent"
+              bodyClass="space-y-2 px-5 pb-5 pt-2"
+            >
+              {availableScopes.map((s) => (
+                <div key={s} className="flex items-start gap-2.5 text-[12px]">
+                  <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-accent" />
+                  <div>
+                    <span className="font-mono font-semibold text-fg">{s}</span>
+                    <span className="ml-2 text-fg-muted">{SCOPE_INFO[s] || ''}</span>
+                  </div>
+                </div>
+              ))}
+            </Panel>
+
+            <Panel
+              title="Starter prompt"
+              subtitle="Test the golden path in one message"
+              actions={<CopyButton text={starterPrompt} label="Copy" />}
+              bodyClass="px-5 pb-5 pt-2"
+            >
+              <p className="rounded-lg bg-surface-muted px-3.5 py-2.5 font-mono text-[11.5px] leading-relaxed text-fg-secondary">
+                {starterPrompt}
+              </p>
+            </Panel>
+          </div>
+        </div>
       )}
 
-      <div className="mb-4 flex flex-wrap items-center gap-2 rounded-[8px] border border-[#ebebeb] bg-[#fafafa] px-3.5 py-2.5 text-[12px]">
-        <span className="font-medium text-[#4d4d4d]">Zero-Touch Autopilot:</span>
-        <Badge tone={info?.ubuntu_supported ? 'ok' : 'warn'}>
-          {info?.ubuntu_supported ? 'Ubuntu LTS' : 'Dev / non-Ubuntu'}
-        </Badge>
-        <Badge tone={pairPreset === 'autopilot' ? 'blue' : 'ok'}>
-          preset: {pairPreset}
-        </Badge>
-        <span className="text-[#8f8f8f]">Connect GitHub in Deployments &amp; Cloudflare in Domains to let your agent automate DNS, SSL, private clones &amp; webhooks.</span>
-      </div>
+      {/* APPROVALS TAB */}
+      {tab === 'approvals' && (
+        <ApprovalsPanel
+          approvals={approvals}
+          onDecide={decideApproval}
+          onRefresh={load}
+          notifications={notifications}
+        />
+      )}
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <Panel title="MCP Endpoint" subtitle="Streamable HTTP transport" className="lg:col-span-2">
-          <div className="space-y-3">
-            <div>
-              <div className="mb-1 text-[11.5px] font-medium text-[#8f8f8f]">Server URL</div>
-              <div className="flex items-center gap-2">
-                <code className="min-w-0 flex-1 truncate rounded-[6px] border border-[#ebebeb] bg-[#fafafa] px-3 py-2 font-mono text-[12.5px]">
-                  {endpoint}
-                </code>
-                <CopyButton text={endpoint} />
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-3 text-[12.5px] sm:grid-cols-4">
-              <div>
-                <div className="text-[11.5px] font-medium text-[#8f8f8f]">Transport</div>
-                <div className="mt-0.5 font-mono">{info?.transport || 'streamable-http'}</div>
-              </div>
-              <div>
-                <div className="text-[11.5px] font-medium text-[#8f8f8f]">Workspace</div>
-                <div className="mt-0.5 truncate font-mono">{info?.workspace || '—'}</div>
-              </div>
-              <div>
-                <div className="text-[11.5px] font-medium text-[#8f8f8f]">Exec timeout</div>
-                <div className="mt-0.5 font-mono">
-                  {info ? `${info.exec_timeout_secs}s` : '—'}
-                  <span className="text-[#8f8f8f]">{info ? ` / max ${info.exec_max_timeout_secs}s` : ''}</span>
-                </div>
-              </div>
-              <div>
-                <div className="text-[11.5px] font-medium text-[#8f8f8f]">Auth</div>
-                <div className="mt-0.5 font-mono">Bearer token</div>
-              </div>
-            </div>
-          </div>
-        </Panel>
-
-        <Panel title="Scopes" subtitle="Pick the least privilege an agent needs">
-          <ul className="space-y-2">
-            {availableScopes.map((s) => (
-              <li key={s} className="flex gap-2">
-                <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0070f3]" />
-                <div>
-                  <div className="font-mono text-[12px] font-medium">{s}</div>
-                  <div className="text-[11.5px] leading-snug text-[#8f8f8f]">{SCOPE_INFO[s] || ''}</div>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </Panel>
-      </div>
-
-      {revealed && (
+      {/* RUNBOOK TAB */}
+      {tab === 'runbook' && (
         <Panel
-          title="Token created"
-          subtitle="Copy it now — it is shown only once and cannot be retrieved again."
-          className="mt-4 border-[#a7f3d0]"
+          title="Server runbook (agent memory)"
+          subtitle="Exposed automatically at carbon://agent/runbook for every connected agent"
           actions={
-            <Button size="sm" onClick={() => setRevealed(null)}>
-              Dismiss
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={async () => {
+                try {
+                  await agentsApi.saveRunbook(runbook);
+                  toast('Runbook saved');
+                } catch (e: unknown) {
+                  toast(errMsg(e), 'err');
+                }
+              }}
+            >
+              Save Runbook
             </Button>
           }
         >
-          <div className="mb-3 flex items-center gap-2">
-            <code className="min-w-0 flex-1 truncate rounded-[6px] border border-[#a7f3d0] bg-[#ecfdf5] px-3 py-2 font-mono text-[12.5px] text-[#065f46]">
-              {revealed.token}
-            </code>
-            <CopyButton text={revealed.token} label="Copy token" />
-          </div>
-          <div className="mb-2 flex flex-wrap gap-1.5">
-            {revealed.record.preset && (
-              <Badge tone="ok">
-                preset: {revealed.record.preset}
-                {revealed.record.exposed_tool_count != null && totalToolCount > 0
-                  ? ` (${revealed.record.exposed_tool_count}/${totalToolCount} tools)`
-                  : ''}
-              </Badge>
-            )}
-            {revealed.record.scopes.map((s) => (
-              <Badge key={s} tone="blue">
-                {s}
-              </Badge>
-            ))}
-          </div>
+          <textarea
+            value={runbook}
+            onChange={(e) => setRunbook(e.target.value)}
+            rows={12}
+            placeholder="# Server notes, deploy conventions, protected directories..."
+            className="w-full rounded-xl bg-surface-muted p-4 font-mono text-[12.5px] leading-relaxed text-fg placeholder:text-fg-faint outline-none focus:bg-surface-hover"
+          />
         </Panel>
       )}
-
-      <Panel
-        title="Connect an agent"
-        subtitle={activeClient.where}
-        className="mt-4"
-        actions={
-          <div className="flex flex-wrap gap-1.5">
-            {snippets.map((s) => {
-              const icon = s.id === 'claude' ? '/logos/claude.svg' : s.id === 'cursor' || s.id === 'other' ? '/logos/cursor.svg' : s.id === 'antigravity' ? '/logos/mcp.svg' : null;
-              return (
-                <Button key={s.id} size="sm" variant={s.id === client ? 'primary' : 'secondary'} onClick={() => setClient(s.id)}>
-                  {icon && <img src={icon} alt="" className={`h-3.5 w-3.5 object-contain ${s.id === client ? 'brightness-0 invert' : 'dark:invert'}`} />}
-                  {s.label}
-                </Button>
-              );
-            })}
-          </div>
-        }
-      >
-        {!revealed && (
-          <p className="mb-3 rounded-[6px] border border-[#fde68a] bg-[#fffbeb] px-3 py-2 text-[12px] text-[#92400e]">
-            Showing a placeholder token. Create a token above to generate ready-to-paste config with your real credential.
-          </p>
-        )}
-        <CodeBlock code={activeClient.code} />
-        {activeClient.cli && (
-          <div className="mt-3">
-            <div className="mb-1 text-[11.5px] font-medium text-[#8f8f8f]">Or add it from the Claude Code CLI</div>
-            <CodeBlock code={activeClient.cli} />
-          </div>
-        )}
-        {isLoopback && (
-          <div className="mt-3 rounded-[8px] border border-[#fde68a] bg-[#fffbeb] px-3 py-2 text-[12px] text-[#92400e]">
-            This MCP URL points to loopback (<code>{endpoint}</code>). Configure <strong>Panel HTTPS</strong> or a <strong>Cloudflare Tunnel</strong> in Domains to connect remote agents directly.
-          </div>
-        )}
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-[#ebebeb] bg-[#fafafa] px-3 py-2">
-          <span className="text-[12px] text-[#4d4d4d]">Hero prompt: deploy repo → domain + Postgres + SSL + daily backups</span>
-          <CopyButton text={starterPrompt} label="Copy prompt" />
-        </div>
-      </Panel>
-
-      <ApprovalsPanel
-        approvals={approvals}
-        onDecide={decideApproval}
-        onRefresh={load}
-        notifications={notifications}
-      />
-
-      <Panel
-        title="API Tokens"
-        subtitle={`${tokens.filter((t) => t.active).length} active of ${tokens.length}`}
-        className="mt-4"
-        bodyClass=""
-      >
-        {loading && tokens.length === 0 ? (
-          <div className="p-6 text-center text-[13px] text-[#8f8f8f]">Loading…</div>
-        ) : tokens.length === 0 ? (
-          <EmptyState
-            icon={<KeyRound className="h-5 w-5" />}
-            title="No tokens yet"
-            desc="Mint a scoped bearer token so an AI agent can reach this panel's MCP endpoint."
-            action={
-              <Button variant="primary" onClick={() => setCreateOpen(true)}>
-                <Plus className="h-3.5 w-3.5" />
-                New Token
-              </Button>
-            }
-          />
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-[12.5px]">
-              <thead>
-                <tr className="border-b border-[#ebebeb] text-left text-[11px] uppercase tracking-wide text-[#8f8f8f]">
-                  <th className="px-4 py-2 font-medium">Name</th>
-                  <th className="px-4 py-2 font-medium">Token</th>
-                  <th className="px-4 py-2 font-medium">Scopes</th>
-                  <th className="px-4 py-2 font-medium">Status</th>
-                  <th className="px-4 py-2 font-medium">Last used</th>
-                  <th className="px-4 py-2 font-medium">Expires</th>
-                  <th className="px-4 py-2" />
-                </tr>
-              </thead>
-              <tbody>
-                {tokens.map((t) => {
-                  const expired = t.expires_epoch != null && t.expires_epoch * 1000 < Date.now();
-                  return (
-                    <tr key={t.id} className="border-b border-[#f5f5f5] last:border-0">
-                      <td className="px-4 py-2.5 font-medium">{t.name}</td>
-                      <td className="px-4 py-2.5 font-mono text-[11.5px] text-[#666]">{t.display}</td>
-                      <td className="px-4 py-2.5">
-                        <div className="flex flex-wrap gap-1">
-                          <Badge tone={t.preset && t.preset !== 'full' ? 'blue' : 'neutral'}>
-                            {t.preset || 'full'}
-                            {t.exposed_tool_count != null && t.total_tool_count
-                              ? ` · ${t.exposed_tool_count}/${t.total_tool_count}`
-                              : ''}
-                          </Badge>
-                          {t.scopes.map((s) => (
-                            <Badge key={s}>{s}</Badge>
-                          ))}
-                          {t.require_approval && <Badge tone="warn">approval</Badge>}
-                          {t.workspace_root && <Badge tone="blue">cwd in {t.workspace_root}</Badge>}
-                        </div>
-                      </td>
-                      <td className="px-4 py-2.5">
-                        {t.revoked ? (
-                          <Badge tone="err">revoked</Badge>
-                        ) : expired ? (
-                          <Badge tone="warn">expired</Badge>
-                        ) : (
-                          <Badge tone="ok">active</Badge>
-                        )}
-                      </td>
-                      <td className="px-4 py-2.5 text-[#666]">{t.last_used_epoch ? fmtTime(t.last_used_epoch) : 'never'}</td>
-                      <td className="px-4 py-2.5 text-[#666]">{t.expires_epoch ? fmtTime(t.expires_epoch) : 'never'}</td>
-                      <td className="px-4 py-2.5 text-right">
-                        <Button size="sm" variant="danger" disabled={t.revoked} onClick={() => revoke(t)}>
-                          <Trash2 className="h-3.5 w-3.5" />
-                          Revoke
-                        </Button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
-
-      <Panel
-        title="Live Agent Sessions & Undo Snapshots"
-        subtitle="See active MCP clients and roll back reversible agent file edits."
-        className="mt-4"
-      >
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          <div>
-            <div className="mb-2 text-[11.5px] font-semibold uppercase tracking-wide text-[#8f8f8f]">Active Sessions ({sessions.length})</div>
-            {sessions.length === 0 ? <p className="text-[12.5px] text-[#8f8f8f]">No MCP calls recorded since startup.</p> : (
-              <div className="divide-y divide-[#ebebeb] text-[12.5px]">
-                {sessions.map((s) => (
-                  <div key={s.token_id} className="py-1.5">
-                    <strong>{s.token_name}</strong> · <span className="font-mono text-[#666]">{s.calls} calls</span>
-                    {s.last_tool && <span className="ml-2 font-mono text-[11px] text-[#0070f3]">last: {s.last_tool}</span>}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-          <div>
-            <div className="mb-2 text-[11.5px] font-semibold uppercase tracking-wide text-[#8f8f8f]">Undo Snapshots ({undos.length})</div>
-            {undos.length === 0 ? <p className="text-[12.5px] text-[#8f8f8f]">No reversible agent edits or launches yet.</p> : (
-              <div className="divide-y divide-[#ebebeb] text-[12px]">
-                {undos.slice(0, 6).map((u) => (
-                  <div key={u.id} className="flex items-center justify-between gap-2 py-1.5">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <Badge tone={u.kind === 'composite' ? 'blue' : 'neutral'}>{u.kind || 'file'}</Badge>
-                        <span className="truncate font-mono">{u.target_path}</span>
-                      </div>
-                      {u.summary && <div className="truncate text-[11px] text-[#8f8f8f]">{u.summary}</div>}
-                    </div>
-                    <Button size="sm" onClick={async () => {
-                      try { await agentsApi.restoreUndo(u.id); toast('Rolled back snapshot'); load(); } catch (e: unknown) { toast(errMsg(e), 'err'); }
-                    }}>Undo</Button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      </Panel>
-
-      <Panel
-        title="Server Runbook (AI Memory)"
-        subtitle="Exposed automatically at carbon://agent/runbook — every connected agent reads this."
-        className="mt-4"
-        actions={
-          <Button size="sm" variant="primary" onClick={async () => {
-            try { await agentsApi.saveRunbook(runbook); toast('Runbook saved'); } catch (e: unknown) { toast(errMsg(e), 'err'); }
-          }}>Save Runbook</Button>
-        }
-      >
-        <textarea
-          value={runbook}
-          onChange={(e) => setRunbook(e.target.value)}
-          rows={5}
-          className="w-full rounded-[8px] border border-[#ebebeb] bg-[#fafafa] p-3 font-mono text-[12px] outline-none focus:border-[#171717]"
-        />
-      </Panel>
 
       <CreateTokenModal
         open={createOpen}

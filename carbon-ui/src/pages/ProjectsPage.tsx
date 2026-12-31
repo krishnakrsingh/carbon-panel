@@ -369,7 +369,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err' | 
           {filtered.map((p) => (
             <div
               key={p.id}
-              className="group rounded-[10px] border border-line bg-surface p-4 transition-colors hover:border-line-strong"
+              className="group rounded-xl bg-surface p-4 transition-colors hover:bg-surface-hover"
             >
               <div className="flex items-start justify-between gap-3">
                 <button
@@ -377,7 +377,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err' | 
                   onClick={() => setSelectedId(p.id)}
                   className="flex min-w-0 flex-1 items-start gap-3 text-left"
                 >
-                  <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[8px] border border-line bg-surface-muted">
+                  <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface-muted">
                     <BrandLogo name={p.target_type || 'compose'} size="xs" />
                   </div>
                   <div className="min-w-0 flex-1">
@@ -420,7 +420,7 @@ export function ProjectsPage({ toast }: { toast: (m: string, k?: 'ok' | 'err' | 
                 </button>
               </div>
 
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 pt-3">
                 <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-fg-muted">
                   <Badge>{p.branch}</Badge>
                   <Badge>{p.target_type || 'compose'}</Badge>

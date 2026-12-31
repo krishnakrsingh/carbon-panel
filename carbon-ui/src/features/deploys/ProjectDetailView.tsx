@@ -116,8 +116,8 @@ export function ProjectDetailView({
 
   return (
     <div className="space-y-4">
-      {/* Unified project header (Dokploy-style) */}
-      <div className="space-y-3 border-b border-line pb-3">
+      {/* Unified project header (borderless tonal style) */}
+      <div className="space-y-3 pb-1">
         <button
           type="button"
           onClick={onBack}
@@ -128,7 +128,7 @@ export function ProjectDetailView({
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-line bg-surface-muted">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-surface-muted">
               <BrandLogo name={project.target_type || 'compose'} size="sm" />
             </div>
             <div className="min-w-0">
@@ -188,8 +188,8 @@ export function ProjectDetailView({
               onOpenLogs();
             }
           }}
+          variant="pill"
           ariaLabel="Project workspace tabs"
-          className="border-b-0 -mb-3"
         />
       </div>
 

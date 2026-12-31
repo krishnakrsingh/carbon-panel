@@ -8,6 +8,7 @@
 
 @theme inline {
   --color-canvas: var(--c-canvas);
+  --color-sidebar: var(--c-sidebar);
   --color-surface: var(--c-surface);
   --color-surface-muted: var(--c-surface-muted);
   --color-surface-hover: var(--c-surface-hover);
@@ -44,40 +45,42 @@
 
 :root {
   color-scheme: light;
-  --c-canvas:          #fafafa;
+  /* Soft borderless paper elevation */
+  --c-canvas:          #f4f4f6;
+  --c-sidebar:         #ececef;
   --c-surface:         #ffffff;
-  --c-surface-muted:   #f4f4f5;
-  --c-surface-hover:   #f0f0f2;
-  --c-surface-active:  #e8e8ec;
-  --c-border:          #e4e4e7;
-  --c-border-subtle:   #efefef;
-  --c-border-strong:   #d4d4d8;
+  --c-surface-muted:   #f1f1f4;
+  --c-surface-hover:   #e9e9ee;
+  --c-surface-active:  #e2e2e8;
+  --c-border:          rgba(0, 0, 0, 0.06);
+  --c-border-subtle:   rgba(0, 0, 0, 0.04);
+  --c-border-strong:   rgba(0, 0, 0, 0.12);
 
-  --c-text:            #09090b;
-  --c-text-secondary:  #52525b;
-  --c-text-muted:      #71717a;
-  --c-text-faint:      #a1a1aa;
+  --c-text:            #0b0b0e;
+  --c-text-secondary:  #4b4b55;
+  --c-text-muted:      #71717c;
+  --c-text-faint:      #9d9da8;
 
-  --c-primary:         #09090b;
-  --c-primary-fg:      #fafafa;
+  --c-primary:         #0b0b0e;
+  --c-primary-fg:      #ffffff;
 
   --c-accent:          #0284c7;
-  --c-accent-subtle:   #f0f9ff;
-  --c-accent-border:   #bae6fd;
+  --c-accent-subtle:   rgba(2, 132, 199, 0.09);
+  --c-accent-border:   rgba(2, 132, 199, 0.18);
 
   --c-ok:              #059669;
-  --c-ok-subtle:       #ecfdf5;
-  --c-ok-border:       #a7f3d0;
+  --c-ok-subtle:       rgba(5, 150, 105, 0.09);
+  --c-ok-border:       rgba(5, 150, 105, 0.18);
 
   --c-warn:            #d97706;
-  --c-warn-subtle:     #fffbeb;
-  --c-warn-border:     #fde68a;
+  --c-warn-subtle:     rgba(217, 119, 6, 0.10);
+  --c-warn-border:     rgba(217, 119, 6, 0.20);
 
   --c-danger:          #dc2626;
-  --c-danger-subtle:   #fef2f2;
-  --c-danger-border:   #fecaca;
+  --c-danger-subtle:   rgba(220, 38, 38, 0.09);
+  --c-danger-border:   rgba(220, 38, 38, 0.18);
 
-  /* Legacy aliases for secondary pages not yet migrated */
+  /* Legacy aliases for secondary pages */
   --bg-app: var(--c-canvas);
   --bg-surface: var(--c-surface);
   --bg-subtle: var(--c-surface-muted);
@@ -88,43 +91,45 @@
   --text-secondary: var(--c-text-secondary);
   --text-muted: var(--c-text-muted);
   --accent: var(--c-accent);
-  --input-border: var(--c-border-strong);
+  --input-border: transparent;
 }
 
 html.dark {
   color-scheme: dark;
-  --c-canvas:          #09090b;
-  --c-surface:         #0f0f12;
-  --c-surface-muted:   #151519;
-  --c-surface-hover:   #1c1c21;
-  --c-surface-active:  #232329;
-  --c-border:          #242429;
-  --c-border-subtle:   #1b1b20;
-  --c-border-strong:   #34343c;
+  /* Deep obsidian tonal layers — NO visible wireframe borders needed */
+  --c-canvas:          #0a0a0d;
+  --c-sidebar:         #0e0e12;
+  --c-surface:         #141419;
+  --c-surface-muted:   #191920;
+  --c-surface-hover:   #1f1f28;
+  --c-surface-active:  #252530;
+  --c-border:          rgba(255, 255, 255, 0.055);
+  --c-border-subtle:   rgba(255, 255, 255, 0.035);
+  --c-border-strong:   rgba(255, 255, 255, 0.10);
 
-  --c-text:            #fafafa;
-  --c-text-secondary:  #a1a1aa;
-  --c-text-muted:      #71717a;
-  --c-text-faint:      #52525b;
+  --c-text:            #f4f4f6;
+  --c-text-secondary:  #a4a4b0;
+  --c-text-muted:      #6e6e7a;
+  --c-text-faint:      #4f4f5a;
 
-  --c-primary:         #fafafa;
-  --c-primary-fg:      #09090b;
+  --c-primary:         #f4f4f6;
+  --c-primary-fg:      #0a0a0d;
 
   --c-accent:          #38bdf8;
   --c-accent-subtle:   rgba(56, 189, 248, 0.10);
-  --c-accent-border:   rgba(56, 189, 248, 0.28);
+  --c-accent-border:   rgba(56, 189, 248, 0.22);
 
   --c-ok:              #34d399;
   --c-ok-subtle:       rgba(52, 211, 153, 0.10);
-  --c-ok-border:       rgba(52, 211, 153, 0.26);
+  --c-ok-border:       rgba(52, 211, 153, 0.20);
 
   --c-warn:            #fbbf24;
-  --c-warn-subtle:     rgba(251, 191, 36, 0.10);
-  --c-warn-border:     rgba(251, 191, 36, 0.28);
+  --c-warn-subtle:     rgba(251, 191, 36, 0.11);
+  --c-warn-border:     rgba(251, 191, 36, 0.22);
 
   --c-danger:          #f87171;
-  --c-danger-subtle:   rgba(248, 113, 113, 0.10);
-  --c-danger-border:   rgba(248, 113, 113, 0.28);
+  --c-danger-subtle:   rgba(248, 113, 113, 0.11);
+  --c-danger-border:   rgba(248, 113, 113, 0.22);
 }
 
 @layer base {
@@ -157,8 +162,8 @@ html.dark {
 
 .carbon-grid-dark {
   background-image:
-    linear-gradient(to right, rgba(255, 255, 255, 0.06) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.06) 1px, transparent 1px);
+    linear-gradient(to right, rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
   background-size: 32px 32px;
   mask-image: radial-gradient(ellipse at center, black 30%, transparent 80%);
 }
@@ -171,25 +176,28 @@ html.dark {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: var(--c-border-strong);
+  background: rgba(128, 128, 140, 0.25);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--c-text-muted);
+  background: rgba(128, 128, 140, 0.45);
 }
 
-/* Transitional dark-mode token bindings for untouched secondary/frozen pages.
-   Remove once all secondary pages migrate to semantic bg-surface/text-fg classes. */
-html.dark :is(.bg-white) {
+/* Transitional dark-mode safety net for untouched secondary/frozen pages.
+   Catches all light neutral backgrounds so white-on-white leaks cannot happen. */
+html.dark :is(.bg-white, .bg-\[\#fcfcfc\], .bg-\[\#f4fdf8\]) {
   background-color: var(--c-surface);
 }
-html.dark :is(.bg-\[\#fafafa\], .bg-\[\#fafafa\]\/90, .bg-\[\#f7f7f7\], .bg-\[\#f5f5f5\]) {
+html.dark :is(.bg-\[\#fafafa\], .bg-\[\#fafafa\]\/90, .bg-\[\#f7f7f7\], .bg-\[\#f5f5f5\], .bg-\[\#f0f0f0\]) {
   background-color: var(--c-surface-muted);
+}
+html.dark :is(.bg-\[\#f0f7ff\]) {
+  background-color: var(--c-accent-subtle);
 }
 html.dark :is(.bg-\[\#f2f2f2\], .hover\:bg-\[\#f2f2f2\]:hover, .hover\:bg-\[\#f7f7f7\]:hover, .hover\:bg-\[\#fafafa\]:hover) {
   background-color: var(--c-surface-hover);
 }
-html.dark :is(.border-\[\#ebebeb\], .border-\[\#f5f5f5\], .border-\[\#d4d4d4\], .border-\[\#e5e5e5\]) {
+html.dark :is(.border-\[\#ebebeb\], .border-\[\#f5f5f5\], .border-\[\#f0f0f0\], .border-\[\#d4d4d4\], .border-\[\#e5e5e5\], .border-\[\#d3e5ff\], .border-\[\#d1fae5\], .border-\[\#a7f3d0\]) {
   border-color: var(--c-border);
 }
 html.dark :is(.text-\[\#171717\]) {
@@ -206,5 +214,5 @@ html.dark select,
 html.dark textarea {
   background-color: var(--c-surface-muted);
   color: var(--c-text);
-  border-color: var(--c-border);
+  border-color: transparent;
 }

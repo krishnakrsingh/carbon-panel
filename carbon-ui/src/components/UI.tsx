@@ -1,58 +1,72 @@
-import React, { useEffect, useId, useState } from 'react';
+import React, { useState } from 'react';
+import * as DialogPrimitive from '@radix-ui/react-dialog';
+import * as TabsPrimitive from '@radix-ui/react-tabs';
+import { cva, type VariantProps } from 'class-variance-authority';
 import { Check, Copy, Search, X } from 'lucide-react';
 import type { ToastItem } from '../lib/api';
+import { cn } from '../lib/cn';
+
+const buttonVariants = cva(
+  'inline-flex items-center justify-center gap-1.5 rounded-lg font-medium whitespace-nowrap transition-all disabled:opacity-45 disabled:pointer-events-none select-none',
+  {
+    variants: {
+      variant: {
+        primary: 'bg-primary text-primary-fg hover:opacity-90',
+        secondary: 'bg-surface-muted text-fg hover:bg-surface-hover',
+        danger: 'bg-danger-subtle text-danger hover:brightness-110',
+        ghost: 'bg-transparent text-fg-secondary hover:bg-surface-hover hover:text-fg',
+      },
+      size: {
+        sm: 'h-7.5 px-3 text-[12px]',
+        md: 'h-8.5 px-3.5 text-[13px]',
+      },
+    },
+    defaultVariants: {
+      variant: 'secondary',
+      size: 'md',
+    },
+  },
+);
 
 export function Button({
-  variant = 'secondary',
-  size = 'md',
-  className = '',
+  variant,
+  size,
+  className,
   ...props
-}: React.ButtonHTMLAttributes<HTMLButtonElement> & {
-  variant?: 'primary' | 'secondary' | 'danger' | 'ghost';
-  size?: 'sm' | 'md';
-}) {
-  const v = {
-    primary:
-      'bg-primary text-primary-fg border-primary hover:opacity-90',
-    secondary:
-      'bg-surface text-fg border-line hover:bg-surface-hover hover:border-line-strong',
-    danger:
-      'bg-danger-subtle text-danger border-danger-border hover:brightness-95 dark:hover:brightness-110',
-    ghost:
-      'bg-transparent text-fg-secondary border-transparent hover:bg-surface-hover hover:text-fg',
-  }[variant];
-  const s = size === 'sm' ? 'h-7 px-2.5 text-xs' : 'h-8 px-3 text-[13px]';
-  return (
-    <button
-      {...props}
-      className={`inline-flex items-center justify-center gap-1.5 rounded-[6px] border font-medium transition-colors whitespace-nowrap disabled:opacity-50 ${v} ${s} ${className}`}
-    />
-  );
+}: React.ButtonHTMLAttributes<HTMLButtonElement> & VariantProps<typeof buttonVariants>) {
+  return <button {...props} className={cn(buttonVariants({ variant, size }), className)} />;
 }
+
+const badgeVariants = cva(
+  'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium whitespace-nowrap',
+  {
+    variants: {
+      tone: {
+        neutral: 'bg-surface-muted text-fg-secondary',
+        ok: 'bg-ok-subtle text-ok',
+        blue: 'bg-accent-subtle text-accent',
+        warn: 'bg-warn-subtle text-warn',
+        err: 'bg-danger-subtle text-danger',
+      },
+    },
+    defaultVariants: {
+      tone: 'neutral',
+    },
+  },
+);
 
 export type BadgeTone = 'neutral' | 'ok' | 'blue' | 'warn' | 'err';
 
 export function Badge({
   tone = 'neutral',
   children,
-  className = '',
+  className,
 }: {
   tone?: BadgeTone;
   children: React.ReactNode;
   className?: string;
 }) {
-  const cls = {
-    neutral: 'bg-surface-muted text-fg-secondary border-line',
-    ok: 'bg-ok-subtle text-ok border-ok-border',
-    blue: 'bg-accent-subtle text-accent border-accent-border',
-    warn: 'bg-warn-subtle text-warn border-warn-border',
-    err: 'bg-danger-subtle text-danger border-danger-border',
-  }[tone];
-  return (
-    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap ${cls} ${className}`}>
-      {children}
-    </span>
-  );
+  return <span className={cn(badgeVariants({ tone }), className)}>{children}</span>;
 }
 
 export function StatusDot({
@@ -76,16 +90,21 @@ export function StatusDot({
   return (
     <span className="relative inline-flex h-2 w-2 shrink-0 items-center justify-center">
       {pulse && (
-        <span className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${c}`} />
+        <span className={cn('absolute inline-flex h-full w-full animate-ping rounded-full opacity-55', c)} />
       )}
-      <span className={`relative inline-block h-1.5 w-1.5 rounded-full ${c}`} />
+      <span className={cn('relative inline-block h-1.5 w-1.5 rounded-full', c)} />
     </span>
   );
 }
 
-export function Kbd({ children, className = '' }: { children: React.ReactNode; className?: string }) {
+export function Kbd({ children, className }: { children: React.ReactNode; className?: string }) {
   return (
-    <kbd className={`inline-flex items-center rounded border border-line bg-surface-muted px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-fg-muted ${className}`}>
+    <kbd
+      className={cn(
+        'inline-flex items-center rounded-md bg-surface-active px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-fg-muted',
+        className,
+      )}
+    >
       {children}
     </kbd>
   );
@@ -103,10 +122,10 @@ export function PageHeader({
   actions?: React.ReactNode;
 }) {
   return (
-    <div className="mb-5 flex flex-wrap items-end justify-between gap-3 border-b border-line pb-4">
+    <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
       <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-2">
-          <h1 className="text-[20px] font-semibold leading-tight tracking-[-0.025em] text-fg">{title}</h1>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="text-[22px] font-semibold leading-tight tracking-[-0.03em] text-fg">{title}</h1>
           {meta}
         </div>
         {subtitle && <p className="mt-1 text-[13px] text-fg-muted">{subtitle}</p>}
@@ -120,8 +139,8 @@ export function Panel({
   title,
   subtitle,
   actions,
-  className = '',
-  bodyClass = 'p-4',
+  className,
+  bodyClass = 'p-5',
   children,
 }: {
   title?: React.ReactNode;
@@ -132,14 +151,14 @@ export function Panel({
   children: React.ReactNode;
 }) {
   return (
-    <div className={`overflow-hidden rounded-[10px] border border-line bg-surface ${className}`}>
+    <div className={cn('overflow-hidden rounded-xl bg-surface', className)}>
       {(title || actions) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-5 pt-4 pb-2">
           <div className="min-w-0">
-            {title && <h3 className="text-[13px] font-semibold tracking-[-0.01em] text-fg">{title}</h3>}
-            {subtitle && <p className="text-[11.5px] text-fg-muted">{subtitle}</p>}
+            {title && <h3 className="text-[13.5px] font-semibold tracking-[-0.01em] text-fg">{title}</h3>}
+            {subtitle && <p className="mt-0.5 text-[12px] text-fg-muted">{subtitle}</p>}
           </div>
-          {actions && <div className="flex items-center gap-2">{actions}</div>}
+          {actions && <div className="flex items-center gap-1.5">{actions}</div>}
         </div>
       )}
       <div className={bodyClass}>{children}</div>
@@ -160,14 +179,6 @@ export function StatTile({
   tone?: 'neutral' | 'ok' | 'warn' | 'err' | 'blue';
   onClick?: () => void;
 }) {
-  const dotProps =
-    tone === 'ok'
-      ? { active: true }
-      : tone === 'warn'
-        ? { warn: true }
-        : tone === 'err'
-          ? { danger: true }
-          : null;
   const valueTone =
     tone === 'ok'
       ? 'text-ok'
@@ -181,16 +192,11 @@ export function StatTile({
 
   const body = (
     <>
-      <div className="flex items-center justify-between gap-2">
-        <span className="font-mono text-[10.5px] font-medium uppercase tracking-[0.06em] text-fg-muted">
-          {label}
-        </span>
-        {dotProps && <StatusDot {...dotProps} />}
-      </div>
-      <div className={`mt-2 font-mono text-[22px] font-semibold leading-none tracking-[-0.03em] tabular-nums ${valueTone}`}>
+      <div className="text-[12px] font-medium text-fg-muted">{label}</div>
+      <div className={cn('mt-2 text-[24px] font-semibold leading-none tracking-[-0.03em] tabular-nums', valueTone)}>
         {value}
       </div>
-      {hint && <div className="mt-1.5 text-[11.5px] text-fg-muted">{hint}</div>}
+      {hint && <div className="mt-1.5 text-[11.5px] text-fg-faint">{hint}</div>}
     </>
   );
 
@@ -199,17 +205,13 @@ export function StatTile({
       <button
         type="button"
         onClick={onClick}
-        className="w-full rounded-[10px] border border-line bg-surface p-3.5 text-left transition-colors hover:border-line-strong hover:bg-surface-hover"
+        className="w-full rounded-xl bg-surface px-4 py-4 text-left transition-colors hover:bg-surface-hover"
       >
         {body}
       </button>
     );
   }
-  return (
-    <div className="rounded-[10px] border border-line bg-surface p-3.5">
-      {body}
-    </div>
-  );
+  return <div className="rounded-xl bg-surface px-4 py-4">{body}</div>;
 }
 
 export interface TabItem<T extends string = string> {
@@ -224,8 +226,8 @@ export function Tabs<T extends string>({
   items,
   active,
   onChange,
-  variant = 'underline',
-  className = '',
+  variant = 'pill',
+  className,
   ariaLabel = 'Tabs',
 }: {
   items: TabItem<T>[];
@@ -235,92 +237,61 @@ export function Tabs<T extends string>({
   className?: string;
   ariaLabel?: string;
 }) {
-  if (variant === 'pill') {
-    return (
-      <div
-        role="tablist"
+  return (
+    <TabsPrimitive.Root
+      value={active}
+      onValueChange={(v) => onChange(v as T)}
+      className={cn('max-w-full', className)}
+    >
+      <TabsPrimitive.List
         aria-label={ariaLabel}
-        className={`inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-[8px] border border-line bg-surface-muted p-0.5 ${className}`}
+        className={cn(
+          variant === 'pill'
+            ? 'inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-lg bg-surface p-1'
+            : 'flex max-w-full items-center gap-1 overflow-x-auto',
+        )}
       >
         {items.map((item) => {
           const isActive = item.id === active;
           const Icon = item.icon;
           return (
-            <button
+            <TabsPrimitive.Trigger
               key={item.id}
-              type="button"
-              role="tab"
-              aria-selected={isActive}
-              onClick={() => onChange(item.id)}
-              className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[6px] px-2.5 text-[12.5px] font-medium whitespace-nowrap transition-colors ${
-                isActive
-                  ? 'bg-surface text-fg border border-line'
-                  : 'border border-transparent text-fg-muted hover:text-fg'
-              }`}
+              value={item.id}
+              className={cn(
+                'inline-flex shrink-0 items-center gap-1.5 rounded-md text-[12.5px] font-medium whitespace-nowrap transition-colors outline-none',
+                variant === 'pill'
+                  ? cn(
+                      'h-7.5 px-3',
+                      isActive ? 'bg-surface-active text-fg' : 'text-fg-muted hover:text-fg',
+                    )
+                  : cn(
+                      'h-8.5 px-3',
+                      isActive ? 'bg-surface text-fg' : 'text-fg-muted hover:bg-surface-hover hover:text-fg',
+                    ),
+              )}
             >
-              {Icon && <Icon className={`h-3.5 w-3.5 shrink-0 ${isActive ? 'text-accent' : 'text-fg-faint'}`} />}
+              {Icon && <Icon className={cn('h-3.5 w-3.5 shrink-0', isActive ? 'text-fg' : 'text-fg-faint')} />}
               <span>{item.label}</span>
               {typeof item.count === 'number' && item.count > 0 && (
                 <span
-                  className={`rounded-full px-1.5 py-px font-mono text-[10px] font-semibold tabular-nums ${
+                  className={cn(
+                    'rounded-full px-1.5 py-px font-mono text-[10px] font-semibold tabular-nums',
                     item.tone === 'err'
                       ? 'bg-danger-subtle text-danger'
                       : item.tone === 'warn'
                         ? 'bg-warn-subtle text-warn'
-                        : 'bg-surface-hover text-fg-secondary'
-                  }`}
+                        : 'bg-surface-hover text-fg-secondary',
+                  )}
                 >
                   {item.count}
                 </span>
               )}
-            </button>
+            </TabsPrimitive.Trigger>
           );
         })}
-      </div>
-    );
-  }
-
-  return (
-    <div
-      role="tablist"
-      aria-label={ariaLabel}
-      className={`flex max-w-full items-center gap-1 overflow-x-auto border-b border-line ${className}`}
-    >
-      {items.map((item) => {
-        const isActive = item.id === active;
-        const Icon = item.icon;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            role="tab"
-            aria-selected={isActive}
-            onClick={() => onChange(item.id)}
-            className={`relative -mb-px inline-flex h-9 shrink-0 items-center gap-1.5 border-b-2 px-3 text-[13px] font-medium whitespace-nowrap transition-colors ${
-              isActive
-                ? 'border-fg text-fg'
-                : 'border-transparent text-fg-muted hover:border-line-strong hover:text-fg'
-            }`}
-          >
-            {Icon && <Icon className={`h-3.5 w-3.5 shrink-0 ${isActive ? 'text-fg' : 'text-fg-faint'}`} />}
-            <span>{item.label}</span>
-            {typeof item.count === 'number' && item.count > 0 && (
-              <span
-                className={`rounded-full px-1.5 py-px font-mono text-[10px] font-semibold tabular-nums ${
-                  item.tone === 'err'
-                    ? 'bg-danger-subtle text-danger'
-                    : item.tone === 'warn'
-                      ? 'bg-warn-subtle text-warn'
-                      : 'bg-surface-muted text-fg-secondary'
-                }`}
-              >
-                {item.count}
-              </span>
-            )}
-          </button>
-        );
-      })}
-    </div>
+      </TabsPrimitive.List>
+    </TabsPrimitive.Root>
   );
 }
 
@@ -329,7 +300,7 @@ export function Callout({
   title,
   children,
   action,
-  className = '',
+  className,
 }: {
   tone?: 'info' | 'ok' | 'warn' | 'danger';
   title?: React.ReactNode;
@@ -338,15 +309,15 @@ export function Callout({
   className?: string;
 }) {
   const cls = {
-    info: 'border-accent-border bg-accent-subtle text-fg-secondary',
-    ok: 'border-ok-border bg-ok-subtle text-ok',
-    warn: 'border-warn-border bg-warn-subtle text-warn',
-    danger: 'border-danger-border bg-danger-subtle text-danger',
+    info: 'bg-accent-subtle text-fg-secondary',
+    ok: 'bg-ok-subtle text-ok',
+    warn: 'bg-warn-subtle text-warn',
+    danger: 'bg-danger-subtle text-danger',
   }[tone];
   return (
-    <div className={`flex flex-wrap items-center justify-between gap-3 rounded-[8px] border px-3.5 py-2.5 text-[12.5px] ${cls} ${className}`}>
+    <div className={cn('flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 text-[12.5px]', cls, className)}>
       <div className="min-w-0 flex-1">
-        {title && <div className="font-semibold">{title}</div>}
+        {title && <div className="font-semibold text-fg">{title}</div>}
         <div className={title ? 'mt-0.5 opacity-90' : ''}>{children}</div>
       </div>
       {action && <div className="shrink-0">{action}</div>}
@@ -357,7 +328,7 @@ export function Callout({
 export function CopyField({
   value,
   label,
-  className = '',
+  className,
 }: {
   value: string;
   label?: string;
@@ -375,18 +346,14 @@ export function CopyField({
   };
   return (
     <div className={className}>
-      {label && (
-        <div className="mb-1 font-mono text-[10.5px] font-medium uppercase tracking-[0.06em] text-fg-muted">
-          {label}
-        </div>
-      )}
-      <div className="flex items-center gap-2 rounded-[6px] border border-line bg-surface-muted px-2.5 py-1.5">
+      {label && <div className="mb-1 text-[11.5px] font-medium text-fg-muted">{label}</div>}
+      <div className="flex items-center gap-2 rounded-lg bg-surface-muted px-3 py-2">
         <code className="min-w-0 flex-1 truncate font-mono text-[12px] text-fg">{value}</code>
         <button
           type="button"
           onClick={copy}
           aria-label={copied ? 'Copied' : 'Copy value'}
-          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
+          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
         >
           {copied ? <Check className="h-3.5 w-3.5 text-ok" /> : <Copy className="h-3.5 w-3.5" />}
         </button>
@@ -409,12 +376,12 @@ export function FilterBar({
   return (
     <div className="flex flex-wrap items-center gap-2">
       <div className="relative">
-        <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-fg-faint" />
+        <Search className="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-fg-faint" />
         <input
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
           placeholder={placeholder}
-          className="h-8 w-56 rounded-[6px] border border-line bg-surface pl-8 pr-3 text-[12.5px] text-fg placeholder:text-fg-faint outline-none transition-colors focus:border-line-strong"
+          className="h-8.5 w-56 rounded-lg bg-surface pl-8.5 pr-3 text-[12.5px] text-fg placeholder:text-fg-faint outline-none transition-colors focus:bg-surface-hover"
         />
       </div>
       {children}
@@ -430,13 +397,11 @@ export function ImpactList({
   heading?: string;
 }) {
   return (
-    <div className="rounded-[8px] border border-line bg-surface-muted p-3">
-      <div className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.06em] text-fg-muted">
-        {heading}
-      </div>
-      <ul className="space-y-1 text-[12px] text-fg-secondary">
+    <div className="rounded-lg bg-surface-muted p-3.5">
+      <div className="mb-2 text-[11px] font-medium text-fg-muted">{heading}</div>
+      <ul className="space-y-1.5 text-[12.5px] text-fg-secondary">
         {items.map((item, i) => (
-          <li key={i} className="flex items-center gap-2">
+          <li key={i} className="flex items-center gap-2.5">
             <StatusDot
               active={item.tone === 'ok'}
               warn={item.tone === 'warn'}
@@ -451,7 +416,7 @@ export function ImpactList({
 }
 
 export function Skeleton({ className = 'h-4 w-full' }: { className?: string }) {
-  return <div className={`animate-pulse rounded bg-surface-muted ${className}`} />;
+  return <div className={cn('animate-pulse rounded-md bg-surface-muted', className)} />;
 }
 
 export function Modal({
@@ -469,34 +434,37 @@ export function Modal({
   footer?: React.ReactNode;
   children: React.ReactNode;
 }) {
-  const titleId = useId();
-  useEffect(() => {
-    if (!open) return;
-    const h = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', h);
-    return () => window.removeEventListener('keydown', h);
-  }, [open, onClose]);
-
-  if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]" onClick={onClose}>
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        className={`flex max-h-[88vh] w-full flex-col overflow-hidden rounded-[12px] border border-line bg-surface shadow-[0_16px_48px_rgba(0,0,0,0.45)] ${wide ? 'max-w-3xl' : 'max-w-xl'}`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
-          <h3 id={titleId} className="text-[14.5px] font-semibold tracking-[-0.02em] text-fg">{title}</h3>
-          <button onClick={onClose} aria-label="Close dialog" className="rounded-[6px] p-1 text-fg-muted hover:bg-surface-hover hover:text-fg">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <div className="flex-1 overflow-y-auto p-5">{children}</div>
-        {footer && <div className="flex items-center justify-end gap-2 border-t border-line bg-surface-muted px-5 py-3">{footer}</div>}
-      </div>
-    </div>
+    <DialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[3px]" />
+        <DialogPrimitive.Content
+          aria-describedby={undefined}
+          className={cn(
+            'fixed top-1/2 left-1/2 z-50 flex max-h-[88vh] w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-2xl bg-surface shadow-[0_24px_64px_rgba(0,0,0,0.55)] outline-none',
+            wide ? 'max-w-3xl' : 'max-w-xl',
+          )}
+        >
+          <div className="flex items-center justify-between px-5 pt-4 pb-3">
+            <DialogPrimitive.Title className="text-[15px] font-semibold tracking-[-0.02em] text-fg">
+              {title}
+            </DialogPrimitive.Title>
+            <DialogPrimitive.Close
+              aria-label="Close dialog"
+              className="rounded-lg p-1.5 text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
+            >
+              <X className="h-4 w-4" />
+            </DialogPrimitive.Close>
+          </div>
+          <div className="flex-1 overflow-y-auto px-5 pb-5">{children}</div>
+          {footer && (
+            <div className="flex items-center justify-end gap-2 bg-surface-muted px-5 py-3">
+              {footer}
+            </div>
+          )}
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
   );
 }
 
@@ -513,32 +481,32 @@ export function Drawer({
   onClose: () => void;
   children: React.ReactNode;
 }) {
-  useEffect(() => {
-    if (!open) return;
-    const h = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', h);
-    return () => window.removeEventListener('keydown', h);
-  }, [open, onClose]);
-
-  if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex justify-end bg-black/45 backdrop-blur-[1px]" onClick={onClose}>
-      <div
-        className="flex h-full w-full max-w-2xl flex-col border-l border-line bg-surface shadow-[-12px_0_36px_rgba(0,0,0,0.35)]"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
-          <div>
-            <h3 className="text-[15px] font-semibold tracking-[-0.02em] text-fg">{title}</h3>
-            {subtitle && <p className="font-mono text-[11.5px] text-fg-muted">{subtitle}</p>}
+    <DialogPrimitive.Root open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
+      <DialogPrimitive.Portal>
+        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px]" />
+        <DialogPrimitive.Content
+          aria-describedby={undefined}
+          className="fixed inset-y-0 right-0 z-50 flex h-full w-full max-w-2xl flex-col bg-surface shadow-[-16px_0_48px_rgba(0,0,0,0.45)] outline-none"
+        >
+          <div className="flex items-center justify-between px-5 py-4">
+            <div>
+              <DialogPrimitive.Title className="text-[15px] font-semibold tracking-[-0.02em] text-fg">
+                {title}
+              </DialogPrimitive.Title>
+              {subtitle && <p className="font-mono text-[11.5px] text-fg-muted">{subtitle}</p>}
+            </div>
+            <DialogPrimitive.Close
+              aria-label="Close drawer"
+              className="rounded-lg p-1.5 text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
+            >
+              <X className="h-4 w-4" />
+            </DialogPrimitive.Close>
           </div>
-          <button onClick={onClose} aria-label="Close drawer" className="rounded-[6px] p-1.5 text-fg-muted hover:bg-surface-hover hover:text-fg">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <div className="flex-1 overflow-y-auto p-5">{children}</div>
-      </div>
-    </div>
+          <div className="flex-1 overflow-y-auto px-5 pb-5">{children}</div>
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
   );
 }
 
@@ -554,8 +522,8 @@ export function EmptyState({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center px-6 py-12 text-center">
-      <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-[10px] border border-line bg-surface-muted text-fg-muted">
+    <div className="flex flex-col items-center justify-center px-6 py-10 text-center">
+      <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-xl bg-surface-muted text-fg-muted">
         {icon}
       </div>
       <div className="text-[13.5px] font-semibold text-fg">{title}</div>
@@ -609,13 +577,13 @@ export function ConfirmDialog({
 
 export function TableSkeleton({ rows = 5, cols = 4 }: { rows?: number; cols?: number }) {
   return (
-    <div className="animate-pulse divide-y divide-line px-4">
+    <div className="animate-pulse space-y-2 p-4">
       {Array.from({ length: rows }).map((_, r) => (
-        <div key={r} className="flex items-center gap-4 py-3">
+        <div key={r} className="flex items-center gap-4 py-2">
           {Array.from({ length: cols }).map((__, c) => (
             <div
               key={c}
-              className={`h-3 rounded bg-surface-muted ${c === 0 ? 'w-1/4' : 'flex-1'}`}
+              className={cn('h-3 rounded bg-surface-muted', c === 0 ? 'w-1/4' : 'flex-1')}
             />
           ))}
         </div>
@@ -625,23 +593,7 @@ export function TableSkeleton({ rows = 5, cols = 4 }: { rows?: number; cols?: nu
 }
 
 export function ToastStack({ items }: { items: ToastItem[] }) {
-  return (
-    <div className="fixed right-5 bottom-5 z-[80] flex flex-col gap-2">
-      {items.map((t) => (
-        <div
-          key={t.id}
-          role={t.kind === 'err' ? 'alert' : 'status'}
-          className={`max-w-sm rounded-[8px] border px-3.5 py-2.5 text-[13px] font-medium shadow-[0_8px_24px_rgba(0,0,0,0.3)] ${
-            t.kind === 'err'
-              ? 'border-danger-border bg-danger-subtle text-danger'
-              : t.kind === 'warn'
-                ? 'border-warn-border bg-warn-subtle text-warn'
-                : 'border-line-strong bg-surface text-fg'
-          }`}
-        >
-          {t.message}
-        </div>
-      ))}
-    </div>
-  );
+  // Kept for backwards compatibility; App.tsx uses Sonner's <Toaster />.
+  if (items.length === 0) return null;
+  return null;
 }

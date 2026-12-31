@@ -33,18 +33,16 @@ export function ResourcesHub({
   const currentMeta = RESOURCE_TABS.find((t) => t.id === activeTab) ?? RESOURCE_TABS[0];
 
   return (
-    <div className="space-y-4">
-      <div className="-mx-4 border-b border-line bg-canvas/80 px-4 backdrop-blur-sm md:-mx-6 md:px-6">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
-          <p className="text-[12px] text-fg-muted">{currentMeta.description}</p>
-        </div>
+    <div className="space-y-5">
+      <div className="space-y-2.5">
         <Tabs
           items={tabItems}
           active={currentMeta.id}
           onChange={onJump}
+          variant="pill"
           ariaLabel="Infrastructure resources"
-          className="border-b-0"
         />
+        <p className="text-[12.5px] text-fg-muted">{currentMeta.description}</p>
       </div>
 
       <React.Suspense
