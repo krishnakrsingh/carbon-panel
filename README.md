@@ -34,19 +34,26 @@ Carbon gives your agent a real Ubuntu server through **one MCP endpoint**, backe
 
 ## How It Works
 
-Every agent request flows through a **4-stage guardrail pipeline** inside one Rust binary before touching your host — and privileged actions block in-turn until you approve them in the web console.
+Every MCP call passes through four checks inside one Rust binary before touching the host:
 
-<p align="center">
-  <img src="docs/assets/architecture.svg" alt="Carbon MCP Control Plane Architecture and Guardrail Pipeline" width="100%" />
-</p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg" />
+  <img src="docs/assets/architecture-light.svg" alt="Carbon MCP request and guardrail architecture" width="100%" />
+</picture>
 
-### Golden Path: `launch_app` & Composite Undo
+### Golden Path (`launch_app`)
 
-When an agent deploys a repo, Carbon wires an isolated `carbon-apps` Docker network, mounts the engine-specific database volume, injects a `0600` `.env`, publishes Nginx + TLS, sets up a daily DB backup policy, and writes **one composite undo record** so `undo_change` replays everything in reverse.
+When an agent launches a repo, Carbon creates a single composite undo record alongside the deploy:
 
-<p align="center">
-  <img src="docs/assets/launch-flow.svg" alt="Carbon launch_app Golden Path and Composite Undo Flow" width="100%" />
-</p>
+| Step | Action | Reverted by `undo_change` |
+| --- | --- | --- |
+| 1 | `detect_repo_url` — clone, detect stack and port | — |
+| 2 | Ensure shared Docker bridge network (`carbon-apps`) | — |
+| 3 | Start loopback-bound DB with engine volume path | Removes DB container & volume |
+| 4 | Write `0600` `.env` with DB hostname, build & run app on `carbon-apps` | Removes app container & pipeline |
+| 5 | Publish Nginx vhost + Let's Encrypt TLS | Removes Nginx site |
+| 6 | Register daily DB backup policy (use `restore_db_backup` for data) | Removes backup policy |
 
 ### What Makes Carbon Different
 
