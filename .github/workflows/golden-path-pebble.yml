@@ -1,0 +1,85 @@
+name: Golden path (Docker + Nginx + Pebble ACME)
+
+# Full end-to-end golden path on a GitHub-hosted Linux runner with NO cloud
+# token and NO public VPS: real Docker containers, real Nginx, and Let's
+# Encrypt's Pebble ACME test CA validating a genuine HTTP-01 challenge against
+# the host Nginx. This is the cheap, repeatable equivalent of the nightly VPS
+# run and is what lets us accumulate green runs without Hetzner.
+#
+# It runs the same scripts/vps_golden_path.py used on WSL/real VPS:
+# launch_app (clone -> build -> Postgres -> Nginx -> ACME TLS -> backup policy
+# -> undo snapshot) -> HTTPS verify -> DB reachability -> backup -> mutate ->
+# restore -> undo_change rollback.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 4 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: golden-path-pebble
+  cancel-in-progress: false
+
+jobs:
+  pebble-golden-path:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node + build embedded UI
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: carbon-ui/package-lock.json
+
+      - name: Install UI dependencies and build
+        run: |
+          npm --prefix carbon-ui ci
+          npm --prefix carbon-ui run build
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: carbon-server
+
+      - name: Build Carbon (debug, embedded UI)
+        run: cargo build --locked --manifest-path carbon-server/Cargo.toml --bin carbon
+
+      - name: Ensure Nginx is present (Docker is preinstalled on runners)
+        run: |
+          set -euo pipefail
+          if ! command -v nginx >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx
+          fi
+          nginx -v
+          docker version --format '{{.Server.Version}}'
+          sudo systemctl start docker || true
+          sudo systemctl start nginx || true
+
+      - name: Run full golden path with Pebble ACME
+        run: |
+          set -euo pipefail
+          # The validator requires root (it manages Docker/Nginx and temp state).
+          # --keep-log preserves the server log for the failure artifact.
+          sudo -E env "PATH=$PATH" python3 scripts/vps_golden_path.py \
+            --binary "$GITHUB_WORKSPACE/carbon-server/target/debug/carbon" \
+            --local --pebble --keep-log
+
+      - name: Upload Carbon server log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pebble-golden-server-log
+          if-no-files-found: ignore
+          path: /tmp/carbon-vps-golden-*/server.log

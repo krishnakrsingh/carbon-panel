@@ -285,6 +285,9 @@ pub async fn list_undo() -> impl IntoResponse {
                 "created_epoch": u.created_epoch,
                 "prev_bytes_len": u.prev_bytes_len,
                 "steps_count": u.steps.len(),
+                // Full step descriptors so the UI can preview exactly what a
+                // rollback will do (variants carry only paths/ids/names/modes).
+                "steps": u.steps,
             })
         })
         .collect();

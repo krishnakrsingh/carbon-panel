@@ -580,6 +580,27 @@ def main() -> int:
         check(launch.get("backup_policy_id"), "daily backup policy scheduled")
         check(undo_id, "composite undo snapshot recorded")
 
+        # Operator-console REST contract used by the Recovery Center and the
+        # global approval modal (session cookie, not the MCP bearer token).
+        with opener.open(f"{base}/api/mcp/undo", timeout=15) as resp:
+            undo_rest = json.loads(resp.read().decode())
+        check(isinstance(undo_rest, list), "GET /api/mcp/undo returns a list")
+        launch_undo = next((u for u in undo_rest if u.get("id") == undo_id), None)
+        check(launch_undo is not None, "launch undo snapshot visible to operator REST API")
+        if launch_undo is not None:
+            n_steps = int(launch_undo.get("steps_count") or 0)
+            check(n_steps >= 4, f"launch undo records composite steps ({n_steps})")
+            steps = launch_undo.get("steps") or []
+            check(
+                isinstance(steps, list)
+                and len(steps) == n_steps
+                and all(isinstance(s, dict) and s.get("type") for s in steps),
+                "undo list includes full typed step descriptors for the Recovery UI",
+            )
+        with opener.open(f"{base}/api/mcp/approvals", timeout=15) as resp:
+            approvals_rest = json.loads(resp.read().decode())
+        check(isinstance(approvals_rest, list), "GET /api/mcp/approvals returns a list")
+
         print("[5/7] verify app over nginx + DB reachable on shared network")
         # nginx reload is asynchronous; retry briefly so a worker swap cannot
         # race the first request (especially in local HTTP-only mode).
