@@ -282,6 +282,37 @@ where
     }
 }
 
+/// Short content fingerprint for approval details. The full approval digest
+/// still binds every byte of the request; this lets the operator see *which*
+/// payload is being approved without printing secrets.
+pub(super) fn short_hash(input: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(input.as_bytes());
+    hex::encode(&h.finalize()[..8])
+}
+
+/// Success payload of an MCP tool handler (None when the handler returned an
+/// error). Used by tools that record undo snapshots from handler results
+/// (e.g. trash ids or pre-restore database snapshot names).
+pub(super) fn result_json(result: &CallToolResult) -> Option<&serde_json::Value> {
+    if result.is_error == Some(true) {
+        None
+    } else {
+        result.structured_content.as_ref()
+    }
+}
+
+/// Add an `undo_id` field to a successful structured tool result.
+pub(super) fn attach_undo(mut result: CallToolResult, undo_id: Option<String>) -> CallToolResult {
+    if let (Some(id), Some(serde_json::Value::Object(map))) =
+        (undo_id, result.structured_content.as_mut())
+    {
+        map.insert("undo_id".to_string(), serde_json::Value::String(id));
+    }
+    result
+}
+
 /// The scope required to *see* and *call* each tool. `None` means any
 /// authenticated token. Read-only tools fall through to `read`.
 pub(super) fn required_scope(tool: &str) -> Option<&'static str> {
@@ -334,13 +365,19 @@ pub(super) fn required_scope(tool: &str) -> Option<&'static str> {
         | "append_runbook_note"
         | "undo_change"
         | "set_stack_env"
-        | "publish_stack_site" => "deploy",
+        | "publish_stack_site"
+        | "publish_app"
+        | "rollback_deploy" => "deploy",
         // Guarded shell & async jobs.
         "run_command" | "start_job" | "kill_job" | "batch_exec" => "exec",
         // Host-level hazards.
-        "system_power" | "signal_process" | "apply_firewall_rule" | "ban_ip" | "unban_ip" => {
-            "admin"
-        }
+        "system_power"
+        | "signal_process"
+        | "apply_firewall_rule"
+        | "ban_ip"
+        | "unban_ip"
+        | "set_exposure_mode"
+        | "tunnel_bootstrap" => "admin",
         // Identity & toolset discovery: any authenticated token.
         "whoami" | "list_toolsets" => return None,
         // Everything else is a read.

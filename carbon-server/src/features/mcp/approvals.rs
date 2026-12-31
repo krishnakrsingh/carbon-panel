@@ -187,7 +187,10 @@ impl ApprovalStore {
                 a.decided_epoch = now;
                 if approve {
                     a.expires_epoch = now + PASS_TTL_SECS;
-                    if allow_15m {
+                    // Broad 15-minute argument-independent grants are only
+                    // honoured for lower-impact tools; high-impact tools always
+                    // require re-approval of the exact call.
+                    if allow_15m && tool_grant_allowed(&a.tool) {
                         granted = Some((a.token_id.clone(), a.tool.clone()));
                     }
                 }
@@ -237,6 +240,63 @@ pub struct Approval {
     pub status: String,
     #[serde(default)]
     pub decided_epoch: u64,
+    /// True when `detail` was shortened for display; the digest still binds
+    /// the full untruncated detail and `detail_len` records its length.
+    #[serde(default)]
+    pub detail_truncated: bool,
+    #[serde(default)]
+    pub detail_len: usize,
+}
+
+/// Maximum characters of approval detail shown/retained for operator review.
+pub const MAX_DETAIL_DISPLAY: usize = 2000;
+
+/// High-impact tools that may never use the argument-independent 15-minute
+/// approval grant (`approve15m`): each call must be approved individually.
+const NO_LONG_GRANT: &[&str] = &[
+    "run_command",
+    "start_job",
+    "batch_exec",
+    "compose_up",
+    "create_container",
+    "create_deploy_pipeline",
+    "launch_app",
+    "export_migration_bundle",
+    "tunnel_bootstrap",
+    "save_tunnel_config",
+    "system_power",
+    "signal_process",
+    "apply_firewall_rule",
+    "ban_ip",
+    "unban_ip",
+    "write_file",
+    "patch_file",
+    "delete_path",
+    "bulk_delete",
+    "chmod_path",
+    "extract_archive",
+    "compress_paths",
+    "drop_database",
+    "drop_db_user",
+    "restore_db_backup",
+    "create_backup",
+    "create_backup_policy",
+    "create_cron_job",
+    "run_cron_job",
+    "delete_cron_job",
+    "set_stack_env",
+    "publish_tunnel_route",
+    "delete_tunnel_route",
+    "delete_stack",
+    "prune_images",
+    "delete_image",
+    "delete_volume",
+    "delete_network",
+    "apply_ssh_hardening",
+];
+
+pub fn tool_grant_allowed(tool: &str) -> bool {
+    !NO_LONG_GRANT.contains(&tool)
 }
 
 fn approvals_path() -> std::path::PathBuf {
@@ -352,8 +412,17 @@ fn gate_with_lock(
             return Ok(GateOutcome::NeedsApproval(a.id.clone()));
         }
 
-        // 3) Create a new pending request.
-        let truncated_detail: String = detail.chars().take(300).collect();
+        // 3) Create a new pending request. The digest binds the full detail;
+        // only the display copy is bounded, and truncation is flagged.
+        let detail_len = detail.chars().count();
+        let detail_truncated = detail_len > MAX_DETAIL_DISPLAY;
+        let truncated_detail: String = if detail_truncated {
+            let mut head: String = detail.chars().take(MAX_DETAIL_DISPLAY).collect();
+            head.push_str("… [truncated for display; full detail is bound by the digest]");
+            head
+        } else {
+            detail.to_string()
+        };
         let approval = Approval {
             id: crate::features::identity::auth::random_hex(8),
             token_id: token_id.to_string(),
@@ -365,6 +434,8 @@ fn gate_with_lock(
             expires_epoch: now + APPROVAL_TTL_SECS,
             status: "pending".to_string(),
             decided_epoch: 0,
+            detail_truncated,
+            detail_len,
         };
         let id = approval.id.clone();
         list.push(approval);
@@ -479,6 +550,39 @@ mod tests {
         );
         assert!(matches!(later, GateOutcome::NeedsApproval(ref nid) if *nid != id));
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn long_details_flag_truncation_but_digest_binds_full_text() {
+        let path = tmp_path("trunc");
+        let _ = fs::remove_file(&path);
+        let long_a = format!("run {}", "a".repeat(MAX_DETAIL_DISPLAY + 50));
+        let long_b = format!("run {}", "a".repeat(MAX_DETAIL_DISPLAY + 60));
+        let GateOutcome::NeedsApproval(id) =
+            gate_with(&path, "t1", "agent", true, "run_command", &long_a, 1000)
+        else {
+            panic!("expected NeedsApproval");
+        };
+        let list = load_from(&path).unwrap();
+        let a = list.iter().find(|x| x.id == id).unwrap();
+        assert!(a.detail_truncated);
+        assert_eq!(a.detail_len, long_a.chars().count());
+        // Different tail changes the digest and needs a separate approval.
+        let GateOutcome::NeedsApproval(other) =
+            gate_with(&path, "t1", "agent", true, "run_command", &long_b, 1001)
+        else {
+            panic!("expected NeedsApproval");
+        };
+        assert_ne!(id, other);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn high_impact_tools_never_get_argument_independent_grants() {
+        assert!(!tool_grant_allowed("run_command"));
+        assert!(!tool_grant_allowed("launch_app"));
+        assert!(!tool_grant_allowed("batch_exec"));
+        assert!(tool_grant_allowed("pull_image"));
     }
 
     #[test]

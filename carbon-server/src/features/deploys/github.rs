@@ -14,6 +14,7 @@ use crate::core::time::now_secs;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GitHubConfig {
+    #[serde(with = "crate::core::secrets::sealed_string")]
     pub access_token: String,
     pub username: String,
     #[serde(default)]

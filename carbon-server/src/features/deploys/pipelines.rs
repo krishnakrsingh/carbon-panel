@@ -309,6 +309,7 @@ pub struct DeployPipeline {
     pub repo_url: String,
     pub branch: String,
     pub compose_file: String,
+    #[serde(default)]
     pub webhook_secret: String,
     #[serde(default)]
     pub target_type: String,
@@ -453,7 +454,18 @@ pub fn verify_github_signature(secret: &str, payload: &[u8], header_sig: &str) -
 }
 
 pub fn load_pipelines() -> Vec<DeployPipeline> {
-    crate::store::state_db::load("deploys", &deploys_path()).unwrap_or_default()
+    // Secrets (`webhook_secret`, `env_vars`) are encrypted in the stored JSON
+    // and decrypted only in memory: API responses go through `redacted_pipeline`.
+    let Some(mut raw) =
+        crate::store::state_db::load::<serde_json::Value>("deploys", &deploys_path())
+    else {
+        return Vec::new();
+    };
+    crate::core::secrets::open_json_paths(
+        &mut raw,
+        crate::core::secrets::secret_json_pointers("deploys"),
+    );
+    serde_json::from_value(raw).unwrap_or_default()
 }
 
 /// Serializes load-modify-save cycles for pipeline results. Concurrent
@@ -477,7 +489,13 @@ pub(super) fn persist_pipeline_result(updated: &DeployPipeline) {
 }
 
 pub(super) fn save_pipelines(list: &[DeployPipeline]) -> Result<(), String> {
-    crate::store::state_db::save("deploys", &deploys_path(), &list.to_vec())
+    let mut raw = serde_json::to_value(list).map_err(|e| e.to_string())?;
+    crate::core::secrets::seal_json_paths(
+        &mut raw,
+        crate::core::secrets::secret_json_pointers("deploys"),
+    );
+    let bytes = serde_json::to_vec_pretty(&raw).map_err(|e| e.to_string())?;
+    crate::store::state_db::save_encoded("deploys", &deploys_path(), &bytes)
 }
 
 /// Per-pipeline env file, kept *outside* the checkout: writing `.env` into
@@ -613,7 +631,8 @@ pub use super::pipelines_handlers::{
 #[cfg(test)]
 use super::pipelines_handlers::{merge_preserving_env_values, valid_relative_deploy_path};
 pub use super::pipelines_preview::{
-    detect_deploy, detect_repo_url, rollback_by_id, rollback_deploy, upsert_preview, webhook_deploy,
+    detect_deploy, detect_repo_url, rollback_by_id, rollback_deploy, upsert_preview,
+    validate_git_branch, validate_repo_url, webhook_deploy,
 };
 
 #[cfg(test)]

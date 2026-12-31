@@ -21,8 +21,36 @@ fn mysql_escape_single(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\'', "\\'")
 }
 
+#[cfg(test)]
+mod tests {
+    use super::valid_redis_credential;
+
+    #[test]
+    fn redis_credentials_reject_acl_injection() {
+        assert!(valid_redis_credential("StrongPass123"));
+        assert!(valid_redis_credential("p@ss-word_1.2+3=4"));
+        assert!(!valid_redis_credential("pw on +@all"));
+        assert!(!valid_redis_credential(
+            "pw\nACL SETUSER evil on >x +@all ~*"
+        ));
+        assert!(!valid_redis_credential(""));
+        assert!(!valid_redis_credential(&"a".repeat(129)));
+    }
+}
+
 fn pg_escape_single(s: &str) -> String {
     s.replace('\'', "''")
+}
+
+/// Redis ACL lines are newline/space delimited and fed over stdin; a password
+/// or username containing whitespace/control characters could inject extra
+/// ACL commands (`ACL SETUSER attacker on >x +@all ~*`).
+fn valid_redis_credential(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@' | '#' | '%' | '+' | '=')
+        })
 }
 
 // ---------- User & Role CRUD (DB-02) ----------
@@ -174,6 +202,12 @@ pub async fn create_user(
     if generated.len() < 8 {
         return crate::core::error::CarbonError::bad_request(
             "password must be at least 8 characters",
+        )
+        .into_response();
+    }
+    if info.engine == "Redis" && !valid_redis_credential(&generated) {
+        return crate::core::error::CarbonError::bad_request(
+            "Redis passwords may only contain letters, digits, and - _ . @ # % + = (max 128 chars)",
         )
         .into_response();
     }
@@ -332,6 +366,18 @@ pub async fn rotate_user_password(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| generate_db_password(24));
+    if new_pw.len() < 8 {
+        return crate::core::error::CarbonError::bad_request(
+            "password must be at least 8 characters",
+        )
+        .into_response();
+    }
+    if info.engine == "Redis" && !valid_redis_credential(&new_pw) {
+        return crate::core::error::CarbonError::bad_request(
+            "Redis passwords may only contain letters, digits, and - _ . @ # % + = (max 128 chars)",
+        )
+        .into_response();
+    }
     let user = pg_user(&info);
     let (owned, stdin_payload): (Vec<String>, Option<Vec<u8>>) = match info.engine.as_str() {
         "PostgreSQL" => {

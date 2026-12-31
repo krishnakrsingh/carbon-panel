@@ -49,9 +49,14 @@ carbon mcp-token revoke --id <id>
 | `CARBON_MCP_EXEC_MAX_OUTPUT` | `1048576` | Captured bytes per stream. |
 | `CARBON_MCP_EXEC_CONCURRENCY` | `4` | Concurrent shell commands. |
 | `CARBON_MCP_RATE_LIMIT` | `120` | Requests/minute per token (0 disables). |
+| `CARBON_SECRET_KEY` | generated file `<config-dir>/secret.key` (`0600`) | 64-hex key used to seal stored secrets (deploy env vars, Cloudflare/GitHub/tunnel credentials, webhooks) with XChaCha20-Poly1305. |
 | `CARBON_ALLOW_NON_UBUNTU` | unset | Set `1` to install on other Debian-family hosts. |
 
 Systemd environment file: `/etc/carbon-panel/carbon.env`.
+
+`CARBON_ALLOW_LOCAL_REPO_HOSTS=1` is a **test-only** escape hatch that lets the WSL golden-path runner clone its loopback fixture repo (`https://127.0.0.1:<port>`); never set it in production.
+
+**Secret-key operations:** back up `<config-dir>/secret.key` (or set `CARBON_SECRET_KEY` in `carbon.env`) together with `/etc/carbon-panel` and the state database. Stored secret fields are `enc:v1:` sealed; restoring state onto a new host without the same key makes those fields unreadable (startup migration only seals legacy plaintext and does not recover a wrong key). Rotating the key is manual: unseal with the old key, write the new key, restart/rewrite state (no automatic rotation ceremony yet).
 
 ## Pairing an agent
 

@@ -4,5 +4,6 @@
 pub mod error;
 pub mod exec;
 pub mod log;
+pub mod secrets;
 pub mod time;
 pub mod validate;

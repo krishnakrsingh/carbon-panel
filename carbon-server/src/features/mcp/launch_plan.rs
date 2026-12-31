@@ -270,6 +270,7 @@ pub fn build_launch_plan(
     if !repo.starts_with("https://") && !repo.starts_with("git@") {
         return Err("repo_url must be https://, git@, or GitHub shorthand owner/repo".to_string());
     }
+    crate::features::deploys::pipelines::validate_repo_url(&repo)?;
     let gh_connected = crate::features::deploys::github::load_github_config().is_some();
     let cf_cfg = crate::features::edge::tunnel::load_cf_config();
     let name = derive_app_name(input.name.as_deref(), &repo);
@@ -309,6 +310,7 @@ pub fn build_launch_plan(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("main");
+    crate::features::deploys::pipelines::validate_git_branch(branch)?;
     let db_name = db_spec.as_ref().map(|_| db_name_for_app(&name));
     let domain_in_cf = domain
         .as_deref()

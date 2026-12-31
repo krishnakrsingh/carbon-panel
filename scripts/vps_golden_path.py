@@ -252,6 +252,9 @@ def main() -> int:
         CARBON_DATA_DIR=str(data),
         CARBON_MCP_WORKSPACE=str(workspace),
     )
+    if args.local:
+        # Fixture repo is served on https://127.0.0.1:<port> in local mode.
+        env["CARBON_ALLOW_LOCAL_REPO_HOSTS"] = "1"
 
     proc = None
     log_file = None

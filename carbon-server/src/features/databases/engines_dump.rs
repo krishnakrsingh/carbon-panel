@@ -248,7 +248,9 @@ pub async fn restore_database_from_bytes(
         owned = vec![
             "sh".into(),
             "-c".into(),
-            format!("{prefix}{MYSQL_PW_SNIPPET} \"$1\""),
+            format!(
+                "{MYSQL_PW_SNIPPET} -e \"CREATE DATABASE IF NOT EXISTS $1\" >/dev/null 2>&1 || true; {prefix}{MYSQL_PW_SNIPPET} \"$1\""
+            ),
             "sh".into(),
             name.to_string(),
         ];

@@ -103,6 +103,59 @@ pub fn is_protected_canonical(p: &Path) -> bool {
         || is_protected_str(&normalize_for_protected(&p.to_string_lossy()))
 }
 
+/// Read-side deny-list (`Phase 2` security audit): secret-bearing host files,
+/// the panel state directory (tokens, secret key, undo snapshots, audit log),
+/// backup archives, and virtual filesystems may not be read, searched,
+/// downloaded, or archived through the file API.
+const READ_PROTECTED_PREFIX: &[&str] = &[
+    "/proc",
+    "/sys",
+    "/dev",
+    "/etc/ssl/private",
+    "/etc/letsencrypt",
+    "/root/.ssh",
+    "/root/.aws",
+    "/root/.gnupg",
+    "/root/.docker",
+    "/root/.kube",
+];
+
+const READ_PROTECTED_EXACT: &[&str] = &[
+    "/etc/shadow",
+    "/etc/gshadow",
+    "/etc/sudoers",
+    "/root/.netrc",
+    "/root/.bash_history",
+    "/root/.mysql_history",
+    "/root/.psql_history",
+];
+
+fn is_read_protected_str(trimmed: &str) -> bool {
+    if READ_PROTECTED_EXACT.contains(&trimmed) {
+        return true;
+    }
+    if READ_PROTECTED_PREFIX
+        .iter()
+        .any(|root| path_is_or_under(trimmed, root))
+    {
+        return true;
+    }
+    let cfg_dir = crate::platform::paths::config_dir();
+    let cfg_trimmed = normalize_for_protected(&cfg_dir.to_string_lossy());
+    if cfg_trimmed != "/" && path_is_or_under(trimmed, &cfg_trimmed) {
+        return true;
+    }
+    let backups = crate::platform::paths::data_dir().join("backups");
+    let backups_trimmed = normalize_for_protected(&backups.to_string_lossy());
+    backups_trimmed != "/" && path_is_or_under(trimmed, &backups_trimmed)
+}
+
+pub fn is_read_protected(p: &Path) -> bool {
+    let canonical = canonical_or_parent(p);
+    is_read_protected_str(&normalize_for_protected(&canonical.to_string_lossy()))
+        || is_read_protected_str(&normalize_for_protected(&p.to_string_lossy()))
+}
+
 /// Refuse archives with absolute/`..` entry names or link entries (zip/tar
 /// slip). Pure name check shared by both formats.
 pub fn archive_names_safe(names: &[String]) -> bool {
@@ -122,42 +175,41 @@ pub fn tar_listing_has_links(verbose_listing: &str) -> bool {
 /// listing tools without extracting anything.
 pub(super) fn validate_archive_before_extract(src: &str, is_zip: bool) -> Result<(), String> {
     if is_zip {
-        let out = Command::new("zipinfo")
-            .args(["-1", src])
+        // Fail closed: use the authoritative listing tools only (no fragile
+        // stdout reformatting fallback) and require both to succeed.
+        let names_out = Command::new("unzip")
+            .args(["-Z1", src])
             .output()
-            .or_else(|_| {
-                Command::new("unzip").args(["-l", src]).output().map(|o| {
-                    // `unzip -l` column 4+ is the filename; header/footer filtered by age of format.
-                    let text = String::from_utf8_lossy(&o.stdout).to_string();
-                    let names: Vec<String> = text
-                        .lines()
-                        .skip(3)
-                        .filter(|l| !l.starts_with("---") && !l.contains("files"))
-                        .filter_map(|l| {
-                            let mut parts = l.splitn(4, char::is_whitespace);
-                            parts
-                                .nth(3)
-                                .map(|s| s.trim().to_string())
-                                .filter(|s| !s.is_empty())
-                        })
-                        .collect();
-                    std::process::Output {
-                        status: o.status,
-                        stdout: names.join("\n").into_bytes(),
-                        stderr: o.stderr,
-                    }
-                })
-            });
-        let out = out.map_err(|e| format!("cannot list zip archive: {e}"))?;
-        if !out.status.success() {
+            .map_err(|e| format!("cannot list zip archive (is unzip installed?): {e}"))?;
+        if !names_out.status.success() {
             return Err("archive is not a readable zip".to_string());
         }
-        let names: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        let names: Vec<String> = String::from_utf8_lossy(&names_out.stdout)
             .lines()
-            .map(|s| s.to_string())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
             .collect();
+        if names.len() > 10_000 {
+            return Err("archive has too many entries (max 10000)".to_string());
+        }
         if !archive_names_safe(&names) {
             return Err("archive contains unsafe paths; refusing to extract".to_string());
+        }
+        // `zipinfo` (short form) prints permission strings; symlink entries
+        // start with `l`. A missing/failed zipinfo means we cannot prove the
+        // archive is link-free, so refuse it.
+        let verbose = Command::new("zipinfo")
+            .arg(src)
+            .output()
+            .map_err(|e| format!("cannot inspect zip entries (is zipinfo installed?): {e}"))?;
+        if !verbose.status.success() {
+            return Err("archive is not a readable zip".to_string());
+        }
+        if String::from_utf8_lossy(&verbose.stdout)
+            .lines()
+            .any(|l| l.starts_with('l'))
+        {
+            return Err("archive contains symlink entries; refusing to extract".to_string());
         }
         Ok(())
     } else {

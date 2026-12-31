@@ -136,11 +136,17 @@ pub fn load<T: DeserializeOwned>(name: &str, json_path: &Path) -> Option<T> {
 /// JSON mirror for rollback/tooling compatibility during the transition.
 pub fn save<T: Serialize>(name: &str, json_path: &Path, value: &T) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
-    db_put(name, &bytes)?;
+    save_encoded(name, json_path, &bytes)
+}
+
+/// Persist already-serialized registry bytes (used by the secrets-at-rest
+/// migration, which transforms raw JSON in place without a typed schema).
+pub fn save_encoded(name: &str, json_path: &Path, bytes: &[u8]) -> Result<(), String> {
+    db_put(name, bytes)?;
     if let Some(parent) = json_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Err(e) = crate::platform::paths::atomic_write(json_path, &bytes) {
+    if let Err(e) = crate::platform::paths::atomic_write(json_path, bytes) {
         crate::core::log::event(
             "warn",
             "state-db",

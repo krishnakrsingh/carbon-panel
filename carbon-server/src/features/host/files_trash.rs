@@ -107,24 +107,37 @@ pub async fn list_trash() -> impl IntoResponse {
     Json(serde_json::json!({ "items": load_trash() }))
 }
 
-pub async fn restore_trash(
-    axum::extract::Path(id): axum::extract::Path<String>,
-) -> impl IntoResponse {
-    if !safe_trash_id(&id) {
-        return crate::core::error::CarbonError::bad_request("invalid trash id").into_response();
+/// Restore a recycle-bin item back to its original path. Shared by the REST
+/// handler and the MCP undo engine (`UndoStep::RestoreTrashItem`).
+pub(crate) async fn restore_item_by_id(id: &str) -> Result<String, (StatusCode, String)> {
+    if !safe_trash_id(id) {
+        return Err((StatusCode::BAD_REQUEST, "invalid trash id".into()));
     }
     let mut items = load_trash();
     let Some(pos) = items.iter().position(|i| i.id == id) else {
-        return crate::core::error::CarbonError::not_found("trash item not found").into_response();
+        return Err((StatusCode::NOT_FOUND, "trash item not found".into()));
     };
     let item = items[pos].clone();
     let src = trash_dir().join(&item.stored_name);
     let dest = PathBuf::from(&item.original_path);
+    if crate::features::host::files::is_protected_canonical(&dest)
+        || !crate::features::host::files::is_safe_path(&dest)
+    {
+        return Err((StatusCode::FORBIDDEN, "protected restore target".into()));
+    }
     if !src.exists() {
         items.remove(pos);
         let _ = save_trash(&items);
-        return crate::core::error::CarbonError::not_found("stored trash file no longer exists")
-            .into_response();
+        return Err((
+            StatusCode::NOT_FOUND,
+            "stored trash file no longer exists".into(),
+        ));
+    }
+    if dest.exists() {
+        return Err((
+            StatusCode::CONFLICT,
+            format!("restore target already exists: {}", item.original_path),
+        ));
     }
     if let Some(parent) = dest.parent() {
         let _ = tokio::fs::create_dir_all(parent).await;
@@ -148,10 +161,18 @@ pub async fn restore_trash(
                 &format!("restored {}", item.original_path),
                 "ok",
             );
-            Json(serde_json::json!({ "status": "restored", "path": item.original_path }))
-                .into_response()
+            Ok(item.original_path)
         }
-        Err(e) => crate::core::error::CarbonError::internal(e).into_response(),
+        Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e)),
+    }
+}
+
+pub async fn restore_trash(
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> impl IntoResponse {
+    match restore_item_by_id(&id).await {
+        Ok(path) => Json(serde_json::json!({ "status": "restored", "path": path })).into_response(),
+        Err((code, msg)) => crate::core::error::CarbonError::new(code, msg).into_response(),
     }
 }
 

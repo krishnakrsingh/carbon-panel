@@ -38,8 +38,9 @@ pub struct GitHubAppConfig {
     pub name: String,
     #[serde(default)]
     pub html_url: String,
+    #[serde(with = "crate::core::secrets::sealed_string")]
     pub pem: String,
-    #[serde(default)]
+    #[serde(default, with = "crate::core::secrets::sealed_string")]
     pub webhook_secret: String,
     #[serde(default)]
     pub client_id: String,

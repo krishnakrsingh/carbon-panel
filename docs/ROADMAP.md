@@ -46,13 +46,19 @@ Outcome: a compromised or hallucinating agent cannot trivially destroy the host,
   - [x] Extended deny-list with tests (device-node writes, recursive chmod/chown on system dirs, setuid/setgid on absolute paths, sudoers/ld.so.preload/auth-file writes, mass-kill variants).
   - [ ] Optional container/namespace sandbox mode (`CARBON_MCP_EXEC_SANDBOX=container`).
 - [ ] **Real undo:** snapshot container definition + named volumes + DB dump + nginx config before mutating deploy/DB/site operations; restore verified by an automated test.
-- [ ] **Secrets at rest:** encrypt stored deploy/DB/Cloudflare/OAuth credentials with a key derived from an operator passphrase or key file; document rotation.
-- [ ] **Approval hardening:**
-  - [x] Approvals bound to token + tool + payload digest + expiry; single-use 10-minute pass.
+  - [x] File writes/creates/deletes/moves/chmod recorded as undo steps (new file removal, empty-dir cleanup, rename back, recycle-bin restore, previous mode); `write_file`/`patch_file` capped at 8 MiB / 2 MiB.
+  - [x] `restore_db_backup` records an undo entry from the pre-restore snapshot; `drop_database` takes a mandatory pre-drop snapshot and records `RestoreDatabaseBackup` (refuses if snapshot fails).
+  - [x] `bulk_delete` is recycle-bin recoverable (cap 100) with per-item trash restore undo.
+  - [ ] Container definition/image + named-volume snapshot undo; nginx config snapshot undo.
+- [x] **Secrets at rest:** XChaCha20-Poly1305 (`enc:v1:`) for panel config, GitHub/Cloudflare/tunnel credentials, deploy env vars/webhook secrets, and notification secrets; key from `CARBON_SECRET_KEY` (64 hex) or `<config-dir>/secret.key` (`0600`); startup `migrate_at_rest()` seals legacy plaintext; legacy plaintext passes through on load; documented in `docs/SECURITY.md` / `docs/OPERATIONS.md`.
+- [x] **Approval hardening:**
+  - [x] Approvals bound to token + tool + full payload digest + expiry; single-use 10-minute pass; display raised to 2000 chars with explicit truncation marker while digest binds all bytes.
+  - [x] `require_approval` defaults on for `exec`, `admin`, `deploy`, and `files`; argument-independent 15-minute grants blocked for high-impact tools (`NO_LONG_GRANT`).
+  - [x] Full commands, compose YAML (hash + size), env keys + hash, `build_command`, branch, patch target/replacement hashes, tunnel/route/DNS targets bound into approval details; approval gates added to all mutating tools found unapproved in the review.
   - [x] Denied/failed attempts logged to activity (`mcp.denied`, `mcp.approval.denied`) and approval decisions logged.
-  - [ ] Exportable audit trail (signed/streamable download).
-- [ ] **Security review:** checklist covering every MCP tool, shell interpolation, path handling, and SSRF in outbound fetch tools; publish results in `docs/SECURITY.md`.
-- [ ] Rate limits and body-size caps verified on all public routes.
+  - [x] Tamper-evident hash-chained activity log (`seq`/`prev`/`hash`, `carbon-activity-v1` SHA-256 chain across rotation) with `GET /api/activity/export` and `GET /api/activity/verify`.
+- [x] **Security review:** all 124 MCP tools reviewed (summarized in `docs/SECURITY.md`); fixed protected-path read bypasses, unapproved mutators, root-shell bypasses (`start_job`/`batch_exec`/cron/pipeline `build_command`), toolset bypass via resources/prompts, SSRF in repo/tunnel tools, zip symlink listing, Redis ACL injection, backup path allowlist, default scopes, env redaction, and archive/chmod/bulk-delete gaps. Remaining accepted risks documented.
+- [x] Rate limits and body-size caps verified on public routes: login rate limiter, per-token MCP rate limiter + global pause, axum default JSON body cap; only login/setup/public webhook routes are unauthenticated.
 
 **Exit criteria:** external review or self-audit with no unresolved high/critical issues; undo/restore test green in nightly.
 

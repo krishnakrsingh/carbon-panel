@@ -29,23 +29,23 @@ fn backup_dir() -> std::path::PathBuf {
 
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct NotifySettings {
-    #[serde(default)]
+    #[serde(default, with = "crate::core::secrets::sealed_string")]
     pub webhook_url: String,
-    #[serde(default)]
+    #[serde(default, with = "crate::core::secrets::sealed_string")]
     pub telegram_bot_token: String,
     #[serde(default)]
     pub telegram_chat_id: String,
-    #[serde(default)]
+    #[serde(default, with = "crate::core::secrets::sealed_string")]
     pub discord_webhook_url: String,
-    #[serde(default)]
+    #[serde(default, with = "crate::core::secrets::sealed_string")]
     pub slack_webhook_url: String,
-    #[serde(default)]
+    #[serde(default, with = "crate::core::secrets::sealed_string")]
     pub gotify_url: String,
-    #[serde(default)]
+    #[serde(default, with = "crate::core::secrets::sealed_string")]
     pub gotify_token: String,
-    #[serde(default)]
+    #[serde(default, with = "crate::core::secrets::sealed_string")]
     pub ntfy_url: String,
-    #[serde(default)]
+    #[serde(default, with = "crate::core::secrets::sealed_string")]
     pub ntfy_token: String,
     /// Optional event key filter (e.g. `["memory", "disk", "backups", "exposure"]`).
     /// Empty means send all events.

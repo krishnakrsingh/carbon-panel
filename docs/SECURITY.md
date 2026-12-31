@@ -4,35 +4,78 @@
 
 Carbon is a **single-operator** control plane for a host you own. The operator is trusted. AI agents are treated as **untrusted, potentially compromised** principals.
 
-Today the service runs with root-equivalent host access (Docker socket, systemd, nginx, apt). That is a known limitation, not a design goal — privilege separation is the top item of Phase 2 in `docs/ROADMAP.md`.
+Today the service runs with root-equivalent host access (Docker socket, systemd, nginx, apt). That is a known limitation, not a design goal - privilege separation is still open in Phase 2 of `docs/ROADMAP.md`.
 
 ## Threat model
 
 | Threat | Mitigation today | Gap / roadmap |
 | --- | --- | --- |
-| Unauthenticated access to the panel | Loopback-first setup token, Argon2id, revocable server-side sessions, IP/CIDR allowlist, security headers/CSP, origin check on mutating requests | — |
-| Stolen/leaked agent token | Scoped tokens, hashed at rest (SHA-256 of 256-bit random secret), display-only prefix, expiry, revocation, per-token rate limit, global pause switch | Token file is `0600` plaintext-hashed; no key rotation ceremony |
-| Agent runs destructive commands | `exec`/`admin` scopes default to requiring approval; in-turn approval gate with payload-digest-bound single-use pass; hard deny-list for catastrophic commands (incl. privilege-escalation writes, setuid on absolute paths, system-dir recursive chmod/chown, forced kill variants); optional per-token `workspace_root` confines working directories (symlink-canonicalized); bounded timeout/output/concurrency; denied attempts logged to activity | `run_command` is still a root shell after approval; workspace root confines cwd but does not mount-isolate the filesystem; no OS-level sandbox yet |
-| Prompt injection via repo/tool output drives bad calls | Toolset narrowing, approvals, activity audit, deny-list | No content-level defense; approval detail text should be reviewed by operator |
-| Agent touches sensitive files | Path traversal checks and protected-path guards in file handlers; write-only `.env` semantics | Verify every file-handling tool in the Phase 2 security review |
-| Secrets at rest leaked | State dir/files `0600`; passwords hashed; MCP tokens hashed | Deploy/DB/cloud credentials are not encrypted at rest yet |
-| Runaway process / resource exhaustion | Exec timeout, process-group kill, output cap, concurrency semaphore, per-token rate limit | No cgroup/memory limits; no container sandbox for exec |
+| Unauthenticated access to the panel | Loopback-first setup token, Argon2id, revocable server-side sessions, IP/CIDR allowlist, login rate limit, security headers/CSP, origin check on mutating requests | - |
+| Stolen/leaked agent token | Scoped tokens, hashed at rest (SHA-256 of 256-bit random secret), display-only prefix, expiry, revocation, per-token rate limit (default 120 req/min), global pause switch | Token file is `0600` plaintext-hashed; no key rotation ceremony |
+| Agent runs destructive commands | `exec`/`admin` **and `deploy`/`files`** scopes default to requiring approval; in-turn approval gate with single-use pass bound to token + tool + **full payload digest** + expiry; hard deny-list for catastrophic commands (incl. privilege-escalation writes, setuid on absolute paths, system-dir recursive chmod/chown, forced kill variants); `start_job` shares the deny-list, concurrency cap and 30-min timeout; `batch_exec` shares the exec semaphore and binds every command to the approval; `LD_PRELOAD`/`LD_LIBRARY_PATH`/`PATH` env overrides rejected; per-token `workspace_root` confines working directories (symlink-canonicalized) | `run_command` is still a root shell after approval; workspace root confines cwd but does not mount-isolate the filesystem; no OS-level container/namespace sandbox yet |
+| Approval fatigue / blind approval | Display detail raised to 2000 chars with an explicit truncation marker while the digest still binds every byte; high-impact tools (`NO_LONG_GRANT`: exec/admin/file/deploy/db/dns/etc.) cannot be granted argument-independent 15-minute passes; approvals bind full commands, compose YAML (hash), env keys + hash, build commands, file patch hashes, route/tunnel targets | Operator UI review still required |
+| Prompt injection via repo/tool output drives bad calls | Toolset/preset narrowing on **tools, resources and prompts**; approvals; activity audit; deny-list | No content-level defense; approval detail text should be reviewed by operator |
+| Agent touches sensitive files | Path traversal + protected-path guards on write/delete/chmod; **read-side deny-list** for `/proc`, `/sys`, `/dev`, `/etc/shadow`, sudoers, `/root/.ssh|.aws|.gnupg|.docker|.kube`, `/etc/ssl/private`, `/etc/letsencrypt`, panel config dir, backup dir, applied to read/list/search/download/compress/share/export/patch; `chmod` rejects setuid/setgid/sticky; `bulk_delete` is recycle-bin recoverable; archive extraction rejects traversal and tar/zip symlink entries; backups only archive allowlisted roots | - |
+| Secrets at rest leaked | State dir/files `0600`; passwords hashed; MCP tokens hashed; **deploy/pipeline/Cloudflare/GitHub/Tunnel/notification secrets sealed with XChaCha20-Poly1305** (`enc:v1:` format); container inspect env redaction broadened | Key file lives beside state; copying state without the key loses secrets; see "Secrets at rest" |
+| Runaway process / resource exhaustion | Exec timeout, process-group kill, output cap, concurrency semaphore, per-token rate limit, cron timeout/input caps, start_job concurrency cap, MCP request rate limit; axum default body cap on JSON routes | No cgroup/memory limits; no container sandbox for exec |
 | Compromised panel process | systemd hardening flags (`NoNewPrivileges`, `PrivateTmp`, `Protect*`) | Service runs as root; needs privilege separation |
-| Lost/corrupt state | Atomic writes + fsync, `redb` authoritative store, best-effort JSON mirrors, config backups on install; `launch_app` undo removes app/DB containers, DB volume, site, policy, DNS/webhook/tunnel entries and pipeline; DB backups are restorable via `restore_db_backup` (approval-gated, snapshots current DB first) | Undo does not snapshot DB contents or images; backup/restore of panel state not automated |
+| Lost/corrupt state | Atomic writes + fsync, `redb` authoritative store, best-effort JSON mirrors, config backups on install; **expanded undo** covers file write/create/delete/move/chmod, DB restore and drop (pre-drop snapshot enforced), trash restore, plus `launch_app` composite undo; DB backups restorable via `restore_db_backup` (approval-gated, snapshots current DB first) | Undo does not snapshot container images/definitions or nginx config yet; backup/restore of panel state not automated |
+| Audit log tampering | Activity entries carry `seq`/`prev`/`hash` (SHA-256 chain, genesis = 64 zeros); `GET /api/activity/export` downloads the chain; `GET /api/activity/verify` recomputes and reports first break; log rotation continues the chain via `activity.log.1` | Tamper-evident, not external/anchor-signed; an attacker with root can rewrite the whole chain |
+| SSRF via outbound fetch tools | Repo URL validation rejects loopback/link-local/private literal hosts and non-https/git schemes; branch names reject option/ref injection; Cloudflare Tunnel origin must be a loopback service (`localhost`/`127.0.0.1`/`[::1]`); allow_email validated | Other integrations (GitHub/Cloudflare API) use configured endpoints |
 
 ## MCP authorization pipeline
 
 1. **Global pause**: `mcp::require_mcp_auth` rejects everything when the operator pause switch is set.
 2. **Token verification**: bearer token must match an active (not revoked, not expired) token's hash; per-token sliding-window rate limit (default 120 req/min).
 3. **Principal**: `McpAuth` carries scopes, `require_approval`, preset/toolsets, and identity into the tool call.
-4. **Scope check**: `guard!`/`guard_tool!` verify the required scope (or `admin`) and that the tool is enabled by the token's preset/toolsets. Connection overrides can only narrow.
-5. **Approval**: gated tools call `approval_gate!` when the token requires approval — creates a pending record, waits up to the configured window for an operator decision, and issues a single-use pass bound to token + tool + payload digest (10-minute TTL). Denials/expiry fail closed.
+4. **Scope check**: `guard!`/`guard_tool!` verify the required scope (or `admin`) and that the tool is enabled by the token's preset/toolsets. Connection overrides can only narrow. Resources and prompts are filtered by the same profile. Corrected default scopes: `publish_app`/`rollback_deploy` → `deploy`; `set_exposure_mode`/`tunnel_bootstrap` → `admin`.
+5. **Approval**: gated tools call `approval_gate!` when the token requires approval - creates a pending record, waits up to the configured window for an operator decision, and issues a single-use pass bound to token + tool + payload digest (10-minute TTL). Denials/expiry fail closed. `require_approval` defaults to `true` for `exec`, `admin`, `deploy`, and `files` scopes; read-only tokens stay frictionless.
 6. **Execution**: tool calls the same domain handlers as the UI; `run_command` additionally goes through the bounded runner and deny-list.
-7. **Audit**: mutating calls are appended to the activity log with token name and detail. Denied calls (wrong toolset/preset, missing scope, approval denied/timeout, deny-list/workspace-root refusal) are recorded as `mcp.denied` with status `err`; operator decisions are recorded as `mcp.approval.approved` / `mcp.approval.denied`.
+7. **Audit**: mutating calls are appended to the hash-chained activity log with token name and detail. Denied calls (wrong toolset/preset, missing scope, approval denied/timeout, deny-list/workspace-root refusal) are recorded as `mcp.denied` with status `err`; operator decisions are recorded as `mcp.approval.approved` / `mcp.approval.denied`.
 
-## Hard deny-listed commands (MCP `run_command`)
+## Hard deny-listed commands
 
-Refused before spawn, regardless of approval state. The list targets unrecoverable operations: deleting the filesystem root or critical system directories, formatting/raw-writing block devices, fork bombs, `dd` to block devices, recursive `chmod`/`chown` on `/` or top-level system directories, setuid/setgid modes on absolute paths, writes to `/etc/sudoers*`, `/etc/ld.so.preload`, `/etc/passwd`, `/etc/shadow`, `mknod`, mass-killing all processes or init, and host power-state commands. Per-token `workspace_root` additionally rejects any `cwd` that canonicalizes outside the configured directory. See `mcp/exec.rs::blocked_reason` / `cwd_within_workspace` and their unit tests. This is defense-in-depth, not a sandbox.
+Refused before spawn, regardless of approval state, for `run_command`, `start_job`, and cron jobs (and deploy `build_command`). The list targets unrecoverable operations: deleting the filesystem root or critical system directories, formatting/raw-writing block devices, fork bombs, `dd` to block devices, recursive `chmod`/`chown` on `/` or top-level system directories, setuid/setgid modes on absolute paths, writes to `/etc/sudoers*`, `/etc/ld.so.preload`, `/etc/passwd`, `/etc/shadow`, `mknod`, mass-killing all processes or init, and host power-state commands. Per-token `workspace_root` additionally rejects any `cwd` that canonicalizes outside the configured directory. See `mcp/exec.rs::blocked_reason` / `cwd_within_workspace` and their unit tests. This is defense-in-depth, not a sandbox.
+
+## Secrets at rest
+
+- Encrypted fields use XChaCha20-Poly1305 (`chacha20poly1305`); stored format is `enc:v1:<hex(nonce || ciphertext || tag)>`.
+- Master key: `CARBON_SECRET_KEY` (64 hex chars) if set, otherwise `<config-dir>/secret.key` (created on first use with mode `0600`).
+- Sealed today: `config` (panel config), `github`, `github-app`, `cloudflare`, `deploys` (pipeline env vars and webhook secrets), `notifications` (webhook URLs/secrets), tunnel/API tokens. The API/UI still see plaintext values after unsealing (env values are redacted in listings).
+- Legacy plaintext entries pass through on load; startup `migrate_at_rest()` re-seals existing state registries so old installs upgrade in place.
+- **Operational note:** back up `secret.key` (or set `CARBON_SECRET_KEY`) together with the state directory. Moving state to a new host without the same key makes sealed fields unreadable; there is no automatic key rotation ceremony yet.
+
+## Tamper-evident audit trail
+
+- Every `ActivityEvent` has `seq`, `prev`, `hash`. The hash is SHA-256 over `carbon-activity-v1\n` + the JSON tuple `(seq, prev, ts, action, detail, status)`. Genesis `prev` is 64 zeros.
+- Legacy unhashed entries are accepted only before the first chained entry (upgrade compatibility).
+- `GET /api/activity/export` returns the chain for off-box archival; `GET /api/activity/verify` recomputes and reports the first broken entry. Rotation chains across `activity.log.1`.
+
+## Phase 2 MCP tool review (124 tools)
+
+A full read-through of all 124 MCP tools plus the handlers they call was completed. Findings fixed in this phase:
+
+**P0 / high-impact**
+- File read/list/search/download/compress/share/export now enforce the read-side deny-list; `patch_file` rejects protected/read-protected paths and oversized files/payloads; `compress_paths` validates sources; restore target paths are checked; `chmod` rejects special bits; `bulk_delete` keeps a 100-path cap and is now recycle-bin recoverable.
+- Architecture/compose approvals now bind full content (hash + keys), not lengths; `start_job` and `batch_exec` approvals bind every full command; pipeline approvals bind `build_command` and branch; env values are fingerprint-bound.
+- 26 previously unapproved mutating tools received approval gates (deploy/system/files/backup/container/tunnel/Cloudflare/GitHub/DB-user/runbook tools).
+- `start_job` and cron now enforce the exec deny-list; `start_job` has a 30-minute wall-clock kill and max-4-running cap; `batch_exec` uses the shared exec semaphore; exec env rejects loader/PATH injection.
+- Pipeline `build_command` is deny-listed and size-capped; repo URLs and branch names are validated everywhere (`detect_repo_url`, pipeline create/update, `launch_app` plan/execute).
+- Resources and prompts are gated by the token's preset/toolset (e.g. an observer cannot read runbook/journal outside its profile).
+- `inspect_container` env redaction expanded (`KEY`, `DSN`, `PASS`, `CONNECTION`, `WEBHOOK`, `DATABASE_URL`, `REDIS_URL`, `MONGO_URL`).
+- Tunnel route publish refuses non-loopback origins and malformed `allow_email`; `detect_repo_stack` refuses private/loopback/metadata hosts.
+- Zip extraction fails closed (`unzip -Z1` for names, `zipinfo` for symlink detection, 10k-entry cap); tar listing already rejected links/traversal.
+- Redis ACL password/username validation blocks newline/space ACL injection.
+- Backup targets no longer accept arbitrary absolute paths: only `config`, `compose`, `db:<container>:<db>`, or `/home`, `/var/www`, `/srv`, `/opt` (and never protected/read-protected paths).
+- Public routes: login has a rate limiter, MCP has a per-token rate limiter and global pause, axum's default JSON body cap applies; no unauthenticated state-mutating route exists outside the explicitly public GitHub webhook/login/setup endpoints.
+
+**Remaining / accepted risks**
+- Panel still runs as root; privilege separation (narrow helper) is not implemented.
+- `run_command` after approval is still a shell on the host (workspace root only confines cwd).
+- Secrets key management/rotation is file-based; losing the key loses sealed values.
+- Undo does not yet snapshot container definitions/images or nginx configs (files and DB drops/restores are covered).
+- Audit chain is tamper-evident but not anchored off-box.
+- Git clone of an allowed public host still makes outbound HTTPS connections by design.
 
 ## Target safety moat (Phase 2)
 
@@ -40,7 +83,7 @@ What we are building toward, in three concentric controls (see `docs/STATUS.md` 
 
 - **Prevent** - privilege separation (unprivileged `carbon` service + narrow privileged helper for Docker/systemd/nginx/apt), per-token workspace root on `run_command`, extended hard deny-list (block-device redirects, `chmod -R 777 /`, `kill -9 -1`, privilege escalation), optional container/namespace exec sandbox.
 - **Pause** - in-turn operator approvals bound to token + tool + payload digest + expiry, exportable audit trail, logged denied/failed attempts, global kill switch.
-- **Recover** - real undo: snapshot container definitions, named volumes, DB dumps, and nginx config before mutating deploy/DB/site operations; restore verified by an automated test in the nightly run. Today's structural undo (`launch_app` removes containers/volume/site/policy/pipeline) and `restore_db_backup` are the first pieces of this, not the whole thing.
+- **Recover** - real undo: snapshot container definitions, named volumes, DB dumps, and nginx config before mutating deploy/DB/site operations; restore verified by an automated test in the nightly run.
 
 ## Reporting
 

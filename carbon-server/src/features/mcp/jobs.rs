@@ -48,6 +48,21 @@ impl JobStore {
         if command.trim().is_empty() {
             return Err("command is required".into());
         }
+        if command.len() > 32 * 1024 {
+            return Err("command is too long".into());
+        }
+        // Same catastrophic-command deny-list as `run_command`, independent of
+        // approval: background execution is not a deny-list bypass.
+        if let Some(reason) = super::exec::blocked_reason(&command) {
+            return Err(format!("command refused by safety deny-list: {reason}"));
+        }
+        {
+            let map = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            let running = map.values().filter(|j| j.snap.status == "running").count();
+            if running >= 4 {
+                return Err("too many running background jobs (max 4 concurrent)".into());
+            }
+        }
         let cwd_path = Path::new(&cwd);
         if !cwd_path.is_absolute()
             || !crate::features::host::files::is_safe_path(cwd_path)
@@ -159,7 +174,27 @@ impl JobStore {
             };
             let t1 = child.stdout.take().map(|s| push_stream(s, buf.clone()));
             let t2 = child.stderr.take().map(|s| push_err(s, buf.clone()));
-            let status = child.wait().await.ok();
+            // Hard wall-clock ceiling so a background job cannot run forever.
+            let status =
+                match tokio::time::timeout(std::time::Duration::from_secs(30 * 60), child.wait())
+                    .await
+                {
+                    Ok(s) => s.ok(),
+                    Err(_) => {
+                        if let Some(pid) = pid {
+                            #[cfg(unix)]
+                            unsafe {
+                                libc::kill(-(pid as i32), libc::SIGKILL);
+                            }
+                            let _ = pid;
+                        }
+                        let _ = child.start_kill();
+                        let _ =
+                            tokio::time::timeout(std::time::Duration::from_secs(5), child.wait())
+                                .await;
+                        None
+                    }
+                };
             if let Some(t) = t1 {
                 let _ = t.await;
             }

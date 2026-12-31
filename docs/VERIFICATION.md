@@ -69,6 +69,42 @@ Host: Windows 11, git 2.56.1, Node 26.14.0, cargo/rustc 1.100.1, Python 3.14.10.
 - `.github/workflows/nightly-vps.yml` — nightly (`17 3 * * *`) and manual; provisions a disposable Ubuntu 24.04 Hetzner server when repo secret `HCLOUD_TOKEN` is set, builds the Linux binary with embedded UI, uploads it plus `scripts/vps_golden_path.py`, runs the full golden path, dumps the server log on failure, and destroys the server + SSH key. Skips cleanly without the secret.
 - `scripts/vps_golden_path.py` — steps: install/start docker+nginx → fixture Node app served over HTTPS → `carbon init` + `serve` → login + `launchpad` token → MCP `launch_app` with Postgres + direct Nginx publish + real Let's Encrypt HTTP-01 on `<ip-dashed>.sslip.io` (or `--domain`) + daily backup policy → HTTPS fetch of the app → DB name resolution from `carbon-apps` → seed row → MCP `create_backup` → mutate row → MCP `restore_db_backup` → verify row restored → MCP `undo_change` → assert containers, volume, site, policy, and pipeline are gone.
 
+## 2026-12-31 - Phase 2 safety-moat hardening (local Windows verification)
+
+Environment: Windows 11 host (cargo/rustc 1.100.x) + WSL2 Ubuntu 24.04.5 (Docker 29.1.3, Nginx 1.24.0), no public VPS.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Format | `cargo fmt --check` | pass |
+| Lint | `cargo clippy --locked --all-targets -- -D warnings` | pass |
+| Unit/integration tests | `cargo test --locked` | 235 passed, 0 failed |
+| Server build | `cargo build --locked` | pass |
+
+### What was implemented and tested
+
+- **Secrets at rest** (`core/secrets.rs`): XChaCha20-Poly1305 `enc:v1:` sealing, key from `CARBON_SECRET_KEY` or `<config-dir>/secret.key` (`0600`), legacy plaintext pass-through, startup `migrate_at_rest()`; serde sealing wired into panel config, GitHub/GitHub App/Cloudflare/tunnel/notification configs, and deploy pipeline env/webhook secrets at the storage boundary; 7 unit tests.
+- **Tamper-evident audit** (`observability/activity.rs`): `seq`/`prev`/`hash` SHA-256 chain (`carbon-activity-v1`, genesis 64 zeros, legacy prefix allowed only before first chained entry, rotation continues chain), `GET /api/activity/export` and `GET /api/activity/verify`; 8 chain tests (valid, tampered detail, removed, reordered, unhashed-after-chain, corrupt, legacy prefix, empty genesis).
+- **MCP security review** (all 124 tools, summarized in `docs/SECURITY.md`): fixed protected-path read bypasses, `patch_file` path/size caps, `chmod` special bits, recoverable capped `bulk_delete`, approval defaults for `deploy`/`files`, approval detail truncation marker + full-digest binding, `NO_LONG_GRANT`, approval gates for 26 previously unapproved mutators, full command/compose/env/build-command binding, `start_job`/cron deny-list + timeout/concurrency caps, `batch_exec` semaphore, exec env loader/PATH rejection, repo-URL SSRF + branch option injection validation, loopback-only tunnel origins, resources/prompts toolset gating, broadened container env redaction, fail-closed zip validation, Redis ACL credential validation, backup target allowlist, corrected default scopes.
+- **Undo expansion** (`mcp/undo.rs`, `mcp/tools.rs`, `backups/local.rs`, `databases/engines_dump.rs`): `RemoveFile`, `RemoveDirIfEmpty`, `RenameBack`, `RestoreTrashItem`, `RestoreDatabaseBackup`, `ChmodBack`; file write/create/move/delete/bulk-delete/chmod undo wiring; `restore_db_backup` undo from pre-restore snapshot; `drop_database` mandatory pre-drop snapshot + undo; MySQL/MariaDB restore creates the target database first. `phase2_undo_steps_roundtrip` test covers serialization.
+- **New validation tests:** repo URL SSRF hosts, git branch option/ref injection, tunnel origin loopback-only, Redis credential ACL injection, cron deny-list refusal, plus tokens default-approval and approval truncation/no-long-grant tests from earlier in the phase.
+
+### WSL Ubuntu 24.04 re-run after Phase 2 changes
+
+Rebuilt the Linux binary in `rust:1-bookworm` and re-ran on Ubuntu 24.04.5 WSL2 with real Docker 29.1.3 + Nginx 1.24.0:
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Linux tests | `cargo test --locked` in `rust:1-bookworm` | 238 passed, 0 failed |
+| Full VPS golden path (local mode) | `python3 scripts/vps_golden_path.py --binary ... --local` | **VPS GOLDEN PATH OK (local mode)** |
+| Windows checks | fmt, clippy `-D warnings`, `cargo test --locked`, build, UI tests/build, `python scripts/golden_path.py` | pass (235 tests, UI 7 tests, binary smoke OK) |
+
+All launch -> Nginx fetch -> DB network -> backup -> mutate -> restore -> `undo_change` steps passed with the Phase 2 binary. The local runner serves its fixture repo on `https://127.0.0.1:<port>`; `CARBON_ALLOW_LOCAL_REPO_HOSTS=1` is set only by `--local` mode so the production SSRF allow/deny check stays strict by default (documented as test-only in `docs/OPERATIONS.md`).
+
+### Still not verified after Phase 2 changes
+
+- No live public VPS run; Let's Encrypt HTTP-01/TLS, Hetzner provisioning, and 14 consecutive green nightly runs remain blocked on `HCLOUD_TOKEN`.
+- Privilege separation (service still root), exec container sandbox, container/nginx snapshot undo, and key rotation remain open.
+
 ### Pending / known risks for the first live run
 
 - Let's Encrypt HTTP-01 requires the host's public IP to be reachable on port 80 and the domain to resolve to it; `sslip.io` may be rate-limited or blocked on some networks — pass `CERT_DOMAIN` for a controlled domain if so.

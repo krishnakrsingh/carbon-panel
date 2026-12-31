@@ -12,6 +12,10 @@ async fn main() {
         std::process::exit(code);
     }
 
+    // Seal any legacy plaintext credentials at rest before anything reads
+    // panel state (idempotent; no-op once sealed).
+    core::secrets::migrate_at_rest();
+
     let auth_state = features::identity::auth::AuthState::load_or_default();
     let cfg_bind = auth_state
         .config

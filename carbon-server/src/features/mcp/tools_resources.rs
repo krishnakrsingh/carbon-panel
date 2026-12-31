@@ -71,6 +71,43 @@ pub(super) fn resource_catalog() -> Vec<Resource> {
     ]
 }
 
+/// The tool that a resource exposes data for. Preset/toolset profiles gate
+/// resources the same way they gate tools, so an observer or launchpad token
+/// cannot read logs/runbooks/security data outside its assigned surface.
+pub(super) fn resource_tool(uri: &str) -> &'static str {
+    match uri {
+        RESOURCE_TELEMETRY => "get_system_info",
+        RESOURCE_ACTIVITY => "list_activity",
+        RESOURCE_SERVICES => "list_services",
+        RESOURCE_PORTS => "list_ports",
+        RESOURCE_RUNBOOK => "get_runbook",
+        RESOURCE_SECURITY_AUDIT => "get_security_audit",
+        RESOURCE_DATABASES => "list_databases",
+        RESOURCE_MONITORS => "list_monitors",
+        u if u.starts_with("carbon://journal/") => "get_journal",
+        // Discovery/identity/overview/approvals are always visible.
+        RESOURCE_OVERVIEW | RESOURCE_CAPABILITIES | RESOURCE_MCP_INFO | RESOURCE_APPROVALS => {
+            "whoami"
+        }
+        _ => "whoami",
+    }
+}
+
+pub(super) fn resource_allowed_for_auth(uri: &str, auth: &McpAuth) -> bool {
+    super::toolsets::tool_allowed_for_auth(resource_tool(uri), auth)
+}
+
+/// Prompt ↔ tool profile mapping so prompts can't be used to bypass toolset
+/// restrictions.
+pub(super) fn prompt_allowed_for_auth(name: &str, auth: &McpAuth) -> bool {
+    let tool = match name {
+        "deploy_project" => "launch_app",
+        "diagnose_host" => "host_triage",
+        _ => return false,
+    };
+    super::toolsets::tool_allowed_for_auth(tool, auth)
+}
+
 /// RFC 6570 templates for parameterised resources.
 pub(super) fn resource_templates() -> Vec<ResourceTemplate> {
     vec![ResourceTemplate::new(TEMPLATE_JOURNAL, "Systemd journal")
@@ -85,13 +122,21 @@ pub(super) async fn read_resource(
     request: ReadResourceRequestParams,
     context: RequestContext<RoleServer>,
 ) -> Result<ReadResourceResponse, ErrorData> {
-    if !McpAuth::from_context(&context).is_some_and(|a| a.has_scope("read")) {
+    let auth = McpAuth::from_context(&context)
+        .filter(|a| a.has_scope("read"))
+        .ok_or_else(|| {
+            ErrorData::invalid_request(
+                "permission denied: reading resources requires the 'read' scope",
+                None,
+            )
+        })?;
+    let uri = request.uri;
+    if !resource_allowed_for_auth(&uri, &auth) {
         return Err(ErrorData::invalid_request(
-            "permission denied: reading resources requires the 'read' scope",
+            format!("permission denied: resource '{uri}' is outside this token's active preset/toolset profile"),
             None,
         ));
     }
-    let uri = request.uri;
     let value = match uri.as_str() {
         RESOURCE_OVERVIEW => Ok(overview_json().await),
         RESOURCE_CAPABILITIES => Ok(capabilities_json().await),

@@ -147,6 +147,23 @@ pub async fn create_deploy(Json(req): Json<CreateDeployRequest>) -> impl IntoRes
         )
         .into_response();
     }
+    if let Err(e) = super::pipelines_preview::validate_repo_url(&repo_url) {
+        return crate::core::error::CarbonError::bad_request(e).into_response();
+    }
+    let branch = req
+        .branch
+        .clone()
+        .unwrap_or_else(|| "main".to_string())
+        .trim()
+        .to_string();
+    if let Err(e) = super::pipelines_preview::validate_git_branch(&branch) {
+        return crate::core::error::CarbonError::bad_request(e).into_response();
+    }
+    if let Some(bc) = req.build_command.as_deref() {
+        if let Err(e) = super::pipelines_preview::validate_build_command(bc) {
+            return crate::core::error::CarbonError::bad_request(e).into_response();
+        }
+    }
     let target_type = req
         .target_type
         .clone()
@@ -200,11 +217,7 @@ pub async fn create_deploy(Json(req): Json<CreateDeployRequest>) -> impl IntoRes
         id: crate::features::identity::auth::random_hex(6),
         name,
         repo_url,
-        branch: req
-            .branch
-            .unwrap_or_else(|| "main".to_string())
-            .trim()
-            .to_string(),
+        branch,
         compose_file: req
             .compose_file
             .unwrap_or_else(|| "compose.yml".to_string())
@@ -318,6 +331,9 @@ pub async fn update_deploy(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
     {
+        if let Err(e) = super::pipelines_preview::validate_git_branch(&branch) {
+            return crate::core::error::CarbonError::bad_request(e).into_response();
+        }
         p.branch = branch;
     }
     if let Some(port) = req.app_port {
@@ -335,6 +351,9 @@ pub async fn update_deploy(
         p.env_vars = merge_preserving_env_values(&p.env_vars.clone(), &env);
     }
     if let Some(bc) = req.build_command {
+        if let Err(e) = super::pipelines_preview::validate_build_command(&bc) {
+            return crate::core::error::CarbonError::bad_request(e).into_response();
+        }
         p.build_command = bc;
     }
     if let Some(ap) = req.auto_publish {

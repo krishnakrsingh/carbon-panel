@@ -160,12 +160,13 @@ fn file_stamp() -> Option<(u64, u64)> {
 pub fn scopes_require_default_approval(scopes: &[String]) -> bool {
     scopes.iter().any(|s| {
         let s = s.trim().to_ascii_lowercase();
-        s == "exec" || s == "admin"
+        matches!(s.as_str(), "exec" | "admin" | "deploy" | "files")
     })
 }
 
 /// Resolve the effective `require_approval` flag: honour an explicit choice
-/// when given, otherwise default to `true` for `exec`/`admin` scopes.
+/// when given, otherwise default to `true` for every mutating scope
+/// (`deploy`/`files`/`exec`/`admin`). Read-only tokens stay frictionless.
 pub fn resolve_require_approval(scopes: &[String], explicit: Option<bool>) -> bool {
     explicit.unwrap_or_else(|| scopes_require_default_approval(scopes))
 }
@@ -494,10 +495,14 @@ mod tests {
     #[test]
     fn default_approval_for_privileged_scopes() {
         let read = vec!["read".to_string()];
+        let files = vec!["files".to_string()];
+        let deploy = vec!["deploy".to_string()];
         let exec = vec!["read".to_string(), "exec".to_string()];
         let admin = vec!["admin".to_string()];
         assert!(!resolve_require_approval(&read, None));
         assert!(resolve_require_approval(&read, Some(true)));
+        assert!(resolve_require_approval(&files, None));
+        assert!(resolve_require_approval(&deploy, None));
         assert!(resolve_require_approval(&exec, None));
         assert!(!resolve_require_approval(&exec, Some(false)));
         assert!(resolve_require_approval(&admin, None));

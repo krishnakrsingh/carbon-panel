@@ -194,10 +194,28 @@ pub(super) fn resolve_source(target: &str) -> Result<String, String> {
             }
         }
         other if other.starts_with('/') && !other.contains("..") => {
+            // Arbitrary absolute paths are no longer archivable: a caller could
+            // snapshot `/etc/shadow`, `/root/.ssh`, or the panel config dir.
+            // Only operator data roots are allowed.
+            const ALLOWED_ROOTS: &[&str] = &["/home", "/var/www", "/srv", "/opt"];
+            let target_path = Path::new(other);
+            if !ALLOWED_ROOTS
+                .iter()
+                .any(|root| target_path.starts_with(root))
+            {
+                return Err(
+                    "backup target must be 'config', 'compose', 'db:<container>:<db>', or a path under /home, /var/www, /srv, or /opt"
+                        .to_string(),
+                );
+            }
+            if crate::features::host::files::is_protected_canonical(target_path)
+                || crate::features::host::files::is_read_protected(target_path)
+            {
+                return Err("backup target is a protected path".to_string());
+            }
             // Refuse targets that are an ancestor of the backup directory
             // (including `/`): tar would try to archive the backup archive
             // into itself and the whole filesystem into a disk-filling blob.
-            let target_path = Path::new(other);
             if backup_dir().starts_with(target_path) {
                 return Err("backup target must not contain the backup directory".to_string());
             }
@@ -205,6 +223,18 @@ pub(super) fn resolve_source(target: &str) -> Result<String, String> {
         }
         _ => Err("invalid backup target".to_string()),
     }
+}
+
+/// Take a database snapshot archive immediately before a destructive database
+/// operation (e.g. `drop_database`) so the MCP undo engine can restore it.
+pub(crate) async fn snapshot_database(
+    container_id: &str,
+    database: &str,
+) -> Result<String, (StatusCode, String)> {
+    let target = format!("db:{container_id}:{database}");
+    let label = format!("predrop-{database}");
+    let file = create_archive(&target, &label).await?;
+    Ok(file.name)
 }
 
 /// Create a snapshot archive. Shared by the manual endpoint and policies.

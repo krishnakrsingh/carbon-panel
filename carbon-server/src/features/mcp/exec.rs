@@ -124,6 +124,13 @@ pub async fn run(limits: ExecLimits, req: ExecRequest<'_>) -> Result<ExecOutcome
             if key.is_empty() || key.contains('=') || key.contains('\0') {
                 continue;
             }
+            // Never let a caller inject dynamic-loader or PATH hijacks.
+            let upper = key.to_ascii_uppercase();
+            if matches!(upper.as_str(), "LD_PRELOAD" | "LD_LIBRARY_PATH" | "PATH")
+                || upper.starts_with("DYLD_")
+            {
+                return Err(format!("environment override '{key}' is not permitted"));
+            }
             cmd.env(key, value);
         }
     }

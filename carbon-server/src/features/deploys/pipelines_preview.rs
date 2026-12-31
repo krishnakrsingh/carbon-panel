@@ -454,13 +454,140 @@ pub async fn webhook_deploy(
 }
 
 /// Core repo stack detector reused by REST and MCP (`detect_repo_stack`).
+/// Validate a git repository URL. Only `https://` and `git@` are accepted,
+/// and loopback/link-local/private-literal hosts are refused so a caller
+/// cannot turn `git clone` into an SSRF probe of cloud metadata or host-local
+/// services.
+pub fn validate_repo_url(repo_url: &str) -> Result<(), String> {
+    let url = repo_url.trim();
+    if url.is_empty()
+        || url.len() > 2048
+        || url.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err("valid https:// or git@ repo URL required".into());
+    }
+    let authority = if let Some(rest) = url.strip_prefix("https://") {
+        rest.split('/').next().unwrap_or("")
+    } else if let Some(rest) = url.strip_prefix("git@") {
+        rest.split(':').next().unwrap_or("")
+    } else {
+        return Err("valid https:// or git@ repo URL required".into());
+    };
+    let hostport = authority.rsplit('@').next().unwrap_or("");
+    let host = if let Some(rest) = hostport.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        hostport.split(':').next().unwrap_or("")
+    };
+    let h = host.to_ascii_lowercase();
+    // Local validation mode (WSL golden-path runner serves a fixture repo on
+    // 127.0.0.1). Off by default; production never sets this.
+    let allow_local = std::env::var("CARBON_ALLOW_LOCAL_REPO_HOSTS")
+        .ok()
+        .as_deref()
+        == Some("1");
+    if allow_local && matches!(h.as_str(), "localhost" | "127.0.0.1" | "::1") {
+        return Ok(());
+    }
+    if h.is_empty()
+        || h == "localhost"
+        || h.ends_with(".localhost")
+        || h.ends_with(".local")
+        || h.ends_with(".internal")
+    {
+        return Err("repo host is not allowed".into());
+    }
+    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+        let blocked = match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_broadcast()
+                    || v4.is_multicast()
+            }
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6.is_multicast()
+                    || (v6.segments()[0] & 0xfe00) == 0xfc00
+                    || (v6.segments()[0] & 0xffc0) == 0xfe80
+            }
+        };
+        if blocked {
+            return Err("repo host is not allowed".into());
+        }
+    }
+    Ok(())
+}
+
+/// Git branch names are passed to `git clone --branch`; reject values that
+/// could be parsed as an option (`-x`) or that contain ref/control syntax.
+pub fn validate_git_branch(branch: &str) -> Result<(), String> {
+    let b = branch.trim();
+    if b.is_empty() || b.len() > 255 || b.starts_with('-') || b.contains("..") || b.ends_with('/') {
+        return Err("invalid git branch name".into());
+    }
+    let bad = |c: char| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(
+                c,
+                '~' | '^'
+                    | ':'
+                    | '?'
+                    | '*'
+                    | '['
+                    | '\\'
+                    | ';'
+                    | '&'
+                    | '|'
+                    | '`'
+                    | '$'
+                    | '('
+                    | ')'
+                    | '\''
+                    | '"'
+                    | '{'
+                    | '}'
+                    | '!'
+                    | '<'
+                    | '>'
+            )
+    };
+    if b.chars().any(bad) {
+        return Err("invalid git branch name".into());
+    }
+    Ok(())
+}
+
+/// Deploy `build_command` runs in a shell during a deploy; keep it sized and
+/// subject to the same catastrophic-command deny-list as exec tools.
+pub fn validate_build_command(cmd: &str) -> Result<(), String> {
+    let c = cmd.trim();
+    if c.len() > 8192 {
+        return Err("build_command exceeds 8192 bytes".into());
+    }
+    if c.is_empty() {
+        return Ok(());
+    }
+    if let Some(reason) = crate::features::mcp::exec::blocked_reason(c) {
+        return Err(format!(
+            "build_command refused by safety deny-list: {reason}"
+        ));
+    }
+    Ok(())
+}
+
 pub async fn detect_repo_url(
     repo_url: &str,
     branch: Option<&str>,
 ) -> Result<crate::features::deploys::detect::StackDetection, String> {
     let url = repo_url.trim().to_string();
-    if !url.starts_with("https://") && !url.starts_with("git@") {
-        return Err("valid https:// or git@ repo URL required".to_string());
+    validate_repo_url(&url)?;
+    if let Some(b) = branch.map(str::trim).filter(|s| !s.is_empty()) {
+        validate_git_branch(b)?;
     }
     let tmp = std::env::temp_dir().join(format!(
         "carbon-detect-{}",
@@ -528,7 +655,7 @@ pub async fn detect_repo_url(
     Ok(detection)
 }
 
-/// `POST /api/deploys/detect` — shallow-clone a repo and auto-detect its stack.
+/// `POST /api/deploys/detect` - shallow-clone a repo and auto-detect its stack.
 pub async fn detect_deploy(Json(req): Json<DetectDeployRequest>) -> impl IntoResponse {
     match detect_repo_url(&req.repo_url, req.branch.as_deref()).await {
         Ok(d) => (StatusCode::OK, Json(serde_json::json!(d))).into_response(),
@@ -640,5 +767,34 @@ pub async fn rollback_deploy(AxumPath(id): AxumPath<String>) -> impl IntoRespons
         )
             .into_response(),
         Err(e) => crate::core::error::CarbonError::bad_request(e).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::{validate_git_branch, validate_repo_url};
+
+    #[test]
+    fn repo_url_blocks_ssrf_hosts() {
+        assert!(validate_repo_url("https://github.com/acme/app.git").is_ok());
+        assert!(validate_repo_url("git@github.com:acme/app.git").is_ok());
+        assert!(validate_repo_url("https://127.0.0.1/repo.git").is_err());
+        assert!(validate_repo_url("https://169.254.169.254/latest").is_err());
+        assert!(validate_repo_url("https://localhost/repo.git").is_err());
+        assert!(validate_repo_url("https://10.0.0.5/repo.git").is_err());
+        assert!(validate_repo_url("https://[::1]/repo.git").is_err());
+        assert!(validate_repo_url("https://metadata.internal/repo.git").is_err());
+        assert!(validate_repo_url("http://github.com/acme/app.git").is_err());
+        assert!(validate_repo_url("https://github.com/acme/app.git --upload-pack=x").is_err());
+    }
+
+    #[test]
+    fn git_branch_rejects_option_and_ref_injection() {
+        assert!(validate_git_branch("main").is_ok());
+        assert!(validate_git_branch("release/v1.2").is_ok());
+        assert!(validate_git_branch("--upload-pack=sh").is_err());
+        assert!(validate_git_branch("-b").is_err());
+        assert!(validate_git_branch("main..evil").is_err());
+        assert!(validate_git_branch("main; rm -rf /").is_err());
     }
 }

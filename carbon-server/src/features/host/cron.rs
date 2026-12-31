@@ -74,13 +74,27 @@ const CRON_TIMEOUT_SECS: u64 = 600;
 
 async fn exec_job(job: &mut CronJob) {
     let started = std::time::Instant::now();
-    let mut cmd = tokio::process::Command::new("sh");
-    cmd.args(["-c", &job.command]).kill_on_drop(true);
-    let out = tokio::time::timeout(
-        std::time::Duration::from_secs(CRON_TIMEOUT_SECS),
-        cmd.output(),
-    )
-    .await;
+    let out = if let Some(reason) = crate::features::mcp::exec::blocked_reason(&job.command) {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("cron command refused by safety deny-list: {reason}"),
+        ))
+    } else {
+        let mut cmd = tokio::process::Command::new("sh");
+        cmd.args(["-c", &job.command]).kill_on_drop(true);
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(CRON_TIMEOUT_SECS),
+            cmd.output(),
+        )
+        .await
+        {
+            Ok(o) => Ok(o),
+            Err(_) => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("cron command exceeded {CRON_TIMEOUT_SECS}s timeout"),
+            )),
+        }
+    };
     let out: std::io::Result<std::process::Output> = match out {
         Ok(o) => o,
         Err(_) => Err(std::io::Error::new(
@@ -170,6 +184,11 @@ fn cron_input_error(name: &str, command: &str) -> Option<String> {
     if command.len() > CRON_MAX_COMMAND_LEN {
         return Some(format!("command exceeds {CRON_MAX_COMMAND_LEN} bytes"));
     }
+    if let Some(reason) = crate::features::mcp::exec::blocked_reason(command) {
+        return Some(format!(
+            "command refused by safety deny-list: {reason} (scheduled jobs run as the panel user)"
+        ));
+    }
     None
 }
 
@@ -230,13 +249,10 @@ pub async fn update_cron(
             .into_response();
         }
     }
-    if let Some(cmd) = body.command.as_deref() {
-        if cmd.len() > CRON_MAX_COMMAND_LEN {
-            return crate::core::error::CarbonError::new(
-                StatusCode::BAD_REQUEST,
-                format!("command exceeds {CRON_MAX_COMMAND_LEN} bytes"),
-            )
-            .into_response();
+    if let Some(cmd) = body.command.as_deref().filter(|s| !s.trim().is_empty()) {
+        if let Some(e) = cron_input_error("update", cmd) {
+            return crate::core::error::CarbonError::new(StatusCode::BAD_REQUEST, e)
+                .into_response();
         }
     }
     let job = &mut jobs[pos];
@@ -309,5 +325,7 @@ mod tests {
         assert!(cron_input_error(&"x".repeat(CRON_MAX_NAME_LEN + 1), "echo hi").is_some());
         assert!(cron_input_error("job", &"x".repeat(CRON_MAX_COMMAND_LEN + 1)).is_some());
         assert!(cron_input_error(&"x".repeat(CRON_MAX_NAME_LEN), "echo hi").is_none());
+        // Catastrophic commands may not be scheduled either.
+        assert!(cron_input_error("job", "rm -rf /").is_some());
     }
 }

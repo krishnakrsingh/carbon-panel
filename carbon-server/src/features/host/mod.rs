@@ -3,7 +3,7 @@
 pub mod cron;
 pub mod files;
 mod files_guard;
-mod files_trash;
+pub(crate) mod files_trash;
 mod firewall_rules;
 pub mod hosts;
 pub mod network;

@@ -80,7 +80,9 @@ pub struct FileListResponse {
 #[cfg(test)]
 use super::files_guard::archive_names_safe;
 use super::files_guard::validate_archive_before_extract;
-pub use super::files_guard::{is_protected_canonical, is_safe_path, tar_listing_has_links};
+pub use super::files_guard::{
+    is_protected_canonical, is_read_protected, is_safe_path, tar_listing_has_links,
+};
 use super::files_trash::move_to_trash;
 #[cfg(test)]
 use super::files_trash::safe_trash_id;
@@ -114,6 +116,9 @@ pub async fn list_files(Query(q): Query<PathQuery>) -> impl IntoResponse {
         .path
         .unwrap_or_else(crate::platform::paths::default_home_string);
     let target = PathBuf::from(&raw_path);
+    if is_read_protected(&target) {
+        return crate::core::error::CarbonError::forbidden("protected system path").into_response();
+    }
     if !is_safe_path(&target) || !target.is_dir() {
         return (
             StatusCode::BAD_REQUEST,
@@ -125,6 +130,9 @@ pub async fn list_files(Query(q): Query<PathQuery>) -> impl IntoResponse {
     let mut entries = Vec::new();
     if let Ok(rd) = fs::read_dir(&target) {
         for item in rd.flatten() {
+            if is_read_protected(&item.path()) {
+                continue;
+            }
             let meta = match item.metadata() {
                 Ok(m) => m,
                 Err(_) => continue,
@@ -160,6 +168,9 @@ pub async fn read_file(Query(q): Query<PathQuery>) -> impl IntoResponse {
         return crate::core::error::CarbonError::bad_request("missing path").into_response();
     };
     let target = PathBuf::from(&raw_path);
+    if is_read_protected(&target) {
+        return crate::core::error::CarbonError::forbidden("protected system path").into_response();
+    }
     if !is_safe_path(&target) || !target.is_file() {
         return crate::core::error::CarbonError::bad_request("invalid or missing file")
             .into_response();
@@ -259,11 +270,16 @@ pub async fn compress_files(Json(body): Json<CompressBody>) -> impl IntoResponse
             .into_response();
     }
     for p in &body.paths {
-        if !is_safe_path(Path::new(p)) || !Path::new(p).exists() {
+        let src = Path::new(p);
+        if !is_safe_path(src) || !src.exists() {
             return (
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({ "error": format!("invalid source path: {p}") })),
             )
+                .into_response();
+        }
+        if is_protected_canonical(src) || is_read_protected(src) {
+            return crate::core::error::CarbonError::forbidden("protected system path")
                 .into_response();
         }
     }
@@ -388,7 +404,10 @@ pub async fn search_files(Query(q): Query<SearchQuery>) -> impl IntoResponse {
         .unwrap_or_else(crate::platform::paths::default_home_string);
     let needle = q.q.to_ascii_lowercase();
     let root = PathBuf::from(&base);
-    if !is_safe_path(&root) || !root.is_dir() || needle.is_empty() {
+    if is_read_protected(&root) {
+        return crate::core::error::CarbonError::forbidden("protected system path").into_response();
+    }
+    if !is_safe_path(&root) || !root.is_dir() || needle.is_empty() || q.q.len() > 256 {
         return crate::core::error::CarbonError::bad_request("invalid search parameters")
             .into_response();
     }
@@ -400,8 +419,11 @@ pub async fn search_files(Query(q): Query<SearchQuery>) -> impl IntoResponse {
         }
         if let Ok(rd) = fs::read_dir(&dir) {
             for entry in rd.flatten() {
-                let name = entry.file_name().to_string_lossy().to_string();
                 let path = entry.path();
+                if is_read_protected(&path) {
+                    continue;
+                }
+                let name = entry.file_name().to_string_lossy().to_string();
                 if name.to_ascii_lowercase().contains(&needle) {
                     matches.push(path.to_string_lossy().to_string());
                     if matches.len() >= 100 {
@@ -427,6 +449,9 @@ pub async fn download_file(Query(q): Query<PathQuery>) -> impl IntoResponse {
         return (StatusCode::BAD_REQUEST, "missing path").into_response();
     };
     let target = PathBuf::from(&raw);
+    if is_read_protected(&target) {
+        return crate::core::error::CarbonError::forbidden("protected system path").into_response();
+    }
     if !is_safe_path(&target) || !target.is_file() {
         return (StatusCode::NOT_FOUND, "file not found").into_response();
     }
@@ -531,6 +556,12 @@ pub async fn chmod_path(Json(body): Json<ChmodBody>) -> impl IntoResponse {
     let Ok(parsed) = u32::from_str_radix(mode, 8) else {
         return crate::core::error::CarbonError::bad_request("invalid octal mode").into_response();
     };
+    if parsed & 0o7000 != 0 {
+        return crate::core::error::CarbonError::bad_request(
+            "setuid/setgid/sticky modes are not permitted",
+        )
+        .into_response();
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -562,8 +593,13 @@ pub async fn chmod_path(Json(body): Json<ChmodBody>) -> impl IntoResponse {
 }
 
 pub async fn bulk_delete(Json(body): Json<BulkDeleteBody>) -> impl IntoResponse {
+    if body.paths.len() > 100 {
+        return crate::core::error::CarbonError::bad_request("at most 100 paths per bulk delete")
+            .into_response();
+    }
     let mut deleted = 0usize;
     let mut errors = Vec::new();
+    let mut trashed: Vec<serde_json::Value> = Vec::new();
     for raw_path in body.paths {
         let target = PathBuf::from(&raw_path);
         if raw_path.trim_end_matches('/').is_empty() || is_protected_canonical(&target) {
@@ -574,24 +610,27 @@ pub async fn bulk_delete(Json(body): Json<BulkDeleteBody>) -> impl IntoResponse 
             errors.push(format!("missing: {raw_path}"));
             continue;
         }
-        let res = if target.is_dir() {
-            tokio::fs::remove_dir_all(&target).await
-        } else {
-            tokio::fs::remove_file(&target).await
-        };
-        match res {
-            Ok(_) => deleted += 1,
+        // Recoverable deletion: bulk delete now moves items into the recycle
+        // bin instead of permanently unlinking them.
+        match move_to_trash(&target).await {
+            Ok(item) => {
+                deleted += 1;
+                trashed.push(serde_json::json!({
+                    "path": raw_path,
+                    "trash_id": item.id,
+                }));
+            }
             Err(e) => errors.push(format!("{raw_path}: {e}")),
         }
     }
     crate::features::observability::activity::record(
         "files",
-        &format!("bulk deleted {deleted} item(s)"),
+        &format!("bulk trashed {deleted} item(s)"),
         if errors.is_empty() { "ok" } else { "error" },
     );
     (
         StatusCode::OK,
-        Json(serde_json::json!({ "deleted": deleted, "errors": errors })),
+        Json(serde_json::json!({ "deleted": deleted, "items": trashed, "errors": errors })),
     )
         .into_response()
 }

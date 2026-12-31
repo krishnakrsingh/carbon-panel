@@ -65,6 +65,35 @@ pub enum UndoStep {
     RemoveVolume {
         name: String,
     },
+    /// Undo a newly-created file by removing it (missing file is a no-op).
+    RemoveFile {
+        path: String,
+    },
+    /// Undo a `make_directory` by removing it only when it is still empty.
+    RemoveDirIfEmpty {
+        path: String,
+    },
+    /// Undo a move/rename: move `from` back to `to`.
+    RenameBack {
+        from: String,
+        to: String,
+    },
+    /// Undo a recycle-bin delete by restoring the stored trash item.
+    RestoreTrashItem {
+        trash_id: String,
+    },
+    /// Undo a database restore (or a drop) by restoring the snapshot that was
+    /// taken immediately before the destructive action.
+    RestoreDatabaseBackup {
+        container_id: String,
+        database: String,
+        backup_name: String,
+    },
+    /// Undo a chmod by restoring the previous permission mode.
+    ChmodBack {
+        path: String,
+        mode: String,
+    },
 }
 
 /// Docker object references interpolated into API paths must be simple
@@ -188,7 +217,9 @@ pub fn restore_snapshot(id: &str) -> Result<String, String> {
         return Err("this undo entry is a composite action — use restore_snapshot_async".into());
     }
     let p = PathBuf::from(&entry.target_path);
-    if !crate::features::host::files::is_safe_path(&p) {
+    if !crate::features::host::files::is_safe_path(&p)
+        || crate::features::host::files::is_protected_canonical(&p)
+    {
         return Err("unsafe restore target path".into());
     }
     crate::platform::paths::atomic_write(&p, &entry.prev_content).map_err(|e| e.to_string())?;
@@ -319,6 +350,116 @@ pub async fn restore_snapshot_async(id: &str) -> Result<(String, Vec<String>), S
                     }
                 }
             }
+            UndoStep::RemoveFile { path } => {
+                let p = PathBuf::from(&path);
+                if !crate::features::host::files::is_safe_path(&p)
+                    || crate::features::host::files::is_protected_canonical(&p)
+                {
+                    actions.push(format!("skipped remove {path}: unsafe path"));
+                } else if !p.exists() {
+                    actions.push(format!("file {path} already absent"));
+                } else if p.is_dir() {
+                    actions.push(format!("skipped remove {path}: path is a directory"));
+                } else {
+                    match tokio::fs::remove_file(&p).await {
+                        Ok(()) => actions.push(format!("removed created file {path}")),
+                        Err(e) => actions.push(format!("skipped remove {path}: {e}")),
+                    }
+                }
+            }
+            UndoStep::RemoveDirIfEmpty { path } => {
+                let p = PathBuf::from(&path);
+                if !crate::features::host::files::is_safe_path(&p)
+                    || crate::features::host::files::is_protected_canonical(&p)
+                {
+                    actions.push(format!("skipped remove {path}: unsafe path"));
+                } else if !p.exists() {
+                    actions.push(format!("directory {path} already absent"));
+                } else {
+                    match tokio::fs::remove_dir(&p).await {
+                        Ok(()) => actions.push(format!("removed empty directory {path}")),
+                        Err(e) => actions.push(format!("skipped remove {path}: not empty or {e}")),
+                    }
+                }
+            }
+            UndoStep::RenameBack { from, to } => {
+                let from_p = PathBuf::from(&from);
+                let to_p = PathBuf::from(&to);
+                if !crate::features::host::files::is_safe_path(&from_p)
+                    || !crate::features::host::files::is_safe_path(&to_p)
+                    || crate::features::host::files::is_protected_canonical(&from_p)
+                    || crate::features::host::files::is_protected_canonical(&to_p)
+                {
+                    actions.push(format!("skipped rename {from} -> {to}: unsafe path"));
+                } else if !from_p.exists() {
+                    actions.push(format!("skipped rename: {from} no longer exists"));
+                } else if to_p.exists() {
+                    actions.push(format!("skipped rename: {to} already exists"));
+                } else {
+                    if let Some(parent) = to_p.parent() {
+                        let _ = tokio::fs::create_dir_all(parent).await;
+                    }
+                    match tokio::fs::rename(&from_p, &to_p).await {
+                        Ok(()) => actions.push(format!("renamed {from} back to {to}")),
+                        Err(e) => actions.push(format!("skipped rename {from} -> {to}: {e}")),
+                    }
+                }
+            }
+            UndoStep::RestoreTrashItem { trash_id } => {
+                match crate::features::host::files_trash::restore_item_by_id(&trash_id).await {
+                    Ok(path) => actions.push(format!("restored {path} from recycle bin")),
+                    Err((_, e)) => actions.push(format!("skipped trash restore {trash_id}: {e}")),
+                }
+            }
+            UndoStep::RestoreDatabaseBackup {
+                container_id,
+                database,
+                backup_name,
+            } => {
+                match crate::features::backups::local::restore_database_backup(
+                    &backup_name,
+                    &container_id,
+                    &database,
+                )
+                .await
+                {
+                    Ok(_) => actions.push(format!(
+                        "restored database {database} from pre-action snapshot {backup_name}"
+                    )),
+                    Err((_, e)) => actions.push(format!(
+                        "skipped database restore {database} from {backup_name}: {e}"
+                    )),
+                }
+            }
+            UndoStep::ChmodBack { path, mode } => {
+                let p = PathBuf::from(&path);
+                if !crate::features::host::files::is_safe_path(&p)
+                    || crate::features::host::files::is_protected_canonical(&p)
+                {
+                    actions.push(format!("skipped chmod {path}: unsafe path"));
+                } else {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        match u32::from_str_radix(&mode, 8) {
+                            Ok(bits) if bits & 0o7000 == 0 => {
+                                match fs::set_permissions(&p, fs::Permissions::from_mode(bits)) {
+                                    Ok(()) => {
+                                        actions.push(format!("restored mode {mode} on {path}"))
+                                    }
+                                    Err(e) => actions.push(format!("skipped chmod {path}: {e}")),
+                                }
+                            }
+                            _ => actions.push(format!("skipped chmod {path}: invalid mode")),
+                        }
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        let _ = (p, mode);
+                        actions.push(format!("skipped chmod {path}: not supported on this OS"));
+                    }
+                }
+            }
         }
     }
     crate::features::observability::activity::record(
@@ -396,5 +537,42 @@ mod tests {
         let back: UndoEntry = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back.kind, UndoKind::Composite);
         assert_eq!(back.steps.len(), 5);
+    }
+
+    #[test]
+    fn phase2_undo_steps_roundtrip() {
+        let steps = vec![
+            UndoStep::RemoveFile {
+                path: "/tmp/new.txt".into(),
+            },
+            UndoStep::RemoveDirIfEmpty {
+                path: "/tmp/newdir".into(),
+            },
+            UndoStep::RenameBack {
+                from: "/tmp/b".into(),
+                to: "/tmp/a".into(),
+            },
+            UndoStep::RestoreTrashItem {
+                trash_id: "trash_abc".into(),
+            },
+            UndoStep::RestoreDatabaseBackup {
+                container_id: "pg".into(),
+                database: "app".into(),
+                backup_name: "carbon-predrop-app-1700000000.sql.gz".into(),
+            },
+            UndoStep::ChmodBack {
+                path: "/tmp/script.sh".into(),
+                mode: "644".into(),
+            },
+        ];
+        let json = serde_json::to_string(&steps).expect("serialize");
+        let back: Vec<UndoStep> = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back.len(), steps.len());
+        assert!(json.contains("\"type\":\"remove_file\""));
+        assert!(json.contains("\"type\":\"remove_dir_if_empty\""));
+        assert!(json.contains("\"type\":\"rename_back\""));
+        assert!(json.contains("\"type\":\"restore_trash_item\""));
+        assert!(json.contains("\"type\":\"restore_database_backup\""));
+        assert!(json.contains("\"type\":\"chmod_back\""));
     }
 }

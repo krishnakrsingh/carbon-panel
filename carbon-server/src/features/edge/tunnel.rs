@@ -13,6 +13,7 @@ pub struct CloudflareConfig {
     pub zone_id: String,
     pub zone_name: String,
     pub tunnel_id: String,
+    #[serde(with = "crate::core::secrets::sealed_string")]
     pub api_token: String,
 }
 
@@ -329,6 +330,29 @@ pub async fn list_routes() -> impl IntoResponse {
     }
 }
 
+/// Tunnel origins must point at loopback services on this host.
+fn valid_local_service(service: &str) -> bool {
+    if service.len() > 512 || service.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Some((scheme, rest)) = service.split_once("://") else {
+        return false;
+    };
+    if !matches!(scheme, "http" | "https") {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = if let Some(after) = authority.strip_prefix('[') {
+        after.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "::1"
+    )
+}
+
 pub async fn publish_route(Json(req): Json<PublishRequest>) -> impl IntoResponse {
     let Some(cfg) = load_cf_config() else {
         return crate::core::error::CarbonError::bad_request(
@@ -347,9 +371,26 @@ pub async fn publish_route(Json(req): Json<PublishRequest>) -> impl IntoResponse
         )
         .into_response();
     }
+    // Cloudflare Tunnel ingress must target a service on this host. Allowing
+    // arbitrary origins turns the tunnel into an SSRF/egress proxy and can
+    // expose internal or cloud-metadata endpoints publicly.
+    if !valid_local_service(&service) {
+        return crate::core::error::CarbonError::bad_request(
+            "service must be a local URL (http://localhost:<port>, http://127.0.0.1:<port>, or http://[::1]:<port>)",
+        )
+        .into_response();
+    }
     let hostname = format!("{sub}.{}", cfg.zone_name);
     let protect = req.protect_access.unwrap_or(true);
     let allow_email = req.allow_email.unwrap_or_default().trim().to_string();
+    if allow_email.len() > 254
+        || allow_email
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+        || (!allow_email.is_empty() && (!allow_email.contains('@') || !allow_email.contains('.')))
+    {
+        return crate::core::error::CarbonError::bad_request("invalid allow_email").into_response();
+    }
     let h_clone = hostname.clone();
     let res = tokio::task::spawn_blocking(move || {
         let cfg_path = format!("/accounts/{}/cfd_tunnel/{}/configurations", cfg.account_id, cfg.tunnel_id);
@@ -591,5 +632,16 @@ mod tests {
         );
         assert_eq!(extract_asset_sha256(&json, "cloudflared-linux-arm64"), None);
         assert_eq!(extract_asset_sha256(&json, "missing"), None);
+    }
+
+    #[test]
+    fn tunnel_origin_must_be_local() {
+        assert!(valid_local_service("http://localhost:3000"));
+        assert!(valid_local_service("http://127.0.0.1:8080/app"));
+        assert!(valid_local_service("http://[::1]:3000"));
+        assert!(!valid_local_service("http://169.254.169.254/latest"));
+        assert!(!valid_local_service("https://evil.example.com"));
+        assert!(!valid_local_service("ftp://localhost:21"));
+        assert!(!valid_local_service("http://localhost:3000\nX: y"));
     }
 }

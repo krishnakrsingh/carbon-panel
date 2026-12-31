@@ -17,6 +17,8 @@ pub fn router() -> axum::Router<crate::features::identity::auth::AuthState> {
         .route("/api/telemetry", get(telemetry::get_telemetry))
         .route("/api/telemetry/stream", get(telemetry::stream_telemetry))
         .route("/api/activity", get(activity::list_activity))
+        .route("/api/activity/export", get(activity::export_activity))
+        .route("/api/activity/verify", get(activity::verify_activity))
         .route("/api/logs/units", get(journal::list_units))
         .route("/api/logs/journal", get(journal::get_journal))
         .route("/api/logs/journal/ws", get(journal::journal_ws))

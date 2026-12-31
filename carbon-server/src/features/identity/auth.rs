@@ -66,13 +66,14 @@ pub enum ExposureMode {
 pub struct PanelConfig {
     pub username: String,
     pub password_hash: String,
+    #[serde(with = "crate::core::secrets::sealed_string")]
     pub session_secret: String,
     pub bind: String,
     /// Enabled TOTP secret (Base32); `None` until 2FA enrolment completes.
-    #[serde(default)]
+    #[serde(default, with = "crate::core::secrets::sealed_opt_string")]
     pub totp_secret: Option<String>,
     /// Secret awaiting confirmation in the enrolment flow.
-    #[serde(default)]
+    #[serde(default, with = "crate::core::secrets::sealed_opt_string")]
     pub totp_pending_secret: Option<String>,
     /// SHA-256 hashes of single-use recovery codes (plaintext is shown once).
     #[serde(default)]

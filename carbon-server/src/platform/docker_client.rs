@@ -144,6 +144,14 @@ pub fn redact_env(env: &[serde_json::Value]) -> Vec<serde_json::Value> {
         "PRIVATE",
         "CREDENTIAL",
         "AUTH",
+        "KEY",
+        "DSN",
+        "CONNECTION",
+        "WEBHOOK",
+        "PASS",
+        "DATABASE_URL",
+        "REDIS_URL",
+        "MONGO_URL",
     ];
     env.iter()
         .map(|v| {
