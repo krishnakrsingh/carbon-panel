@@ -15,12 +15,12 @@ The wedge is **agent safety on a real server**, not hosting-panel breadth. Codin
 | Phase | Outcome | State | Rough progress |
 | --- | --- | --- | --- |
 | **0 — Reset** | Fresh focus, honest docs, real smoke test, no metric ratchets | **Done** | 100% |
-| **1 — Prove the golden path** | Agent deploys repo + DB + TLS + backups + rollback on a fresh Ubuntu VPS, reliably, nightly | **In progress — blocked on first live run** | ~75% |
-| **2 - Safety moat** | A compromised/hallucinating agent cannot trivially destroy the host; operator can undo it | **In progress - core controls landed locally** | ~55% |
-| **3 — Agent UX** | Pairing and golden path feel effortless from any coding agent | **Ahead** | ~20% |
-| **4 — Distribution** | Signed releases, real users, demo, launch | **Ahead** | ~10% |
+| **1 — Prove the golden path** | Agent deploys repo + DB + TLS + backups + rollback on a fresh Ubuntu VPS, reliably, nightly | **Code-complete; only public-VPS run + 14 nights remain** | ~85% |
+| **2 - Safety moat** | A compromised/hallucinating agent cannot trivially destroy the host; operator can undo it | **Core + hardening landed; privsep migration incremental** | ~80% |
+| **3 — Agent UX** | Pairing and golden path feel effortless from any coding agent | **Mostly done (pairing, prompt, mobile approvals, nav)** | ~80% |
+| **4 — Distribution** | Signed releases, real users, demo, launch | **Artifacts ready; real tag/users/video remain** | ~55% |
 
-Overall: roughly **30–35% of roadmap items**, but the core wedge (MCP control plane + approvals + audit + launch/undo) exists and the golden-path blockers found by inspection are fixed. The next gate is real-world proof, not more code.
+Overall: roughly **65% of roadmap items** are code-complete and locally/WSL-verified. The core wedge (MCP control plane + approvals + audit + launch/undo + TLS + coexistence) exists and the golden path is green in WSL with real ACME/Pebble. The remaining gates are real-world proof (public VPS, first release tag, design partners) and a few deep hardening items (full privsep migration, container/volume undo, mobile push).
 
 ## What is done (commits `c85cd03`, `84c437c`, plus local safety commit)
 
@@ -63,7 +63,9 @@ Overall: roughly **30–35% of roadmap items**, but the core wedge (MCP control 
 - **Not done in Phase 2:** privilege separation (service still root), container/namespace exec sandbox, container/nginx snapshot undo, key rotation ceremony, off-box audit anchor.
 
 ### Verified locally (not on a public VPS)
-- `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (235 passed on Windows, 238 passed on Linux after Phase 2), `cargo build --locked`.
+- `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (**245 passed on Windows + 2 helper tests; 249 + 2 on Linux**), `cargo build --locked` (both `carbon` and `carbon-priv-helper`).
+- UI: **41 vitest tests across 7 files pass**, production build green.
+- **Latest WSL run (final binary):** `vps_golden_path.py --local --pebble` → VPS GOLDEN PATH OK (real HTTP-01 TLS + chain verify + backup/restore + undo); `priv_helper_smoke.sh` → HELPER SMOKE OK.
 - **WSL Ubuntu 24.04 golden path re-run green after Phase 2** (`scripts/vps_golden_path.py --local`): launch -> Nginx -> DB network -> backup -> mutate -> restore -> `undo_change`; local fixture repo on loopback is enabled only in `--local` mode via `CARBON_ALLOW_LOCAL_REPO_HOSTS=1` so production SSRF checks stay strict. `python scripts/golden_path.py` and UI 7 tests/build green.
 - **Real ACME/TLS path proven locally with Pebble** (`--local --pebble`): full HTTP-01 issuance + Nginx SSL attach + chain verification green in WSL, no public VPS. The run caught and fixed two real TLS bugs: launch_app never set an ACME contact (now auto-provisions `admin@<domain>`), and challenge tokens under the root-only data dir gave Nginx 403 (now served from a dedicated `/var/lib/carbon/acme-webroot` on every site). Windows 236 / Linux 239 tests pass.
 - **Provider-neutral VPS validation:** `scripts/remote_golden_path.py` runs the public-mode golden path over SSH against any Ubuntu VPS (key or password), plus manual workflow `golden-path-remote.yml`; Hetzner is now just the optional disposable-nightly provider, not a dependency.

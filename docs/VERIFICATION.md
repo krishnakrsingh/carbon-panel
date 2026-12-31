@@ -2,6 +2,31 @@
 
 Honest, dated record of what has actually been run and what has not. Update this file with every release and every nightly run.
 
+## 2026-12-31 - Phase 2 remainder + Phase 3/4 code-complete (local + WSL verification)
+
+| Check | Result |
+| --- | --- |
+| Windows `cargo test --locked` | **245 passed**, 0 failed (main bin) + 2 helper-bin tests |
+| Linux `cargo test --locked` (`rust:1-bookworm`) | **249 passed** + 2 helper tests |
+| `cargo clippy --all-targets -- -D warnings` / `cargo fmt --check` | pass |
+| UI `npm test` / `npm run build` | **41 tests passed (7 files)**, build green |
+| Windows MCP smoke `python scripts/golden_path.py` | GOLDEN PATH OK (124 tools) |
+| WSL full golden path `--local --pebble` (rebuilt final binary) | **VPS GOLDEN PATH OK (Pebble TLS)** incl. backup/restore/undo |
+| Privileged helper smoke `scripts/priv_helper_smoke.sh` | **HELPER SMOKE OK** (traversal rejected; vhost install→curl 200→remove) |
+| Workflow/issue YAML parse | all 9 YAML files parse |
+| Setup script `bash -n` + client assertions | pass (Claude/Codex/OpenCode/Cursor/VSCode/Windsurf/Gemini) |
+
+What landed in this batch (see `docs/ROADMAP.md` checkboxes):
+
+- **Exec container sandbox** (`mcp/exec_sandbox.rs`, opt-in `CARBON_MCP_EXEC_SANDBOX=container`): locked-down `docker run` with `--cap-drop ALL`, `no-new-privileges`, pids/memory caps, workspace bind-mount, env-key forwarding, timeout `docker kill`; argv builder unit-tested.
+- **Nginx config undo**: bounded 10-copy history before every vhost overwrite/removal, explicit undo snapshots, `UndoStep::RestoreNginxConfig` wired into `publish_app`; Caddy publishes record `RemoveCaddySite`.
+- **Reverse-proxy coexistence** (`edge/proxy_coexist.rs`): `ss -ltnp` parser (Nginx/Caddy/Apache/other), managed Caddy adapter (`sites.d/*.caddy` + import + validate/reload), conflict guidance; launch treats Caddy TLS as Caddy-managed.
+- **Privilege-separation foundation**: `src/bin/carbon-priv-helper.rs` (stdin content, slug-only names, 2 MiB cap, `nginx -t` gate + rollback), `platform/privileged.rs` broker, `packaging/carbon.sudoers`, `carbon-hardened.service`, `harden-privsep.sh`; Nginx write/remove/reload route via helper only when non-root (root path unchanged).
+- **Phase 3**: `golden_path` MCP prompt (scope-gated), Codex TOML + OpenCode JSON pairing in `setup.sh`, `carbon pair` CLI guide; UI approval cards/notifications + nav declutter (subagent, 41 tests).
+- **Phase 4 artifacts**: `release.yml` (dual-arch + checksums + cosign), golden-path/safety issue forms, `demo_60s.md` + `demo_wsl.sh`, `LAUNCH_POST.md`, `DESIGN_PARTNERS.md`; removed the duplicate release job from `build.yml`; updated issue-template config.
+
+Still not verified / not code-complete: real public-VPS Let's Encrypt + 14-night gate (use `remote_golden_path.py` on a clean box); full privsep migration of WAF/cron/apt writes and switching the default unit; container/volume snapshot undo; true mobile push; first real tag run of `release.yml`; actual 60-second screen recording and 5 design partners.
+
 ## 2026-12-31 - Real ACME/TLS path proven in WSL with Pebble + provider-agnostic SSH runner
 
 Environment: WSL2 Ubuntu 24.04.5, Docker 29.1.3, Nginx 1.24.0. Instead of a public VPS, the run uses **Pebble** (Let's Encrypt's own RFC-compliant ACME test CA) plus `pebble-challtestsrv` (answers DNS for the test name with `127.0.0.1`) on the host network, so Pebble's HTTP-01 validator reaches the host Nginx on port 80. This exercises the exact production ACME code path (account registration, newOrder, HTTP-01 token, challenge polling, finalize, cert download, Nginx SSL attach).

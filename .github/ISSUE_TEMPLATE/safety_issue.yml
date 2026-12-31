@@ -1,0 +1,134 @@
+name: Safety-moat feedback (not a vulnerability report)
+description: Non-sensitive feedback on approvals, deny-lists, audit, undo, secrets and agent containment
+title: "[safety] "
+labels: ["type:security", "area:safety", "status:needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## ⚠️ Found a security vulnerability? Do **not** file it here.
+
+        Carbon treats AI agents as untrusted principals, and we take
+        vulnerabilities seriously. **Please report them privately** so we can
+        fix them before public disclosure:
+
+        - 🔐 **Private vulnerability reporting:**
+          <https://github.com/krishnakrsingh/carbon-panel/security/advisories/new>
+        - 📄 See [`SECURITY.md`](https://github.com/krishnakrsingh/carbon-panel/blob/main/SECURITY.md)
+          and [`docs/SECURITY.md`](https://github.com/krishnakrsingh/carbon-panel/blob/main/docs/SECURITY.md)
+          for the threat model and what to include.
+
+        **Do not paste working exploit code, live tokens, passwords, private
+        keys, or a step-by-step bypass of a live host into this public form.**
+        If you are unsure whether something is a vulnerability, report it
+        privately first — it can always be moved here later.
+
+  - type: markdown
+    attributes:
+      value: |
+        ### What this form *is* for
+
+        This form collects **non-sensitive safety-moat feedback**: rough design
+        gaps, confusing approval/audit/undo behaviour, false positives in the
+        command deny-list, documentation mismatches, or hardening ideas.
+        Describe the **category and impact in general terms** without a
+        copy-pasteable attack or any secrets.
+
+  - type: dropdown
+    id: feedback_type
+    attributes:
+      label: Type of safety feedback
+      options:
+        - "Defence gap / missing control (general description, no exploit)"
+        - "Possible bypass idea — I will keep it high-level and report a working PoC privately"
+        - "Approval-gate UX / fatigue / confusing prompt"
+        - "Deny-list false positive (a safe command was blocked)"
+        - "Deny-list false negative concern (a class of command seems missing)"
+        - "Audit log / hash-chain / export issue"
+        - "Undo / backup / restore safety concern"
+        - "Secrets-at-rest / key-handling concern"
+        - "Token scope / preset / workspace-root containment concern"
+        - "Pause switch / rate limit / session concern"
+        - "Documentation does not match actual behaviour"
+        - "Other safety feedback"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: control_area
+    attributes:
+      label: Which part of the safety moat?
+      description: Pick the closest control; choose several in the description if it spans layers.
+      options:
+        - "Scoped tokens / presets / toolsets"
+        - "Per-token workspace_root confinement"
+        - "In-turn approvals / one-time grants"
+        - "Global pause switch"
+        - "Hard command deny-list / bounded exec"
+        - "File/path guards"
+        - "Secrets at rest (XChaCha20-Poly1305 / secret.key)"
+        - "Tamper-evident audit log (hash chain)"
+        - "Undo snapshots / DB backup & restore"
+        - "SSRF / URL / repo validation"
+        - "Rate limiting / body-size caps"
+        - "systemd hardening / service privileges"
+        - "Not sure / cross-cutting"
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary (non-sensitive)
+      description: |
+        Describe the concern in general terms. Focus on the control, the
+        expected safe behaviour, and the kind of impact — **not** a working
+        payload. Example: "the file tool's read guard may not cover a mounted
+        backup path; I have not included a working traversal string."
+      placeholder: "A safety control seems incomplete when ... The expected safe behaviour is ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: observed
+    attributes:
+      label: What did you observe vs. expect?
+      description: General behaviour, UI text, log lines with secrets redacted, or doc references. Do not include live credentials or a full exploit.
+
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Environment (if behaviour-related)
+      options:
+        - "WSL2 Ubuntu 24.04 — local / Pebble golden path"
+        - "Public VPS — Ubuntu 24.04"
+        - "Public VPS — Ubuntu 22.04"
+        - "Local Linux VM / container"
+        - "Not environment-specific / design feedback"
+    validations:
+      required: false
+
+  - type: input
+    id: version
+    attributes:
+      label: Carbon version / commit (if applicable)
+      description: Output of `carbon version`, release tag, or commit SHA.
+      placeholder: "v3.0.0 / commit abc1234"
+
+  - type: textarea
+    id: docs_reference
+    attributes:
+      label: Relevant docs or code references
+      description: Links to docs/SECURITY.md, docs/STATUS.md, or source paths (e.g. carbon-server/src/features/mcp/exec.rs).
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Agreement
+      options:
+        - label: I have NOT included secrets, tokens, keys, live host details, or a working exploit/PoC in this issue.
+          required: true
+        - label: If I have a concrete, exploitable vulnerability, I will report it privately via GitHub Security Advisories instead.
+          required: true
+        - label: I searched existing public issues and docs/SECURITY.md first.
+          required: true

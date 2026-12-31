@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Security vulnerability (private)
+    url: https://github.com/krishnakrsingh/carbon-panel/security/advisories/new
+    about: Report vulnerabilities privately via GitHub private vulnerability reporting — never in a public issue.
   - name: Documentation
     url: https://github.com/krishnakrsingh/carbon-panel/tree/main/docs
-    about: Architecture, API reference, deployment and development guides.
-  - name: Security issue
-    url: https://github.com/krishnakrsingh/carbon-panel/security/policy
-    about: Please report vulnerabilities privately, not in a public issue.
+    about: Architecture, security model, operations, verification log and roadmap.

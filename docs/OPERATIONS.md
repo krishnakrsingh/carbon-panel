@@ -52,6 +52,10 @@ carbon mcp-token revoke --id <id>
 | `CARBON_SECRET_KEY` | generated file `<config-dir>/secret.key` (`0600`) | 64-hex key used to seal stored secrets (deploy env vars, Cloudflare/GitHub/tunnel credentials, webhooks) with XChaCha20-Poly1305. |
 | `CARBON_ACME_WEBROOT` | `/var/lib/carbon/acme-webroot` | Directory Nginx serves `/.well-known/acme-challenge/` from for HTTP-01. Must be readable/traversable by the Nginx user; Carbon manages `0755`/`0644` permissions. Override only if you also change the generated vhost root. |
 | `CARBON_ACME_DIRECTORY` | Let's Encrypt production | ACME directory URL override (used by the Pebble local test CA; not for normal operation). |
+| `CARBON_MCP_EXEC_SANDBOX` | unset (`host`) | Set `container` to run agent shell commands inside a locked-down ephemeral Docker container (`--cap-drop ALL`, no-new-privileges, pids/mem caps, workspace bind-mount). |
+| `CARBON_MCP_EXEC_SANDBOX_IMAGE` | `ubuntu:24.04` | Image used by the exec sandbox. |
+| `CARBON_PRIV_HELPER` | `/usr/local/libexec/carbon-priv-helper` | Root helper used by the optional unprivileged `carbon` service for Nginx writes/reload. |
+| `CARBON_CADDY_SITES_DIR` / `CARBON_CADDYFILE` | `/etc/caddy/sites.d`, `/etc/caddy/Caddyfile` | Caddy coexistence adapter paths (used when Caddy owns :80/:443). |
 | `CARBON_ALLOW_LOCAL_REPO_HOSTS` | unset | **Test-only.** Set `1` to let the golden-path runner clone its loopback fixture repo. Never set in production. |
 | `CARBON_ALLOW_NON_UBUNTU` | unset | Set `1` to install on other Debian-family hosts. |
 
@@ -113,6 +117,22 @@ The manual workflow `.github/workflows/golden-path-remote.yml` runs the same ove
 - HTTP-01 challenges are served from `/var/lib/carbon/acme-webroot` (override `CARBON_ACME_WEBROOT`), **not** the site docroot. This matters because the panel may run as root with its data under `/root` (mode `0700`), which Nginx workers cannot traverse; the dedicated webroot is explicitly `0755`/`0644`.
 - If no ACME account email is configured, the first TLS issuance auto-provisions `admin@<domain>` so agent-driven `launch_app` TLS is zero-touch. Set the real contact in Settings/TLS afterwards.
 - Real Let's Encrypt issuance needs the domain to resolve to the host and port 80 reachable from the internet (provider firewall/security group included).
+
+## Privilege separation (optional hardening)
+
+The default install runs the panel as root (needed for Docker/Nginx/systemd). An opt-in hardened mode runs the service as an unprivileged `carbon` user and delegates Nginx mutations to a narrow root helper:
+
+```bash
+# build both binaries first
+cd carbon-server && cargo build --release --bin carbon --bin carbon-priv-helper && cd ..
+sudo install -m 0755 carbon-server/target/release/carbon /usr/local/bin/carbon
+# from the repo root (or a release dir containing packaging/):
+sudo packaging/harden-privsep.sh carbon-server/target/release/carbon-priv-helper
+```
+
+The script creates the `carbon` user (added to the `docker` group), installs the helper to `/usr/local/libexec`, installs the sudoers policy (`/etc/sudoers.d/carbon-panel`, validated with `visudo`), re-owns `/etc/carbon-panel` and `/var/lib/carbon`, and swaps in `carbon-hardened.service` (the previous unit is backed up to `carbon.service.root-bak`). Nginx vhost install/remove/reload then go through the helper, which validates the file name (`carbon-<slug>.conf`), caps content at 2 MiB, runs `nginx -t`, and rolls back on failure.
+
+Current scope: Nginx + Docker-group access. WAF include generation, `/etc/cron.d` jobs and package installs still run in-process — see `docs/SECURITY.md` before treating this as a complete non-root deployment. Verify the helper safely with `sudo bash scripts/priv_helper_smoke.sh`.
 
 ## Troubleshooting
 

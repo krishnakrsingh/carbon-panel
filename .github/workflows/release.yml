@@ -1,0 +1,409 @@
+name: Release — signed Linux binaries + bundle
+
+# Phase 4 distribution workflow.
+#
+# Triggers:
+#   * push of a version tag `v*` (e.g. v3.0.0)  -> builds, signs and PUBLISHES a release
+#   * workflow_dispatch with a version string     -> builds, signs and creates a DRAFT release
+#                                                    (safe to inspect; a human publishes it)
+#
+# Artifacts attached to the GitHub Release:
+#   carbon-linux-amd64 / carbon-linux-arm64       cross-compiled *-gnu release binaries
+#   carbon-linux-<arch>.sha256                    SHA-256 checksum (install.sh verifies this)
+#   carbon-linux-<arch>.sig / .pem                keyless cosign signature + certificate
+#   carbon-panel-linux-<ver>.tar.gz (+ .sha256/.sig/.pem)
+#       combined bundle: BOTH binaries, packaging/install.sh + carbon.service,
+#       scripts/ validators, and a copy of carbon-ui/dist.
+#
+# ---------------------------------------------------------------------------
+# HOW THE UI REACHES THE BINARY (verified in source, do not "fix" this):
+#   The React app is NOT served from a filesystem directory at runtime.
+#   carbon-server/src/app/static_ui.rs:5-9 derives rust_embed::Embed with
+#       #[folder = "../carbon-ui/dist"]
+#   so the production bundle is compiled INTO the binary. Consequence:
+#   `npm run build` (creating carbon-ui/dist) MUST finish before any
+#   `cargo`/`cross` build, otherwise rust-embed fails (or embeds a stale UI).
+#   No runtime dist/ folder is required on the server; the tarball copy of
+#   dist is included for inspection / separate static hosting only.
+#
+# CROSS + THE SIBLING UI DIRECTORY:
+#   `cross` bind-mounts only the Cargo project root (carbon-server/) into its
+#   build container. rust-embed reads `../carbon-ui/dist`, a SIBLING of the
+#   crate that lives outside that mount. CROSS_CONTAINER_OPTS below bind-mounts
+#   the host carbon-ui/ directory to both candidate in-container locations
+#   (`/carbon-ui` for cross's classic `/project` layout, and the absolute
+#   workspace path for path-preserving layouts). The relative
+#   `../carbon-ui/dist` path then resolves under either cross layout.
+#
+# RELATIONSHIP TO build.yml (important for the integrator):
+#   .github/workflows/build.yml already builds *-musl binaries and contains a
+#   tag-triggered `release` job that also uploads carbon-linux-{amd64,arm64}.
+#   On a `v*` tag BOTH workflows run and both touch the same release/assets.
+#   This new workflow is additive and does NOT modify build.yml. To make this
+#   file the single publisher, disable/remove build.yml's `release` job (or
+#   narrow its tag trigger) in a follow-up edit. Until then, expect duplicate
+#   asset uploads / possible "asset already exists" failures from build.yml.
+#
+# The gnu binaries target glibc (cross gnu images) and run on Ubuntu 22.04/24.04.
+# ---------------------------------------------------------------------------
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build/release, with or without a leading v (e.g. 3.0.0 or v3.0.0)"
+        required: true
+        type: string
+      draft:
+        description: "Create as a draft release (recommended for manual runs)"
+        required: false
+        type: boolean
+        default: true
+
+# Least privilege by default; the signing/publishing jobs elevate explicitly.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-binaries:
+    name: Build ${{ matrix.artifact }} (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write # OIDC token for keyless cosign signing
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            artifact: carbon-linux-amd64
+          - target: aarch64-unknown-linux-gnu
+            artifact: carbon-linux-arm64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # The UI must be built BEFORE the Rust binary because rust-embed bakes
+      # carbon-ui/dist into the binary at compile time.
+      - name: Setup Node 20
+        uses: actions/setup-node@v7
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: carbon-ui/package-lock.json
+
+      - name: Build embedded UI (carbon-ui/dist)
+        working-directory: carbon-ui
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+          test -f dist/index.html
+          echo "UI bundle files: $(find dist -type f | wc -l)"
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: carbon-server
+          key: release-${{ matrix.target }}
+
+      # `cross` provides the gnu cross-toolchains (incl. aarch64 linker) in
+      # containers. Installed from source as requested; a prebuilt
+      # cargo-binstall/taiki-e install would be faster but this is explicit.
+      - name: Install cross
+        run: cargo install cross --locked
+
+      - name: Cross-compile release binary
+        working-directory: carbon-server
+        env:
+          # Expose the sibling carbon-ui/ directory inside the cross container.
+          # See the "CROSS + THE SIBLING UI DIRECTORY" note in the header.
+          CROSS_CONTAINER_OPTS: >-
+            -v ${{ github.workspace }}/carbon-ui:/carbon-ui:ro
+            -v ${{ github.workspace }}/carbon-ui:${{ github.workspace }}/carbon-ui:ro
+        run: |
+          set -euo pipefail
+          # Fail early with a clear message if the UI bundle is missing.
+          test -f ../carbon-ui/dist/index.html
+          cross build --release --locked --target ${{ matrix.target }}
+
+          SRC="target/${{ matrix.target }}/release/carbon"
+          test -f "$SRC"
+          cp "$SRC" "../${{ matrix.artifact }}"
+          cd ..
+
+          chmod 0755 "${{ matrix.artifact }}"
+          file "${{ matrix.artifact }}" || true
+          sha256sum "${{ matrix.artifact }}" > "${{ matrix.artifact }}.sha256"
+          echo "--- checksum ---"
+          cat "${{ matrix.artifact }}.sha256"
+
+      # cosign v3 changed `sign-blob` output toward bundles; pin the latest v2
+      # so we reliably get separate .sig and .pem files for every binary.
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+        with:
+          cosign-release: v2.6.6
+
+      - name: Keyless-sign binary (writes .sig + .pem)
+        run: |
+          set -euo pipefail
+          cosign sign-blob --yes \
+            --output-signature "${{ matrix.artifact }}.sig" \
+            --output-certificate "${{ matrix.artifact }}.pem" \
+            "${{ matrix.artifact }}"
+          test -s "${{ matrix.artifact }}.sig"
+          test -s "${{ matrix.artifact }}.pem"
+
+      - name: Upload ${{ matrix.artifact }} artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.artifact }}
+            ${{ matrix.artifact }}.sha256
+            ${{ matrix.artifact }}.sig
+            ${{ matrix.artifact }}.pem
+          if-no-files-found: error
+          retention-days: 14
+
+  package-and-release:
+    name: Assemble bundle and publish GitHub Release
+    needs: build-binaries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write # create/update the release and upload assets
+      id-token: write # sign the tarball keylessly
+    steps:
+      - name: Checkout (for packaging/, scripts/ and UI sources)
+        uses: actions/checkout@v7
+
+      # The tarball ships a copy of the exact UI build. Rebuild it here rather
+      # than threading dist through build artifacts (fast and tag-accurate).
+      - name: Setup Node 20
+        uses: actions/setup-node@v7
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: carbon-ui/package-lock.json
+
+      - name: Build UI dist for the bundle
+        working-directory: carbon-ui
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run build
+          test -f dist/index.html
+
+      - name: Download signed binary artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release-assets
+
+      - name: Resolve tag / version / release mode
+        id: ver
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            RAW="$INPUT_VERSION"
+            case "$RAW" in
+              v*) TAG="$RAW" ;;
+              *)  TAG="v$RAW" ;;
+            esac
+            DRAFT="$INPUT_DRAFT"
+          else
+            # Tag push: GITHUB_REF_NAME is the tag itself (e.g. v3.0.0).
+            TAG="$REF_NAME"
+            DRAFT="false"
+          fi
+          VERSION="${TAG#v}"
+          # Basic semver-ish guard so a typo cannot produce a weird asset name.
+          printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+' \
+            || { echo "::error::version '$VERSION' does not look like x.y.z"; exit 1; }
+          case "$TAG" in
+            *-*) PRERELEASE="true" ;;
+            *)   PRERELEASE="false" ;;
+          esac
+          {
+            echo "tag=$TAG"
+            echo "version=$VERSION"
+            echo "draft=$DRAFT"
+            echo "prerelease=$PRERELEASE"
+          } >> "$GITHUB_OUTPUT"
+          echo "Resolved tag=$TAG version=$VERSION draft=$DRAFT prerelease=$PRERELEASE"
+
+      - name: Flatten binaries and stage tarball
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p publish stage
+
+          # Flatten the per-arch artifact directories into publish/. File names
+          # are unique across arches (carbon-linux-amd64* vs carbon-linux-arm64*).
+          find release-assets -type f -exec cp -t publish/ {} +
+          echo "--- publish/ after flatten ---"
+          ls -1 publish/
+
+          STAGE="stage/carbon-panel-linux-${VERSION}"
+          mkdir -p "$STAGE/packaging" "$STAGE/scripts" "$STAGE/carbon-ui"
+
+          cp "publish/carbon-linux-amd64" "$STAGE/carbon-linux-amd64"
+          cp "publish/carbon-linux-arm64" "$STAGE/carbon-linux-arm64"
+
+          # Keep the repo's packaging layout so install.sh finds carbon.service
+          # next to itself (dirname "$0").
+          cp packaging/install.sh   "$STAGE/packaging/install.sh"
+          cp packaging/carbon.service "$STAGE/packaging/carbon.service"
+          # Top-level convenience copies: `tar xzf ... && sudo bash install.sh`.
+          cp packaging/install.sh   "$STAGE/install.sh"
+          cp packaging/carbon.service "$STAGE/carbon.service"
+
+          # Validators + read-only audit scripts.
+          cp scripts/*.py scripts/*.sh "$STAGE/scripts/"
+
+          # Copy of the embedded UI bundle (not required at runtime).
+          cp -a carbon-ui/dist "$STAGE/carbon-ui/dist"
+
+          chmod 0755 "$STAGE/install.sh" "$STAGE/packaging/install.sh" \
+                    "$STAGE/carbon-linux-amd64" "$STAGE/carbon-linux-arm64"
+
+          TARBALL="carbon-panel-linux-${VERSION}.tar.gz"
+          tar -C stage -czf "publish/${TARBALL}" "carbon-panel-linux-${VERSION}"
+          ( cd publish && sha256sum "$TARBALL" > "${TARBALL}.sha256" )
+
+          echo "--- tarball contents (first 60 entries) ---"
+          tar -tzf "publish/${TARBALL}" | head -60
+          echo "--- publish/ final ---"
+          ls -1 publish/
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@v3
+        with:
+          cosign-release: v2.6.6
+
+      - name: Keyless-sign tarball
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          T="publish/carbon-panel-linux-${VERSION}.tar.gz"
+          cosign sign-blob --yes \
+            --output-signature "${T}.sig" \
+            --output-certificate "${T}.pem" \
+            "$T"
+          test -s "${T}.sig"
+          test -s "${T}.pem"
+
+      # Curated header; GitHub's auto-generated "What's Changed" is appended
+      # after this body (softprops prepends body to generated notes).
+      - name: Write release notes
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<'EOF'
+          # Carbon Panel __VERSION__
+
+          Guardrailed MCP control plane that lets an AI coding agent operate a
+          real Ubuntu server — with scoped tokens, in-turn approvals, a hard
+          command deny-list, undo snapshots, encrypted secrets and a
+          hash-chained audit trail.
+
+          These are **gnu** Linux builds (glibc) for Ubuntu 22.04/24.04 on
+          `x86_64` and `aarch64`. The React UI is embedded in the binary
+          (`rust-embed`), so no separate UI directory or web server is needed
+          to run Carbon.
+
+          ## Quick install (Ubuntu 22.04 / 24.04)
+
+          ```bash
+          curl -fsSL https://raw.githubusercontent.com/krishnakrsingh/carbon-panel/main/packaging/install.sh | sudo bash
+          ```
+
+          The installer downloads the checksummed binary for your architecture,
+          verifies its SHA-256, installs the hardened systemd unit, and starts
+          the panel in loopback-only setup mode.
+
+          ## Verify a downloaded binary
+
+          ```bash
+          # Example for amd64; use carbon-linux-arm64* on ARM hosts.
+          sha256sum -c carbon-linux-amd64.sha256
+
+          cosign verify-blob \
+            --certificate carbon-linux-amd64.pem \
+            --signature carbon-linux-amd64.sig \
+            --certificate-identity-regexp 'https://github\.com/krishnakrsingh/carbon-panel/\.github/workflows/release\.yml@.*' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            carbon-linux-amd64
+          ```
+
+          The same commands apply to the tarball (`.tar.gz` + `.sha256` +
+          `.sig` + `.pem`). Signatures are **keyless** (GitHub Actions OIDC +
+          Fulcio/Rekor); no public key file is required.
+
+          ## Bundle contents
+
+          `carbon-panel-linux-__VERSION__.tar.gz` contains:
+
+          - `carbon-linux-amd64`, `carbon-linux-arm64` — release binaries (UI embedded)
+          - `install.sh`, `carbon.service` — top-level convenience copies
+          - `packaging/install.sh`, `packaging/carbon.service` — canonical installer + unit
+          - `scripts/` — `golden_path.py`, `vps_golden_path.py`, `remote_golden_path.py`, audit scripts
+          - `carbon-ui/dist/` — the exact embedded UI build (for inspection or separate hosting)
+
+          Extract with `tar -xzf carbon-panel-linux-__VERSION__.tar.gz`, then
+          run `sudo bash install.sh` inside the extracted directory.
+
+          ## Honest verification status
+
+          - The golden path (`launch_app` -> Postgres on the shared
+            `carbon-apps` network -> Nginx -> ACME HTTP-01 -> backup -> mutate ->
+            restore -> `undo_change`) is verified on **WSL2 Ubuntu 24.04** with
+            real Docker + Nginx and the **Pebble** ACME test CA.
+          - A run on a **public VPS with real Let's Encrypt**, plus the
+            14-consecutive-night gate, is still pending. See
+            `docs/STATUS.md` and `docs/VERIFICATION.md` for the dated log.
+          - Keyless release signing is introduced by this workflow. Older
+            releases may only have checksums / optional minisign signatures
+            produced by `build.yml`.
+
+          ## What's changed
+          EOF
+          # The heredoc is quoted (to protect Markdown backticks); substitute the
+          # version placeholder afterwards.
+          sed -i "s/__VERSION__/${VERSION}/g" release-notes.md
+          echo "--- release-notes.md (head) ---"
+          head -20 release-notes.md
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Carbon Panel ${{ steps.ver.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          draft: ${{ steps.ver.outputs.draft == 'true' }}
+          prerelease: ${{ steps.ver.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          body_path: release-notes.md
+          files: publish/*
+          fail_on_unmatched_files: true

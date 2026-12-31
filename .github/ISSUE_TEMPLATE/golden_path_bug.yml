@@ -1,0 +1,148 @@
+name: Golden-path failure report
+description: A run of scripts/vps_golden_path.py, scripts/remote_golden_path.py or scripts/golden_path.py failed
+title: "[golden-path] "
+labels: ["type:bug", "area:golden-path", "status:needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping harden the Carbon golden path. This form is for
+        **reproducible failures of the validation scripts**
+        (`scripts/vps_golden_path.py`, `scripts/remote_golden_path.py`,
+        `scripts/golden_path.py`).
+
+        The golden path is: `launch_app` (clone -> build -> Postgres on the
+        shared `carbon-apps` network -> Nginx -> TLS) -> backup -> mutate ->
+        restore -> `undo_change`.
+
+        > **Do not paste secrets.** Redact passwords, tokens (`cbn_...`),
+        > SSH keys, cookies, and any real domain/IP you do not want public.
+        > If you found a security vulnerability, **do not use this form** —
+        > see the private reporting link in the security issue template.
+
+  - type: dropdown
+    id: failed_step
+    attributes:
+      label: Which step failed?
+      description: Pick the last `[n/7]` line printed before the error (or the phase before the numbered steps).
+      options:
+        - "Pre-flight: dependency install / Docker / Nginx / prerequisites"
+        - "[1/7] fixture repo + HTTPS git server"
+        - "[2/7] init + start Carbon"
+        - "[3/7] operator login + launchpad token"
+        - "[4/7] MCP launch_app (clone -> build -> DB -> nginx -> TLS -> backup policy -> undo)"
+        - "[5/7] verify app over nginx + DB reachable on shared network"
+        - "[6/7] backup -> mutate -> restore -> verify"
+        - "[7/7] undo_change rollback"
+        - "Cleanup / resource deletion after the checks"
+        - "Not sure — it failed before/around the numbered steps"
+        - "Multiple steps / flaky — see description"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Where did you run it?
+      description: The golden path is validated in WSL2/Pebble and on real Ubuntu VPS hosts.
+      options:
+        - "WSL2 Ubuntu 24.04 — `--local --pebble` (Pebble ACME test CA)"
+        - "WSL2 Ubuntu 24.04 — `--local` (HTTP-only, no ACME)"
+        - "WSL2 Ubuntu 22.04"
+        - "Public VPS — disposable Hetzner via nightly-vps.yml"
+        - "Public VPS — existing host over SSH via golden-path-remote.yml / remote_golden_path.py"
+        - "Public VPS — direct on the box with vps_golden_path.py"
+        - "Local Linux VM / other"
+        - "Other (describe below)"
+    validations:
+      required: true
+
+  - type: input
+    id: provider
+    attributes:
+      label: Provider / host details
+      description: "e.g. Hetzner cx22 fsn1, DigitalOcean droplet, local WSL2, home server. Include arch if not x86_64."
+      placeholder: "Hetzner cx22 (x86_64), Ubuntu 24.04"
+
+  - type: input
+    id: os
+    attributes:
+      label: OS, kernel and architecture
+      description: Output of `lsb_release -ds; uname -srm` (and Docker/Nginx versions if relevant).
+      placeholder: "Ubuntu 24.04.5 LTS, Linux 6.8.0 x86_64; Docker 29.1.3, Nginx 1.24.0"
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Carbon version or commit
+      description: Output of `carbon version`, the release tag, or `git rev-parse HEAD`.
+      placeholder: "v3.0.0 / commit abc1234"
+    validations:
+      required: true
+
+  - type: textarea
+    id: command
+    attributes:
+      label: Exact command and flags
+      description: The full command you ran, including `--local`, `--pebble`, `--domain`, `--binary`, `--keep-log`, etc.
+      render: shell
+      placeholder: |
+        sudo python3 scripts/vps_golden_path.py \
+          --binary carbon-server/target-linux/debug/carbon \
+          --local --pebble --keep-log
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: What actually happened?
+      description: Paste the key console output, especially the `GOLDEN PATH FAILED:` / `VPS GOLDEN PATH FAILED:` block and the failing check line.
+      render: shell
+      placeholder: |
+        [6/7] backup -> mutate -> restore -> verify
+        ...
+        VPS GOLDEN PATH FAILED: ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+      description: e.g. "restore_db_backup restores the seeded row and the check passes" or "undo removes the DB volume".
+    validations:
+      required: true
+
+  - type: textarea
+    id: server_log
+    attributes:
+      label: Carbon server.log excerpt
+      description: |
+        The validator prints the log path when run with `--keep-log`
+        (look for `server log: /tmp/carbon-vps-golden-*/server.log`).
+        Paste the relevant tail (last ~100–300 lines). **Redact secrets first.**
+      render: shell
+      placeholder: |
+        2026-... INFO ... launch_app ...
+        2026-... ERROR ...
+
+  - type: textarea
+    id: workaround
+    attributes:
+      label: Anything else? (workaround, retries, timing)
+      description: Did re-running help? Did it leave containers/volumes/sites behind? Include `docker ps -a`, `docker volume ls`, or `ls /etc/nginx/sites-enabled` if useful.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues (including closed ones) for the same failing step.
+          required: true
+        - label: I removed passwords, tokens, SSH keys, cookies and other secrets from the output.
+          required: true
+        - label: This is a golden-path / functionality bug, not a security vulnerability (vulnerabilities are reported privately).
+          required: true

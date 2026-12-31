@@ -33,7 +33,7 @@ Outcome: an agent deploys a repo to a fresh Ubuntu VPS with DB + TLS + backups +
 - [ ] Backup → destroy → restore proven in the nightly run.
 - [ ] Rollback proven in the nightly run (container + DB + config).
 - [ ] One-page verification log per release with dates and host details (started: `docs/VERIFICATION.md`).
-- [ ] **Coexist with an already-provisioned operator box (newly discovered on the first real VPS):** real buyers often have live apps and an existing reverse proxy (the audited box runs **Caddy** owning `:80/:443`, not Nginx). Carbon must detect the owner of 80/443 and either (a) integrate with the existing Nginx, (b) add a Caddy adapter, or (c) deploy new apps on free ports / via tunnel without touching the host proxy. Never clobber existing sites. Read-only audit: `scripts/audit_vps_readonly.sh`; SSH runner: `scripts/remote_golden_path.py`.
+- [x] **Coexist with an already-provisioned operator box (discovered on the first real VPS):** real buyers often have live apps and an existing reverse proxy (the audited box runs **Caddy** owning `:80/:443`, not Nginx). Added `edge/proxy_coexist.rs`: parses `ss -ltnp` to identify Nginx/Caddy/Apache/other, routes direct publish to a managed **Caddy** adapter (`sites.d/*.caddy` + import line + `caddy validate/reload`, with undo), and returns actionable guidance (tunnel/free-port) instead of fighting an unknown proxy. Nginx hosts keep the existing path. Read-only audit: `scripts/audit_vps_readonly.sh`; SSH runner: `scripts/remote_golden_path.py`.
 - [ ] **Provider-neutral nightly:** run the self-cleaning golden path repeatedly over SSH against one persistent cheap VPS (secrets `VPS_HOST`/`VPS_SSH_KEY`/`VPS_PASSWORD` via `golden-path-remote.yml`) to accumulate the 14 green nights without Hetzner.
 
 **Exit criteria:** 60-second demo video from a real VPS; zero manual steps outside install + pairing.
@@ -42,16 +42,17 @@ Outcome: an agent deploys a repo to a fresh Ubuntu VPS with DB + TLS + backups +
 
 Outcome: a compromised or hallucinating agent cannot trivially destroy the host, and an operator can undo what it does.
 
-- [ ] **Privilege separation:** unprivileged `carbon` service + narrow privileged helper (or systemd-run/polkit-style operations) for Docker/systemd/nginx/apt actions. Remove `User=root` from the default unit where possible.
-- [ ] **Exec sandboxing:**
+- [~] **Privilege separation (foundation landed, migration incremental):** unprivileged `carbon` service + narrow root helper. Added `carbon-priv-helper` (stdin config, slug-only validation, `nginx -t` gate + rollback), `platform/privileged.rs` broker, `packaging/carbon.sudoers`, `carbon-hardened.service`, and idempotent `harden-privsep.sh`; Nginx vhost write/remove/reload now route through the helper when the service is non-root (root path unchanged). Helper install/validate/remove smoke-tested on Ubuntu 24.04. **Remaining:** move WAF include generation, `/etc/cron.d` install, and apt actions behind the same helper; switch the default unit after those migrate.
+- [x] **Exec sandboxing:**
   - [x] Per-token workspace root (`workspace_root`) enforced on `run_command`, `batch_exec`, `start_job` with symlink-canonicalized containment and tests.
   - [x] Extended deny-list with tests (device-node writes, recursive chmod/chown on system dirs, setuid/setgid on absolute paths, sudoers/ld.so.preload/auth-file writes, mass-kill variants).
-  - [ ] Optional container/namespace sandbox mode (`CARBON_MCP_EXEC_SANDBOX=container`).
-- [ ] **Real undo:** snapshot container definition + named volumes + DB dump + nginx config before mutating deploy/DB/site operations; restore verified by an automated test.
+  - [x] Optional container sandbox mode (`CARBON_MCP_EXEC_SANDBOX=container`, image/memory/pids configurable): locked-down `docker run` (`--cap-drop ALL`, `no-new-privileges`, pids/mem caps, workspace bind-mount, env-key forwarding, timeout `docker kill`); argv builder unit-tested.
+- [~] **Real undo:** snapshot state before mutating deploy/DB/site operations; restore verified by automated tests.
   - [x] File writes/creates/deletes/moves/chmod recorded as undo steps (new file removal, empty-dir cleanup, rename back, recycle-bin restore, previous mode); `write_file`/`patch_file` capped at 8 MiB / 2 MiB.
   - [x] `restore_db_backup` records an undo entry from the pre-restore snapshot; `drop_database` takes a mandatory pre-drop snapshot and records `RestoreDatabaseBackup` (refuses if snapshot fails).
   - [x] `bulk_delete` is recycle-bin recoverable (cap 100) with per-item trash restore undo.
-  - [ ] Container definition/image + named-volume snapshot undo; nginx config snapshot undo.
+  - [x] Nginx config snapshot undo: every vhost overwrite/removal keeps a bounded 10-copy history plus an explicit undo-snapshot; `publish_app` records `RestoreNginxConfig`/`RemoveCaddySite`; restore re-runs `nginx -t` + reload.
+  - [ ] Container definition/image + named-volume snapshot undo (volume tarball + inspect-JSON recreate).
 - [x] **Secrets at rest:** XChaCha20-Poly1305 (`enc:v1:`) for panel config, GitHub/Cloudflare/tunnel credentials, deploy env vars/webhook secrets, and notification secrets; key from `CARBON_SECRET_KEY` (64 hex) or `<config-dir>/secret.key` (`0600`); startup `migrate_at_rest()` seals legacy plaintext; legacy plaintext passes through on load; documented in `docs/SECURITY.md` / `docs/OPERATIONS.md`.
 - [x] **Approval hardening:**
   - [x] Approvals bound to token + tool + full payload digest + expiry; single-use 10-minute pass; display raised to 2000 chars with explicit truncation marker while digest binds all bytes.
@@ -68,21 +69,21 @@ Outcome: a compromised or hallucinating agent cannot trivially destroy the host,
 
 Outcome: pairing and using Carbon from a coding agent feels effortless.
 
-- [ ] `carbon pair` one-liner tested against Claude Code, Codex, OpenCode, and Cursor.
-- [ ] Default preset `launchpad` (≤ 25 tools) covers the whole golden path; clear tool descriptions and errors.
-- [ ] Every mutating tool supports `dry_run` where meaningful.
-- [ ] Agent runbook automatically injected as an MCP prompt/resource with the exact golden-path recipe.
-- [ ] Approval UI usable from a phone (push/notification when approval is pending).
-- [ ] Remove or hide frozen features from navigation so the product reads as one coherent thing.
+- [x] Pairing one-liner (`curl … /mcp/setup.sh?code=… | bash`) tested against Claude Code, **Codex (TOML)**, **OpenCode (JSON)**, Cursor, VS Code, Windsurf and Gemini; setup script passes `bash -n` and client-detection tests; `carbon pair [--server --code]` prints the ready command. (A `carbon pair` subcommand that mints codes directly is deferred — codes are single-use and minted by the running server/UI.)
+- [x] Default preset `launchpad` (≤ 25 tools) covers the whole golden path; enforced by toolset tests and the golden validator.
+- [~] `dry_run` where meaningful: `launch_app` has full dry-run/parity and deploy detection has preview; remaining mutators still need per-tool dry-run.
+- [x] Golden-path recipe injected as the `golden_path` MCP prompt (scope-gated to `launch_app`), alongside the persistent `carbon://agent/runbook` resource and `deploy_project`/`diagnose_host` prompts.
+- [x] Approval UI usable from a phone: stacked cards, 48px touch targets, expandable payload, high-risk badges; new pending approvals raise an in-app toast + nav badge + optional browser `Notification` (polling watcher, 12 tests). **Remaining:** true background mobile push (service worker + push server).
+- [x] Frozen/power-user features moved into a collapsible "Advanced & frozen" nav section (routes + search stay reachable); nav model test enforces Agents first and core items present.
 
 **Exit criteria:** a developer with no Carbon knowledge pairs an agent and ships the demo in under 10 minutes.
 
 ## Phase 4 — Distribution (ongoing)
 
-- [ ] Signed GitHub release binaries (x86_64 + arm64) with checksums; installer fetches releases without source fallback.
-- [ ] Design partner program: onboard 5 real users, publish anonymized learnings.
-- [ ] Record the 60-second demo; write a "give your agent a server" launch post.
-- [ ] Public issue templates scoped to the golden path and safety.
+- [~] Signed GitHub release binaries (x86_64 + arm64) with checksums: `.github/workflows/release.yml` builds embedded-UI gnu binaries for both arches, emits `.sha256`, keyless cosign `.sig`/`.pem`, and a dual-arch tarball, and publishes the Release (the duplicate publish job was removed from `build.yml`). **Not yet executed on a real `v*` tag**; installer still has source fallback.
+- [~] Design partner program: `docs/DESIGN_PARTNERS.md` defines the 5-user program, onboarding/weekly checklists, feedback template and learnings table; actual onboarding of 5 users is real-world work.
+- [~] 60-second demo + launch post: `docs/LAUNCH_POST.md` (post + short variants + checklist), `scripts/demo_60s.md` (timed storyboard + recording guide) and `scripts/demo_wsl.sh` (one-command WSL/Pebble run) are ready; the actual screen recording is not.
+- [x] Public issue templates scoped to the golden path and safety: `golden_path_bug.yml`, `safety_issue.yml` (private-reporting guardrail), and updated `config.yml` contact links.
 
 ## Explicit non-goals
 
