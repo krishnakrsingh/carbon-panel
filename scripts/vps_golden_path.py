@@ -120,6 +120,127 @@ def free_port() -> int:
         return s.getsockname()[1]
 
 
+# --- Local ACME test CA (Pebble) -------------------------------------------
+# Lets us exercise the *real* ACME v2 + HTTP-01 + nginx TLS path entirely on a
+# dev/WSL box. Pebble is Let's Encrypt's own RFC-compliant test server. The
+# challenge server answers DNS for every name with 127.0.0.1, and Pebble runs
+# with host networking so its HTTP-01 validator reaches the host's nginx.
+PEBBLE_IMAGE = "ghcr.io/letsencrypt/pebble:2.7.0"
+CHALLTESTSRV_IMAGE = "ghcr.io/letsencrypt/pebble-challtestsrv:2.7.0"
+PEBBLE_CONTAINER = "carbon-golden-pebble"
+CHALL_CONTAINER = "carbon-golden-challtestsrv"
+PEBBLE_ACME_DIRECTORY = "https://localhost:14000/dir"
+
+
+def start_pebble(root: Path) -> Path:
+    """Start Pebble + challtestsrv on the host network.
+
+    Returns a PEM bundle (system roots + Pebble API CA + runtime leaf root)
+    that Carbon's curl and the verification curl both trust.
+    """
+    if shutil.which("docker") is None or run_cmd(["docker", "info"]).returncode != 0:
+        raise CheckError("--pebble requires a running docker daemon")
+    run_cmd(["docker", "rm", "-f", PEBBLE_CONTAINER, CHALL_CONTAINER])
+
+    cfg = root / "pebble-config.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "pebble": {
+                    "listenAddress": "0.0.0.0:14000",
+                    "managementListenAddress": "0.0.0.0:15000",
+                    "certificate": "/test/certs/localhost/cert.pem",
+                    "privateKey": "/test/certs/localhost/key.pem",
+                    # Pebble's VA connects to port 80/443 of the resolved
+                    # domain; with host networking that is this host's nginx.
+                    "httpPort": 80,
+                    "tlsPort": 443,
+                    "ocspResponderURL": "",
+                    "externalAccountBindingRequired": False,
+                    "domainBlocklist": ["blocked-domain.example"],
+                    "retryAfter": {"authz": 1, "order": 1},
+                }
+            },
+            indent=2,
+        )
+    )
+
+    sh(
+        [
+            "docker", "run", "-d", "--name", CHALL_CONTAINER,
+            "--network", "host", CHALLTESTSRV_IMAGE,
+            "-defaultIPv4", "127.0.0.1",
+        ],
+        timeout=180,
+    )
+    sh(
+        [
+            "docker", "run", "-d", "--name", PEBBLE_CONTAINER,
+            "--network", "host",
+            "-e", "PEBBLE_VA_NOSLEEP=1",
+            "-e", "PEBBLE_WFE_NONCEREJECT=0",
+            "-v", f"{cfg}:/test/config/pebble-config.json:ro",
+            PEBBLE_IMAGE,
+            "-config", "/test/config/pebble-config.json",
+            "-dnsserver", "127.0.0.1:8053",
+        ],
+        timeout=180,
+    )
+
+    api_ca = root / "pebble-api-ca.pem"
+    sh(
+        ["docker", "cp", f"{PEBBLE_CONTAINER}:/test/certs/pebble.minica.pem", str(api_ca)],
+        timeout=60,
+    )
+
+    deadline = time.time() + 40
+    ready = False
+    while time.time() < deadline:
+        r = run_cmd(
+            ["curl", "-fsS", "--max-time", "3", "--cacert", str(api_ca),
+             PEBBLE_ACME_DIRECTORY]
+        )
+        if r.returncode == 0 and "newOrder" in r.stdout:
+            ready = True
+            break
+        time.sleep(0.5)
+    if not ready:
+        logs = run_cmd(["docker", "logs", PEBBLE_CONTAINER])
+        raise CheckError(
+            "Pebble ACME directory did not become ready:\n"
+            + (logs.stderr or logs.stdout)[-1500:]
+        )
+
+    # Pebble generates a fresh root CA at startup; fetch it so the verifier
+    # can validate the actual issued leaf chain.
+    root_ca = root / "pebble-root.pem"
+    deadline = time.time() + 20
+    while time.time() < deadline:
+        r = run_cmd(
+            ["curl", "-fsS", "--max-time", "3", "--cacert", str(api_ca),
+             "https://localhost:15000/roots/0"]
+        )
+        if r.returncode == 0 and "BEGIN CERTIFICATE" in r.stdout:
+            root_ca.write_text(r.stdout)
+            break
+        time.sleep(0.5)
+    if not root_ca.exists():
+        raise CheckError("could not fetch Pebble runtime root CA")
+
+    system_bundle = Path("/etc/ssl/certs/ca-certificates.crt")
+    bundle = root / "carbon-ca-bundle.pem"
+    parts = []
+    if system_bundle.exists():
+        parts.append(system_bundle.read_text())
+    parts.extend([api_ca.read_text(), root_ca.read_text()])
+    bundle.write_text("\n".join(parts))
+    return bundle
+
+
+def stop_pebble() -> None:
+    run_cmd(["docker", "rm", "-f", PEBBLE_CONTAINER, CHALL_CONTAINER])
+
+
 def make_fixture_repo(root: Path) -> Path:
     """Create a minimal Node app (no npm install needed) and a bare repo."""
     work = root / "fixture-work"
@@ -213,9 +334,18 @@ def main() -> int:
     ap.add_argument(
         "--local",
         action="store_true",
-        help="local/WSL mode: no public IP assumption, HTTP-only publish (no Let's Encrypt)",
+        help="local/WSL mode: no public IP assumption, loopback fixture repo, HTTP-only publish",
+    )
+    ap.add_argument(
+        "--pebble",
+        action="store_true",
+        help="with --local: run a local Pebble ACME CA in Docker and verify real HTTP-01 TLS",
     )
     args = ap.parse_args()
+
+    # Pebble validation is a local-mode activity (loopback fixture + host nginx).
+    if args.pebble:
+        args.local = True
 
     if os.name != "posix" or os.geteuid() != 0:
         print("error: run this script as root on an Ubuntu 22.04/24.04 host", file=sys.stderr)
@@ -229,7 +359,10 @@ def main() -> int:
     if args.local:
         if not domain:
             domain = "golden.carbon.test"
-        print(f"domain: {domain} (local mode: HTTP-only, no ACME)")
+        if args.pebble:
+            print(f"domain: {domain} (local Pebble ACME: real HTTP-01 TLS via Docker test CA)")
+        else:
+            print(f"domain: {domain} (local mode: HTTP-only, no ACME)")
     else:
         if not domain:
             ip = public_ipv4()
@@ -265,8 +398,18 @@ def main() -> int:
     opener = None
     mcp = None
     httpd = None
+    pebble_bundle = None
 
     try:
+        if args.pebble:
+            print("[prep] starting local Pebble ACME CA + challenge DNS")
+            pebble_bundle = start_pebble(root)
+            # Carbon's ACME client shells out to curl; point it at the bundle
+            # that trusts both the Pebble API cert and the issued leaf root.
+            env["CARBON_ACME_DIRECTORY"] = PEBBLE_ACME_DIRECTORY
+            env["CURL_CA_BUNDLE"] = str(pebble_bundle)
+            env["SSL_CERT_FILE"] = str(pebble_bundle)
+
         print("[1/7] fixture repo + HTTPS git server")
         bare = make_fixture_repo(root)
         cert = root / "cert.pem"
@@ -380,6 +523,7 @@ def main() -> int:
         ):
             check(needed in names, f"launchpad exposes {needed}")
 
+        want_tls = (not args.local) or args.pebble
         launch = tool_payload(
             mcp.call_tool(
                 "launch_app",
@@ -389,8 +533,8 @@ def main() -> int:
                     "name": APP,
                     "domain": domain,
                     "database": "postgres",
-                    "ssl": not args.local,
-                    **({"ssl_challenge": "http-01"} if not args.local else {}),
+                    "ssl": want_tls,
+                    **({"ssl_challenge": "http-01"} if want_tls else {}),
                     "daily_backup": True,
                     "backup_retention": 3,
                     "port": 3000,
@@ -409,7 +553,14 @@ def main() -> int:
         for line in launch.get("warnings", []) or []:
             print(f"  warn: {line}")
         check(launch.get("deploy_status") == "success", f"deploy status = {launch.get('deploy_status')}")
-        if args.local:
+        if args.pebble:
+            check(
+                launch.get("ssl_status") == "active",
+                f"Pebble HTTP-01 TLS issued ({launch.get('ssl_status')}): "
+                + "; ".join(launch.get("warnings") or []),
+            )
+            cert_ok = True
+        elif args.local:
             check(
                 launch.get("ssl_status") == "skipped",
                 f"local launch skipped TLS ({launch.get('ssl_status')})",
@@ -435,7 +586,17 @@ def main() -> int:
         body = ""
         for _ in range(20):
             try:
-                if args.local:
+                if args.pebble:
+                    body = sh(
+                        [
+                            "curl", "-fsS", "--max-time", "10",
+                            "--cacert", str(pebble_bundle),
+                            "--resolve", f"{domain}:443:127.0.0.1",
+                            f"https://{domain}/",
+                        ],
+                        timeout=30,
+                    ).stdout
+                elif args.local:
                     body = sh(
                         ["curl", "-fsS", "--max-time", "10", "-H", f"Host: {domain}", "http://127.0.0.1/"],
                         timeout=30,
@@ -449,7 +610,24 @@ def main() -> int:
             if "carbon-golden-ok" in body:
                 break
             time.sleep(0.5)
-        if args.local:
+        if args.pebble:
+            check("carbon-golden-ok" in body, "app answers over HTTPS with a Pebble-issued cert")
+            # Explicit chain check: nginx must present a leaf that verifies
+            # against the Pebble root (not just curl -f succeeding).
+            chain = run_cmd(
+                [
+                    "openssl", "s_client", "-connect", "127.0.0.1:443",
+                    "-servername", domain, "-CAfile", str(pebble_bundle),
+                    "-verify_return_error",
+                ],
+                input="",
+                timeout=30,
+            )
+            check(
+                "Verify return code: 0 (ok)" in chain.stdout,
+                "nginx TLS chain verifies against the ACME CA root",
+            )
+        elif args.local:
             check("carbon-golden-ok" in body, "app answers over nginx with Host header (local mode)")
         else:
             check("carbon-golden-ok" in body, "app answers over HTTPS with a trusted cert")
@@ -565,11 +743,14 @@ def main() -> int:
             time.sleep(0.5)
         check("carbon-golden-ok" not in still, "site no longer serves the app")
 
-        print("\nVPS GOLDEN PATH OK" + (" (local mode)" if args.local else ""))
-        print(
-            f"  app: {APP} | domain: {domain} | tls: "
-            f"{'verified' if cert_ok else ('skipped (local)' if args.local else 'not verified')}"
+        mode_label = " (Pebble TLS)" if args.pebble else (" (local mode)" if args.local else "")
+        print("\nVPS GOLDEN PATH OK" + mode_label)
+        tls_label = (
+            "verified (Pebble HTTP-01)"
+            if args.pebble and cert_ok
+            else ("verified" if cert_ok else ("skipped (local)" if args.local else "not verified"))
         )
+        print(f"  app: {APP} | domain: {domain} | tls: {tls_label}")
         return 0
     finally:
         if proc is not None and proc.poll() is None:
@@ -592,6 +773,8 @@ def main() -> int:
             log_file.close()
             if args.keep_log:
                 print(f"server log: {root / 'server.log'}")
+        if args.pebble and not args.keep_resources:
+            stop_pebble()
         if httpd is not None:
             httpd.__exit__(None, None, None)
         if args.keep_log:

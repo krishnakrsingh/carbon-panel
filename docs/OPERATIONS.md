@@ -50,6 +50,9 @@ carbon mcp-token revoke --id <id>
 | `CARBON_MCP_EXEC_CONCURRENCY` | `4` | Concurrent shell commands. |
 | `CARBON_MCP_RATE_LIMIT` | `120` | Requests/minute per token (0 disables). |
 | `CARBON_SECRET_KEY` | generated file `<config-dir>/secret.key` (`0600`) | 64-hex key used to seal stored secrets (deploy env vars, Cloudflare/GitHub/tunnel credentials, webhooks) with XChaCha20-Poly1305. |
+| `CARBON_ACME_WEBROOT` | `/var/lib/carbon/acme-webroot` | Directory Nginx serves `/.well-known/acme-challenge/` from for HTTP-01. Must be readable/traversable by the Nginx user; Carbon manages `0755`/`0644` permissions. Override only if you also change the generated vhost root. |
+| `CARBON_ACME_DIRECTORY` | Let's Encrypt production | ACME directory URL override (used by the Pebble local test CA; not for normal operation). |
+| `CARBON_ALLOW_LOCAL_REPO_HOSTS` | unset | **Test-only.** Set `1` to let the golden-path runner clone its loopback fixture repo. Never set in production. |
 | `CARBON_ALLOW_NON_UBUNTU` | unset | Set `1` to install on other Debian-family hosts. |
 
 Systemd environment file: `/etc/carbon-panel/carbon.env`.
@@ -86,7 +89,30 @@ sudo python3 scripts/vps_golden_path.py --binary /opt/carbon/carbon
 sudo python3 scripts/vps_golden_path.py --binary /opt/carbon/carbon --domain app.example.com
 ```
 
-The GitHub workflow `.github/workflows/nightly-vps.yml` runs this nightly on a disposable Hetzner Ubuntu 24.04 server when the repository secret `HCLOUD_TOKEN` is configured (optional vars: `HCLOUD_SERVER_TYPE`, `HCLOUD_LOCATION`, `CERT_DOMAIN`). Without the secret it skips cleanly. See `docs/VERIFICATION.md` for the dated verification log.
+**3. Full TLS locally with Pebble (`--local --pebble`, WSL/dev box):** runs the exact ACME HTTP-01 code path against [Pebble](https://github.com/letsencrypt/pebble) (Let's Encrypt's test CA) in Docker, no public IP or domain needed. The script starts Pebble + `pebble-challtestsrv` (DNS resolves the test name to `127.0.0.1`), points Carbon at the local ACME directory with a trusted CA bundle, and verifies the issued chain with `openssl s_client`.
+
+```bash
+# inside WSL2 Ubuntu with Docker + Nginx, from the repo root
+python3 scripts/vps_golden_path.py \
+  --binary carbon-server/target-linux/debug/carbon --local --pebble
+```
+
+**4. Any existing VPS over SSH (`scripts/remote_golden_path.py`):** provider-neutral — it uploads a Linux binary and the validators to any Ubuntu 22.04/24.04 box (the cheap KVM VPS an operator actually buys) and runs check #2 in public mode. Key/agent auth or password via `sshpass`; prints a preflight report and asks for typed confirmation unless `--yes`.
+
+```bash
+export CARBON_VPS_PASSWORD='...'          # or use --ssh-key ~/.ssh/id_ed25519
+python3 scripts/remote_golden_path.py --host 203.0.113.10 --user root --yes
+#   --domain app.example.com   # optional; defaults to <ip-dashed>.sslip.io
+#   --binary <linux-carbon>    # defaults to target-linux/debug/carbon
+```
+
+The manual workflow `.github/workflows/golden-path-remote.yml` runs the same over `workflow_dispatch` using the `VPS_SSH_KEY` or `VPS_PASSWORD` repository secret. The scheduled `.github/workflows/nightly-vps.yml` remains the *disposable Hetzner* option and skips cleanly without `HCLOUD_TOKEN`; Hetzner is only one way to obtain a throwaway public box — the product and validators do not depend on it. See `docs/VERIFICATION.md` for the dated verification log.
+
+### ACME / TLS notes
+
+- HTTP-01 challenges are served from `/var/lib/carbon/acme-webroot` (override `CARBON_ACME_WEBROOT`), **not** the site docroot. This matters because the panel may run as root with its data under `/root` (mode `0700`), which Nginx workers cannot traverse; the dedicated webroot is explicitly `0755`/`0644`.
+- If no ACME account email is configured, the first TLS issuance auto-provisions `admin@<domain>` so agent-driven `launch_app` TLS is zero-touch. Set the real contact in Settings/TLS afterwards.
+- Real Let's Encrypt issuance needs the domain to resolve to the host and port 80 reachable from the internet (provider firewall/security group included).
 
 ## Troubleshooting
 

@@ -51,6 +51,13 @@ fn default_challenge() -> String {
     "http-01".to_string()
 }
 
+/// Contact address used when the operator never configured an ACME email.
+/// Zero-touch agent flows (`launch_app` with TLS) must not fail just because
+/// the Settings/TLS email field is empty; the operator can replace it later.
+pub(super) fn default_account_email(domain: &str) -> String {
+    format!("admin@{}", domain.trim().to_ascii_lowercase())
+}
+
 use crate::core::time::now_secs;
 pub(super) fn acme_dir() -> PathBuf {
     crate::platform::paths::config_dir().join("acme")
@@ -184,13 +191,36 @@ fn cloudflare_delete_txt(domain: &str, record_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn write_http01_token(docroot: &str, token: &str, key_auth: &str) -> Result<PathBuf, String> {
-    let dir = Path::new(docroot)
-        .join(".well-known")
-        .join("acme-challenge");
+fn write_http01_token(token: &str, key_auth: &str) -> Result<PathBuf, String> {
+    let base = crate::platform::paths::acme_webroot_dir();
+    let well_known = base.join(".well-known");
+    let dir = well_known.join("acme-challenge");
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create challenge dir: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // nginx workers run as an unprivileged user; make the challenge tree
+        // traversable/readable even when the panel itself runs as root with a
+        // restrictive umask or a 0700 data directory.
+        for p in [
+            base.parent(),
+            Some(base.as_path()),
+            Some(well_known.as_path()),
+            Some(dir.as_path()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o755));
+        }
+    }
     let p = dir.join(token);
     fs::write(&p, key_auth).map_err(|e| format!("cannot write challenge token: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o644));
+    }
     Ok(p)
 }
 
@@ -409,9 +439,18 @@ pub fn issue_certificate(body: IssueBody) -> Result<serde_json::Value, String> {
         return Err("challenge must be http-01 or dns-01".into());
     }
 
-    let acct = load_account();
-    if acct.email.is_empty() {
-        return Err("set an ACME account email first (Settings / TLS)".into());
+    let mut acct = load_account();
+    if acct.email.trim().is_empty() {
+        // Auto-provision a contact from the primary domain so the agent
+        // golden path (launch_app -> TLS) is zero-touch. The account key and
+        // registration persist; a real email can be set in Settings/TLS.
+        acct.email = default_account_email(&domains[0]);
+        save_account(&acct)?;
+        crate::features::observability::activity::record(
+            "acme.account",
+            &format!("auto-provisioned ACME contact {}", acct.email),
+            "ok",
+        );
     }
     let key_path = ensure_account_key()?;
     let (mut acct, mut dir, mut kid, mut nonce) =
@@ -481,28 +520,10 @@ pub fn issue_certificate(body: IssueBody) -> Result<serde_json::Value, String> {
         return Err("order returned no authorizations".into());
     }
 
-    // figure docroot for http-01 (from site or default)
-    let known_sites: Vec<crate::features::sites::vhosts::Site> =
-        crate::features::sites::vhosts::load_sites();
-    let site_docroot = body
-        .site_id
-        .as_deref()
-        .and_then(|sid| known_sites.iter().find(|s| s.id == sid))
-        .or_else(|| {
-            known_sites.iter().find(|s| {
-                s.domains
-                    .iter()
-                    .any(|d| d.eq_ignore_ascii_case(&domains[0]))
-            })
-        })
-        .map(|s| s.docroot.clone());
-    let fallback_docroot = site_docroot.clone().unwrap_or_else(|| {
-        crate::platform::paths::config_dir()
-            .join("acme-webroot")
-            .to_string_lossy()
-            .into_owned()
-    });
-
+    // HTTP-01 tokens are written to the dedicated nginx-readable ACME
+    // webroot (see `paths::acme_webroot_dir`), not the site docroot: the
+    // panel data dir may be under /root with mode 0700, which nginx workers
+    // cannot traverse. Site lookup is only needed later to attach the cert.
     let jwk = rsa_jwk(&key_path)?;
     let thumb = jwk_thumbprint(&jwk)?;
     let mut cleanup_dns: Vec<(String, String)> = Vec::new();
@@ -563,11 +584,8 @@ pub fn issue_certificate(body: IssueBody) -> Result<serde_json::Value, String> {
                 }
             }
         } else {
-            // http-01: place token under docroot
-            let root = site_docroot
-                .clone()
-                .unwrap_or_else(|| fallback_docroot.clone());
-            match write_http01_token(&root, &token, &key_auth) {
+            // http-01: place token in the dedicated challenge webroot.
+            match write_http01_token(&token, &key_auth) {
                 Ok(p) => cleanup_http.push(p),
                 Err(e) => {
                     fulfill_result = Err(e);
@@ -784,6 +802,11 @@ mod tests {
             .unwrap_err()
             .contains("challenge must be"));
         assert_eq!(default_challenge(), "http-01");
+    }
+
+    #[test]
+    fn default_account_email_derived_from_primary_domain() {
+        assert_eq!(default_account_email("  Example.COM "), "admin@example.com");
     }
 
     #[test]

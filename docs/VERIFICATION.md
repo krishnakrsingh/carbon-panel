@@ -2,6 +2,33 @@
 
 Honest, dated record of what has actually been run and what has not. Update this file with every release and every nightly run.
 
+## 2026-12-31 - Real ACME/TLS path proven in WSL with Pebble + provider-agnostic SSH runner
+
+Environment: WSL2 Ubuntu 24.04.5, Docker 29.1.3, Nginx 1.24.0. Instead of a public VPS, the run uses **Pebble** (Let's Encrypt's own RFC-compliant ACME test CA) plus `pebble-challtestsrv` (answers DNS for the test name with `127.0.0.1`) on the host network, so Pebble's HTTP-01 validator reaches the host Nginx on port 80. This exercises the exact production ACME code path (account registration, newOrder, HTTP-01 token, challenge polling, finalize, cert download, Nginx SSL attach).
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Windows tests | `cargo test --locked` | 236 passed, 0 failed |
+| Linux tests | `cargo test --locked` in `rust:1-bookworm` | 239 passed, 0 failed |
+| Lint/format | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` | pass |
+| Full golden path + real HTTP-01 TLS | `python3 scripts/vps_golden_path.py --binary ... --local --pebble` | **VPS GOLDEN PATH OK (Pebble TLS)** |
+
+The run passed every stage: `launch_app` -> deploy -> Postgres on `carbon-apps` -> Nginx site -> **ACME HTTP-01 cert issued and attached (`ssl_status=active`, no warnings)** -> HTTPS fetch with the Pebble-issued cert -> `openssl s_client` chain verification (`Verify return code: 0 (ok)`) -> backup -> mutate -> restore -> `undo_change` removing app/DB containers, volume, site, policy and pipeline.
+
+### Real TLS bugs found by the Pebble run and fixed
+
+1. **`launch_app` TLS always failed with "set an ACME account email first":** the zero-touch launch path never configured an ACME contact, while `issue_certificate` hard-errored on an empty email. Fix: `issue_certificate` now auto-provisions `admin@<primary-domain>` (persisted in `acme/account.json`, audited as `acme.account`) when no email is set; operators can still set a real contact in Settings/TLS. Unit test `default_account_email_derived_from_primary_domain`.
+2. **HTTP-01 challenge files were unreadable by Nginx (403):** tokens were written into the site docroot under the panel data dir, which on a normal root install is `/root/server-data/...`; `/root` is mode `0700`, so Nginx workers (`www-data`) cannot traverse it. The same failure would have occurred on a real VPS. Fix: challenges now live in a dedicated world-traversable webroot (`/var/lib/carbon/acme-webroot`, override `CARBON_ACME_WEBROOT`); the writer `chmod`s the challenge tree `0755`/files `0644`; every rendered Nginx site (static **and** proxied) gets `location ^~ /.well-known/acme-challenge/ { root <webroot>; }` so it no longer depends on docroot traversal.
+
+### Generic-VPS validation (no Hetzner dependency)
+
+- New `scripts/remote_golden_path.py`: uploads a Linux binary + validators over SSH and runs the full public-mode golden path (real Let's Encrypt via `<ip>.sslip.io` or a supplied domain) on **any** Ubuntu 22.04/24.04 VPS. Supports key/agent auth or password via `sshpass` (`CARBON_VPS_PASSWORD`), prints a preflight report (OS, :80/:443 listeners, containers, Nginx sites), requires typed confirmation unless `--yes`, streams output, and fetches the remote server log on failure.
+- New manual workflow `.github/workflows/golden-path-remote.yml` (`workflow_dispatch`, secrets `VPS_SSH_KEY` or `VPS_PASSWORD`) runs the same against an existing box. The Hetzner nightly remains only as the *disposable* provisioning option; the product and validator are provider-neutral.
+
+### Still not verified
+
+- Real public Let's Encrypt issuance against an internet-reachable VPS (HTTP-01 from outside), public DNS, and the 14-night gate. The ACME protocol path itself is now verified locally with Pebble; only public reachability/rate-limit behavior remains. Run `scripts/remote_golden_path.py` against a disposable public Ubuntu box to close this.
+
 ## 2026-12-31 - Golden path proven end-to-end on Ubuntu 24.04 (WSL2, local mode)
 
 Environment: Windows 11 host running WSL2 `Ubuntu-24.04` (Ubuntu 24.04.5 LTS, systemd, root) with native `docker.io` 29.1.3 and `nginx` 1.24.0. No public IP/domain, so TLS/ACME was skipped (`--local`); everything else ran against the real Linux binary (`rust:1-bookworm` build, embedded UI), Docker daemon, and Nginx.

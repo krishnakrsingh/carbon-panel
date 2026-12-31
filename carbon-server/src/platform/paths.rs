@@ -93,6 +93,35 @@ pub fn sites_root_dir() -> PathBuf {
     data_dir().join("sites")
 }
 
+/// Fixed POSIX path nginx serves ACME HTTP-01 challenges from. Generated
+/// vhosts always target nginx on Linux, so this is a literal path even when
+/// the server is compiled/tested elsewhere. Overridable via
+/// `CARBON_ACME_WEBROOT` (must match between the writer and nginx config).
+pub const DEFAULT_ACME_WEBROOT_NGINX: &str = "/var/lib/carbon/acme-webroot";
+
+/// nginx-facing `root` for the ACME challenge location (POSIX path string).
+pub fn acme_webroot_nginx_path() -> String {
+    env_dir("CARBON_ACME_WEBROOT")
+        .map(|p| p.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_ACME_WEBROOT_NGINX.to_string())
+}
+
+/// Filesystem location the ACME writer drops challenge tokens into. On Linux
+/// this equals [`acme_webroot_nginx_path`]; on other OSes (unit tests) it
+/// falls back to a temp directory because the POSIX path is not writable.
+pub fn acme_webroot_dir() -> PathBuf {
+    #[cfg(unix)]
+    {
+        PathBuf::from(acme_webroot_nginx_path())
+    }
+    #[cfg(not(unix))]
+    {
+        env_dir("CARBON_ACME_WEBROOT")
+            .unwrap_or_else(|| std::env::temp_dir().join("carbon-acme-webroot"))
+    }
+}
+
 pub fn deploy_base_dir() -> PathBuf {
     compose_dir().join("deploys")
 }

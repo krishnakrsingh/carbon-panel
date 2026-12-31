@@ -233,13 +233,18 @@ pub(super) fn render_server_block(out: &mut String, site: &Site, ssl: bool) {
             rd.from, rd.code, rd.to
         );
     }
-    // Keep ACME HTTP-01 reachable on proxy sites too: serve the challenge
-    // directory from the docroot before proxying everything else.
-    if site.proxy_to.is_some() || !site.proxy_rules.is_empty() {
-        out.push_str("\n    location ^~ /.well-known/acme-challenge/ {\n");
-        let _ = writeln!(out, "        root {};", site.docroot);
-        out.push_str("        default_type text/plain;\n    }\n");
-    }
+    // ACME HTTP-01 challenges are served from a dedicated, nginx-readable
+    // webroot for every site (static or proxied). The panel data dir can live
+    // under /root (mode 0700), whose docroots nginx workers cannot traverse;
+    // this location must therefore not depend on the site docroot. `^~` also
+    // wins over the dotfile-deny regex in the WAF include.
+    out.push_str("\n    location ^~ /.well-known/acme-challenge/ {\n");
+    let _ = writeln!(
+        out,
+        "        root {};",
+        crate::platform::paths::acme_webroot_nginx_path()
+    );
+    out.push_str("        default_type text/plain;\n    }\n");
     for rule in &site.proxy_rules {
         let _ = writeln!(out, "\n    location {} {{", rule.path);
         let _ = writeln!(out, "        proxy_pass {};", rule.upstream);

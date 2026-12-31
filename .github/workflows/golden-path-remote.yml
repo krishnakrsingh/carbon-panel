@@ -1,0 +1,95 @@
+name: Golden path on remote VPS (SSH, any provider)
+
+# Provider-agnostic real-VPS validation. Unlike nightly-vps.yml (which
+# provisions and destroys a disposable Hetzner box via HCLOUD_TOKEN), this
+# workflow runs the full golden path against an EXISTING Ubuntu VPS over SSH
+# - the kind of box an operator buys from any provider (IP + root password or
+# key). Trigger it manually and point it at a disposable/test VPS.
+#
+# Required repository secrets (one auth method):
+#   VPS_SSH_KEY   - private SSH key authorized on the target (preferred), or
+#   VPS_PASSWORD  - root/SSH password (uses sshpass on the runner)
+# Optional: VPS_USER (default root), VPS_SSH_PORT (default 22).
+#
+# The target should be a fresh-ish Ubuntu 22.04/24.04 host. The golden path
+# installs missing docker/nginx packages and creates/removes only its own
+# uniquely-named resources; avoid pointing it at a box whose existing
+# services cannot tolerate an nginx reload.
+
+on:
+  workflow_dispatch:
+    inputs:
+      host:
+        description: "VPS IP address or hostname"
+        required: true
+        type: string
+      user:
+        description: "SSH user"
+        required: false
+        default: "root"
+        type: string
+      port:
+        description: "SSH port"
+        required: false
+        default: "22"
+        type: string
+      domain:
+        description: "Optional domain pointed at the VPS (default: <ip>.sslip.io)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  remote-golden-path:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: carbon-server
+
+      - name: Build embedded UI + Linux binary
+        run: |
+          npm --prefix carbon-ui ci
+          npm --prefix carbon-ui run build
+          cd carbon-server
+          cargo build --release --locked
+          cp target/release/carbon ../carbon-linux-amd64
+
+      - name: Install sshpass
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq sshpass
+
+      - name: Run golden path over SSH
+        env:
+          VPS_HOST: ${{ inputs.host }}
+          VPS_USER: ${{ inputs.user }}
+          VPS_PORT: ${{ inputs.port }}
+          CERT_DOMAIN: ${{ inputs.domain }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
+        run: |
+          set -euo pipefail
+          ARGS=(--host "$VPS_HOST" --user "$VPS_USER" --port "$VPS_PORT" \
+                --binary carbon-linux-amd64 --yes)
+          if [ -n "${CERT_DOMAIN:-}" ]; then
+            ARGS+=(--domain "$CERT_DOMAIN")
+          fi
+          if [ -n "${VPS_SSH_KEY:-}" ]; then
+            KEY=/tmp/carbon_vps_key
+            printf '%s\n' "$VPS_SSH_KEY" > "$KEY"
+            chmod 600 "$KEY"
+            ARGS+=(--ssh-key "$KEY")
+          elif [ -n "${VPS_PASSWORD:-}" ]; then
+            export CARBON_VPS_PASSWORD="$VPS_PASSWORD"
+          else
+            echo "::error::Set VPS_SSH_KEY or VPS_PASSWORD repository secret"
+            exit 1
+          fi
+          python3 scripts/remote_golden_path.py "${ARGS[@]}"

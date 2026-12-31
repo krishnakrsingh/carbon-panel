@@ -67,6 +67,7 @@ A full read-through of all 124 MCP tools plus the handlers they call was complet
 - Zip extraction fails closed (`unzip -Z1` for names, `zipinfo` for symlink detection, 10k-entry cap); tar listing already rejected links/traversal.
 - Redis ACL password/username validation blocks newline/space ACL injection.
 - Backup targets no longer accept arbitrary absolute paths: only `config`, `compose`, `db:<container>:<db>`, or `/home`, `/var/www`, `/srv`, `/opt` (and never protected/read-protected paths).
+- ACME HTTP-01 challenge files are written to a dedicated world-traversable webroot (`/var/lib/carbon/acme-webroot`, `0755` dirs / `0644` files) and every Nginx site exposes `/.well-known/acme-challenge/` from it. This avoids both Nginx 403s when the data dir is under mode-`0700` `/root` and any dependency on site-docroot traversal. The ACME contact is auto-provisioned as `admin@<domain>` only when none is configured.
 - Public routes: login has a rate limiter, MCP has a per-token rate limiter and global pause, axum's default JSON body cap applies; no unauthenticated state-mutating route exists outside the explicitly public GitHub webhook/login/setup endpoints.
 
 **Remaining / accepted risks**
