@@ -1,52 +1,79 @@
-# Carbon
+<div align="center">
 
-[![M8ven Score](https://m8ven.ai/badge/mcp/krishnakrsingh-carbon-panel-dnzsqa?v=bc7913e990134d234a787603a56d0155)](https://m8ven.ai/mcp/krishnakrsingh-carbon-panel-dnzsqa?s=readme)
+<img src="carbon-ui/public/favicon.svg" alt="Carbon" width="84" height="84" />
+
+# Carbon
 
 **A guardrailed control plane for AI agents on your Linux server.**
 
-Coding agents (Claude Code, Codex, OpenCode, Cursor) can write an app in minutes and then wreck your server in seconds. Carbon gives an agent a real Ubuntu box through **one MCP endpoint** — scoped tokens, in-turn operator approvals, hard-blocked destructive commands, undo snapshots, and a full audit trail. The web UI is the operator console: watch, approve, roll back.
+*Single Rust binary · Embedded React UI · One MCP endpoint · Zero sidecars*
 
-Single Rust binary. Embedded React UI. No database server, no runtime, no sidecar.
+[![M8ven Score](https://m8ven.ai/badge/mcp/krishnakrsingh-carbon-panel-dnzsqa?v=bc7913e990134d234a787603a56d0155)](https://m8ven.ai/mcp/krishnakrsingh-carbon-panel-dnzsqa?s=readme)
+[![M8ven Score](https://m8ven.ai/badge/mcp/krishnakrsingh/carbon-panel)](https://m8ven.ai/mcp/krishnakrsingh/carbon-panel?s=readme)
 
+[![Build](https://github.com/krishnakrsingh/carbon-panel/actions/workflows/build.yml/badge.svg)](https://github.com/krishnakrsingh/carbon-panel/actions/workflows/build.yml)
+![Version](https://img.shields.io/badge/version-3.0.0-141416?style=flat-square)
+![Platform](https://img.shields.io/badge/ubuntu-22.04%20%7C%2024.04-E95420?style=flat-square&logo=ubuntu&logoColor=white)
+![Stack](https://img.shields.io/badge/rust-single%20binary-000000?style=flat-square&logo=rust&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square)](LICENSE)
+
+[Quick Start](#quick-start) · [How It Works](#how-it-works) · [Safety Model](#safety-model) · [Development](#development) · [Docs](#documentation)
+
+</div>
+
+---
+
+Coding agents (**Claude Code**, **Codex**, **OpenCode**, **Cursor**) can write an app in minutes — and wreck a VPS in seconds.
+
+Carbon gives your agent a real Ubuntu server through **one MCP endpoint**, backed by scoped tokens, workspace-root confinement, in-turn operator approvals, hard-blocked destructive commands, undo snapshots, and a full audit trail. The embedded web UI is the operator console: **watch, approve, roll back.**
+
+> **Why not just another hosting panel?**
+> Coolify, Dokploy, CasaOS, Cloudron, Portainer, and HestiaCP are great for humans clicking buttons. Carbon isn't trying to out-feature them. It solves a different problem: **let an untrusted language model operate real infrastructure while keeping you in control and every change reversible.**
+
+---
+
+## How It Works
+
+```mermaid
+flowchart LR
+    Agent["AI Agent<br/>(Claude Code · Codex · OpenCode · Cursor)"]
+    Carbon["Carbon Control Plane<br/>(Single Rust Binary + Embedded UI)"]
+    Console["Operator Console<br/>(Watch · Approve · Roll Back)"]
+    Infra["Server Primitives<br/>(Docker · Nginx · TLS · DBs · Backups · systemd)"]
+
+    Agent -- "MCP / Streamable HTTP<br/>scoped token + approval gate" --> Carbon
+    Carbon <--> Console
+    Carbon --> Infra
 ```
-┌──────────────┐   MCP (Streamable HTTP)   ┌──────────────────────────┐
-│  AI agent    │ ────────────────────────▶ │  Carbon (one binary)     │
-└──────────────┘   scoped token + approval └───────────┬──────────────┘
-                                                       │
-        Operator console (web UI) ◀────────────────────┘
-                                       Docker · Nginx · systemd · TLS · backups
-```
 
-## Why this exists
+### What Makes Carbon Different
 
-The server-panel market is crowded with excellent tools — Coolify, Dokploy, CasaOS, Cloudron, Portainer, HestiaCP. Carbon is **not** trying to out-feature them. Those tools are built for humans clicking buttons; none of them are built so an untrusted language model can safely operate production infrastructure.
+| Capability | What you get |
+| --- | --- |
+| **One MCP endpoint (`/mcp`)** | Streamable HTTP with OAuth 2.1 (PKCE + dynamic client registration) and one-command client pairing. |
+| **Scoped, least-privilege tokens** | SHA-256 hashed at rest (`read`, `deploy`, `files`, `exec`, `admin`), optional `workspace_root`, expiry, and curated tool presets so agents see a focused surface instead of 100+ tools. |
+| **In-turn approval gates** | Privileged calls block until you approve or deny in the UI. One-time passes are bound to the exact tool and payload digest. |
+| **Hard command deny-list** | Catastrophic operations (`rm -rf /`, `mkfs`, raw disk writes, fork bombs, `mknod`, `/etc/{sudoers,passwd,shadow}` tampering, recursive system `chmod`/`chown`) are refused *before* a shell spawns. |
+| **Undo & backup safety net** | Composite undo snapshots (containers, volumes, Nginx sites, backup policies, pipelines) plus DB dump/restore hooks before mutating state. |
+| **Real hosting primitives** | Docker & Compose stacks on a shared `carbon-apps` network, Git deploy pipelines, loopback-bound databases, Nginx + Let's Encrypt TLS, backups, PTY terminal, monitors, and cron. |
+| **Zero-bloat footprint** | One static binary for Ubuntu 22.04/24.04 (`x86_64` and `arm64`) with embedded React UI and `redb` storage — no external DB server, no runtime, no sidecar. |
 
-Carbon's bet: the hard problem is not "put a dashboard on a VPS." It is **let an agent act on a real server while keeping the operator in control and every change reversible.**
+---
 
-## What makes it different
+## Quick Start
 
-- **One MCP endpoint at `/mcp`** with OAuth 2.1 (PKCE + dynamic client registration) and one-command pairing for agent clients.
-- **Scoped, hashed-at-rest bearer tokens** (`read`, `deploy`, `files`, `exec`, `admin`) and curated tool presets so an agent sees ~20 tools instead of 100+.
-- **In-turn approval gates**: privileged calls block while the operator approves or denies in the UI; a one-time pass is bound to the exact tool + payload digest.
-- **Hard command deny-list** for catastrophic operations (`rm -rf /`, `mkfs`, raw disk writes, fork bombs, power state changes) — refused before a shell is ever spawned, even for approved tokens.
-- **Undo snapshots** recorded around mutating operations, with restore from the UI/API.
-- **Real hosting primitives** so the agent has something to control: Docker containers/Compose stacks, Git deploy pipelines, loopback-bound databases, Nginx + Let's Encrypt sites, local/cloud backups, runtime monitors, PTY terminal, cron.
-- **Single static binary** targeting Ubuntu 22.04/24.04 (`x86_64` and `arm64`), with a loopback-first first-run setup.
-
-See [docs/PRODUCT.md](docs/PRODUCT.md) for the positioning and explicit non-goals.
-
-## Quick start (Ubuntu 22.04/24.04)
+### 1. Install on Ubuntu 22.04 / 24.04
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/krishnakrsingh/carbon-panel/main/packaging/install.sh | sudo bash
 ```
 
-Without an admin password, Carbon starts in **loopback-only setup mode**:
+Without an admin password, Carbon boots in **loopback-only setup mode**:
 
 ```bash
-ssh -L 18080:127.0.0.1:18080 <user>@<server>        # forward the port
-sudo journalctl -u carbon | grep 'setup token'      # read the one-time token
-# open http://127.0.0.1:18080 and finish the wizard
+ssh -L 18080:127.0.0.1:18080 <user>@<server>     # forward the panel port
+sudo journalctl -u carbon | grep 'setup token'   # grab the one-time token
+# open http://127.0.0.1:18080 to finish the setup wizard
 ```
 
 Or initialize headless:
@@ -56,67 +83,86 @@ sudo carbon init --user admin --password 'a-12+-char-password' --bind 127.0.0.1:
 sudo systemctl restart carbon
 ```
 
-### Pair an agent
+### 2. Pair Your Agent
 
-1. Open **Agents & MCP** in the panel.
-2. Pick your client (Claude Code, Codex, OpenCode, Cursor, …) and generate a pairing code.
-3. Run the one-line command it gives you — it mints a scoped token and merges the MCP config into your client.
+1. Open **Agents & MCP** in the operator console.
+2. Pick your client (**Claude Code**, **Codex**, **OpenCode**, **Cursor**, …) and generate a pairing code.
+3. Run the one-line command it prints — it mints a scoped token and merges the MCP config into your client.
 
-Then ask your agent:
+### 3. Deploy Something
 
-> *"Use Carbon to deploy this repo to `myapp.com` with Postgres, SSL and daily backups. Preview with `dry_run` first."*
+> *"Use Carbon to deploy this repo to `myapp.com` with Postgres, SSL, and daily backups. Preview with `dry_run` first."*
 
-## Safety model (what is actually enforced today)
+---
+
+## Safety Model
+
+What is **actually enforced today** vs. what's still on the roadmap — no hand-waving:
 
 | Control | Status |
 | --- | --- |
 | Argon2id admin auth, TOTP 2FA, revocable sessions, IP/CIDR allowlist | Enforced |
-| Scoped MCP tokens (SHA-256 at rest, shown once, expiry, revoke) | Enforced |
-| Per-token tool presets/toolsets (narrow-only connection overrides) | Enforced |
-| In-turn approvals for `exec`/`admin` tools + 15-min tool grants | Enforced |
+| Scoped MCP tokens (SHA-256 at rest, shown once, expiry, instant revoke) | Enforced |
+| Per-token tool presets & narrow-only toolset overrides | Enforced |
+| Per-token `workspace_root` confinement for `run_command`, `batch_exec`, `start_job` | Enforced |
+| In-turn approvals for `exec` / `admin` tools + 15-min scoped tool grants | Enforced |
 | Global pause kill-switch for all agent access | Enforced |
 | Bounded shell exec (timeout, output cap, process-group kill, concurrency gate) | Enforced |
-| Hard deny-list on catastrophic shell commands | Enforced |
+| Hard deny-list on catastrophic shell commands (checked before spawn) | Enforced |
 | Path safety + protected-root guards on file operations | Enforced |
-| Full audit trail of agent tool calls | Enforced |
-| Undo snapshots for mutating operations | Partial — see roadmap |
-| Privilege separation (panel currently runs as root) | **Roadmap — not yet** |
-| `run_command` sandboxing beyond cwd validation | **Roadmap — not yet** |
+| Full audit trail including denied & blocked agent attempts (`mcp.denied`) | Enforced |
+| Undo snapshots & DB restore for mutating operations | Partial — see roadmap |
+| Privilege separation (panel currently runs as `root`) | Roadmap — not yet |
+| `run_command` sandboxing beyond cwd / `workspace_root` validation | Roadmap — not yet |
 
-Read [docs/SECURITY.md](docs/SECURITY.md) for the full threat model and the honest gap list.
+Read [docs/SECURITY.md](docs/SECURITY.md) for the full threat model and honest gap list.
+
+---
 
 ## Status
 
-Carbon is at **v3.0**, mid-repositioning. The codebase is stable, Unix-targeted, and tested (`cargo test` + `cargo clippy -D warnings` + frontend build in CI). The focused product work — validating the golden path on real VPS hosts, privilege separation, and real undo — is tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
+Carbon is at **v3.0.0**, focused on proving the golden path end-to-end: an agent deploys a repo with its database, TLS, and backups, restores from backup, and rolls everything back cleanly.
 
-What we are **explicitly not** doing anymore: chasing feature parity with full hosting panels. See the non-goals in `docs/PRODUCT.md`.
+- Golden path **passed on Ubuntu 24.04 (WSL2)** with real Docker + Nginx (clone → build → Postgres on `carbon-apps` → Nginx → seed → backup → mutate → restore → undo).
+- Next gate: live public VPS run with real Let's Encrypt TLS and nightly verification via [nightly-vps.yml](.github/workflows/nightly-vps.yml).
+- See [docs/STATUS.md](docs/STATUS.md) and [docs/ROADMAP.md](docs/ROADMAP.md) for the live checklist.
 
-## Docs
-
-- [Product & positioning](docs/PRODUCT.md)
-- [Status: goal, path, what's left](docs/STATUS.md)
-- [Roadmap](docs/ROADMAP.md)
-- [Architecture](docs/ARCHITECTURE.md)
-- [Security model](docs/SECURITY.md)
-- [Operations & configuration](docs/OPERATIONS.md)
-- [Development](docs/DEVELOPMENT.md)
-- [Verification log](docs/VERIFICATION.md)
+---
 
 ## Development
 
-Requires Rust (stable), Node 20+, Python 3 (for the golden-path script).
+Requires **Rust (stable)**, **Node 20+**, and **Python 3** (for the end-to-end smoke script).
 
 ```bash
-# server
+# Server tests + strict lints
 cd carbon-server && cargo test && cargo clippy --all-targets -- -D warnings
 
-# UI
+# UI tests + production build (embedded into the Rust binary)
 cd carbon-ui && npm ci && npm test && npm run build
 
-# end-to-end smoke of the running binary (no Docker needed)
+# End-to-end MCP smoke against the running binary (no Docker required)
 python3 scripts/golden_path.py
 ```
 
-## License
+---
 
-MIT — see [LICENSE](LICENSE).
+## Documentation
+
+| Doc | What's inside |
+| --- | --- |
+| [Product & positioning](docs/PRODUCT.md) | Thesis, wedge, and explicit non-goals |
+| [Status](docs/STATUS.md) | Current snapshot, what's done, and what's left |
+| [Roadmap](docs/ROADMAP.md) | Phased checklist from golden path to safety moat |
+| [Architecture](docs/ARCHITECTURE.md) | Single-binary design, MCP transport, storage |
+| [Security model](docs/SECURITY.md) | Threat model, controls, and open gaps |
+| [Operations](docs/OPERATIONS.md) | Install, config, upgrades, and backups |
+| [Development](docs/DEVELOPMENT.md) | Local workflow, tests, and conventions |
+| [Verification log](docs/VERIFICATION.md) | Dated evidence from smoke & VPS runs |
+
+---
+
+<div align="center">
+
+MIT License — see [LICENSE](LICENSE) · Security disclosures — see [SECURITY.md](SECURITY.md)
+
+</div>
