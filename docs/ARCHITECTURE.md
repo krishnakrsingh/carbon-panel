@@ -47,11 +47,13 @@ The UI (`carbon-ui/src`) is React 19 + Vite + Tailwind + CodeMirror/xterm, built
 
 ## MCP tools and presets
 
-Tools are defined with `rmcp` `#[tool]` handlers. `toolsets.rs` maps tools to domains and defines presets (`launchpad` default ~20 tools, `observer`, `deployer`, `files`, `operator`, `full`). A token's preset/toolsets filter `tools/list`; connection query parameters can only narrow further. Each tool declares its required scope in `tools_support::required_scope`.
+Tools are defined with `rmcp` `#[tool]` handlers (124 total). `toolsets.rs` maps tools to domains and defines presets (`launchpad` default: 23 tools; `observer`: 18; their union is the 34-tool minimal default surface; `autopilot`, `deployer`, `files`, `operator`, and `full` are also defined). The extended catalog requires `CARBON_MCP_FULL_SURFACE=1`. A token's preset/toolsets filter `tools/list`; connection query parameters can only narrow further. Each tool declares its required scope in `tools_support::required_scope`.
+
+Some modules for frozen non-goals (`docs/PRODUCT.md`) still exist in the codebase and stay reachable from the "Advanced & frozen" UI section / full tool surface, but receive no new feature work: e.g. WordPress management, WAF/Fail2ban/firewall editors, package/power management, extra database engines and templates beyond the three golden-path stacks.
 
 ## Execution safety
 
-`mcp/exec.rs` runs `run_command` through `/bin/sh -lc` with: absolute traversal-free cwd validation, wall-clock timeout with process-group kill, stdout/stderr byte caps, global concurrency semaphore, and a hard deny-list checked before spawn for catastrophic commands.
+Agent shell commands (`run_command`, `start_job`) run in the **container sandbox by default** (`mcp/exec_sandbox.rs`): an ephemeral Docker container with `--cap-drop ALL`, `no-new-privileges`, `--read-only` rootfs + tmpfs `/tmp`, `--network none`, `--user 65534:65534`, pids/memory caps, and only a confined workspace root bind-mounted (`run_command`: token `workspace_root`, else `CARBON_MCP_EXEC_SANDBOX_ROOT`, else `CARBON_MCP_WORKSPACE`; `start_job`: the two env vars). Without a root the sandbox fails closed, so the default host cwd is not implicitly mounted. Explicit `CARBON_MCP_EXEC_SANDBOX=host` opts out and logs a warning. On both paths `mcp/exec.rs` applies absolute traversal-free cwd validation, wall-clock timeout with process-group kill, stdout/stderr byte caps, global concurrency semaphore, and a hard deny-list checked before spawn for catastrophic commands (defense-in-depth, not the primary boundary). A token `workspace_root` also bounds every `files`-scope MCP path tool through `exec::path_within_workspace` (canonical containment incl. symlinks and not-yet-existing paths; omitted list/search paths default to the root).
 
 ## Launch orchestration (`launch_app`)
 
@@ -66,4 +68,4 @@ Tools are defined with `rmcp` `#[tool]` handlers. `toolsets.rs` maps tools to do
 
 - Server: Rust 2021, Axum 0.8, Tokio, `rmcp`, `redb`, `argon2`.
 - Release profile: `opt-level = "z"`, LTO, panic abort, stripped.
-- CI builds static musl binaries for `x86_64` and `aarch64`.
+- CI (`build.yml`) builds static musl binaries for `x86_64` and `aarch64`; `.github/workflows/release.yml` builds gnu release binaries for both arches (for Ubuntu 22.04/24.04), signs them with keyless cosign, and publishes them plus a bundle on `v*` tags (not yet executed on a real tag).

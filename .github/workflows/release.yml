@@ -12,7 +12,7 @@ name: Release — signed Linux binaries + bundle
 #   carbon-linux-<arch>.sha256                    SHA-256 checksum (install.sh verifies this)
 #   carbon-linux-<arch>.sig / .pem                keyless cosign signature + certificate
 #   carbon-panel-linux-<ver>.tar.gz (+ .sha256/.sig/.pem)
-#       combined bundle: BOTH binaries, packaging/install.sh + carbon.service,
+#       combined bundle: BOTH binaries, packaging/install.sh + uninstall.sh + carbon.service,
 #       scripts/ validators, and a copy of carbon-ui/dist.
 #
 # ---------------------------------------------------------------------------
@@ -35,14 +35,10 @@ name: Release — signed Linux binaries + bundle
 #   workspace path for path-preserving layouts). The relative
 #   `../carbon-ui/dist` path then resolves under either cross layout.
 #
-# RELATIONSHIP TO build.yml (important for the integrator):
-#   .github/workflows/build.yml already builds *-musl binaries and contains a
-#   tag-triggered `release` job that also uploads carbon-linux-{amd64,arm64}.
-#   On a `v*` tag BOTH workflows run and both touch the same release/assets.
-#   This new workflow is additive and does NOT modify build.yml. To make this
-#   file the single publisher, disable/remove build.yml's `release` job (or
-#   narrow its tag trigger) in a follow-up edit. Until then, expect duplicate
-#   asset uploads / possible "asset already exists" failures from build.yml.
+# RELATIONSHIP TO build.yml:
+#   .github/workflows/build.yml is the CI matrix (UI/Rust tests, golden-path
+#   smoke, musl build artifacts, installer smoke). It no longer triggers on
+#   tags and has no release job; this workflow is the sole publisher on `v*`.
 #
 # The gnu binaries target glibc (cross gnu images) and run on Ubuntu 22.04/24.04.
 # ---------------------------------------------------------------------------
@@ -271,9 +267,12 @@ jobs:
           # Keep the repo's packaging layout so install.sh finds carbon.service
           # next to itself (dirname "$0").
           cp packaging/install.sh   "$STAGE/packaging/install.sh"
+          cp packaging/uninstall.sh "$STAGE/packaging/uninstall.sh"
           cp packaging/carbon.service "$STAGE/packaging/carbon.service"
+          cp packaging/sandbox.Dockerfile "$STAGE/packaging/sandbox.Dockerfile"
           # Top-level convenience copies: `tar xzf ... && sudo bash install.sh`.
           cp packaging/install.sh   "$STAGE/install.sh"
+          cp packaging/uninstall.sh "$STAGE/uninstall.sh"
           cp packaging/carbon.service "$STAGE/carbon.service"
 
           # Validators + read-only audit scripts.
@@ -283,6 +282,7 @@ jobs:
           cp -a carbon-ui/dist "$STAGE/carbon-ui/dist"
 
           chmod 0755 "$STAGE/install.sh" "$STAGE/packaging/install.sh" \
+                    "$STAGE/uninstall.sh" "$STAGE/packaging/uninstall.sh" \
                     "$STAGE/carbon-linux-amd64" "$STAGE/carbon-linux-arm64"
 
           TARBALL="carbon-panel-linux-${VERSION}.tar.gz"
@@ -340,7 +340,7 @@ jobs:
           ```
 
           The installer downloads the checksummed binary for your architecture,
-          verifies its SHA-256, installs the hardened systemd unit, and starts
+          verifies its SHA-256, installs the systemd unit (baseline hardening flags), and starts
           the panel in loopback-only setup mode.
 
           ## Verify a downloaded binary
@@ -366,8 +366,8 @@ jobs:
           `carbon-panel-linux-__VERSION__.tar.gz` contains:
 
           - `carbon-linux-amd64`, `carbon-linux-arm64` — release binaries (UI embedded)
-          - `install.sh`, `carbon.service` — top-level convenience copies
-          - `packaging/install.sh`, `packaging/carbon.service` — canonical installer + unit
+          - `install.sh`, `uninstall.sh`, `carbon.service` - top-level convenience copies
+          - `packaging/install.sh`, `packaging/uninstall.sh`, `packaging/carbon.service` - canonical installer, uninstaller + unit
           - `scripts/` — `golden_path.py`, `vps_golden_path.py`, `remote_golden_path.py`, audit scripts
           - `carbon-ui/dist/` — the exact embedded UI build (for inspection or separate hosting)
 

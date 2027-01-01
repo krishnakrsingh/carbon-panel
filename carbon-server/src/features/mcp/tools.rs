@@ -793,9 +793,16 @@ impl CarbonMcp {
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<PathQueryInput>,
     ) -> Result<CallToolResult, ErrorData> {
-        guard!(ctx, "files");
+        let auth = guard!(ctx, "files");
+        let path = match input.path {
+            Some(p) => Some(p),
+            None => auth.workspace_root.clone(),
+        };
+        if let Some(p) = path.as_deref() {
+            workspace_guard!(auth, p);
+        }
         Ok(respond(crate::features::host::files::list_files(AxumQuery(
-            crate::features::host::files::PathQuery { path: input.path },
+            crate::features::host::files::PathQuery { path },
         )))
         .await)
     }
@@ -809,7 +816,8 @@ impl CarbonMcp {
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<ReadFileInput>,
     ) -> Result<CallToolResult, ErrorData> {
-        guard!(ctx, "files");
+        let auth = guard!(ctx, "files");
+        workspace_guard!(auth, &input.path);
         Ok(respond(crate::features::host::files::read_file(AxumQuery(
             crate::features::host::files::PathQuery {
                 path: Some(input.path),
@@ -827,13 +835,17 @@ impl CarbonMcp {
         ctx: RequestContext<RoleServer>,
         Parameters(input): Parameters<SearchFilesInput>,
     ) -> Result<CallToolResult, ErrorData> {
-        guard!(ctx, "files");
+        let auth = guard!(ctx, "files");
+        let path = match input.path {
+            Some(p) => Some(p),
+            None => auth.workspace_root.clone(),
+        };
+        if let Some(p) = path.as_deref() {
+            workspace_guard!(auth, p);
+        }
         Ok(
             respond(crate::features::host::files::search_files(AxumQuery(
-                crate::features::host::files::SearchQuery {
-                    path: input.path,
-                    q: input.q,
-                },
+                crate::features::host::files::SearchQuery { path, q: input.q },
             )))
             .await,
         )
@@ -849,6 +861,7 @@ impl CarbonMcp {
         Parameters(input): Parameters<WriteFileInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "files");
+        workspace_guard!(auth, &input.path);
         audit(&self.state, &auth, "write_file", &input.path);
         let write_detail = format!(
             "{} bytes={} sha256={}",
@@ -909,6 +922,7 @@ impl CarbonMcp {
         Parameters(input): Parameters<MkdirInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "files");
+        workspace_guard!(auth, &input.path);
         audit(&self.state, &auth, "make_directory", &input.path);
         approval_gate!(self.state, auth, "make_directory", &input.path);
         let path_str = input.path.clone();
@@ -941,6 +955,8 @@ impl CarbonMcp {
         Parameters(input): Parameters<RenameInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "files");
+        workspace_guard!(auth, &input.from);
+        workspace_guard!(auth, &input.to);
         let move_detail = format!("{} -> {}", input.from, input.to);
         audit(&self.state, &auth, "move_path", &move_detail);
         approval_gate!(self.state, auth, "move_path", &move_detail);
@@ -979,6 +995,7 @@ impl CarbonMcp {
         Parameters(input): Parameters<DeleteInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "files");
+        workspace_guard!(auth, &input.path);
         audit(&self.state, &auth, "delete_path", &input.path);
         approval_gate!(self.state, auth, "delete_path", &input.path);
         let path_str = input.path.clone();
@@ -1013,6 +1030,9 @@ impl CarbonMcp {
         Parameters(input): Parameters<BulkDeleteInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "files");
+        for path in &input.paths {
+            workspace_guard!(auth, path.as_str());
+        }
         audit(
             &self.state,
             &auth,
@@ -1065,6 +1085,7 @@ impl CarbonMcp {
         Parameters(input): Parameters<ChmodInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "files");
+        workspace_guard!(auth, &input.path);
         let chmod_detail = format!("{} {}", input.mode, input.path);
         audit(&self.state, &auth, "chmod_path", &chmod_detail);
         approval_gate!(self.state, auth, "chmod_path", &chmod_detail);
@@ -1113,6 +1134,10 @@ impl CarbonMcp {
         Parameters(input): Parameters<CompressInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "files");
+        workspace_guard!(auth, &input.output);
+        for path in &input.paths {
+            workspace_guard!(auth, path.as_str());
+        }
         audit(&self.state, &auth, "compress_paths", &input.output);
         let compress_detail = format!("{} -> {}", input.paths.join(", "), input.output);
         approval_gate!(self.state, auth, "compress_paths", &compress_detail);
@@ -1137,6 +1162,8 @@ impl CarbonMcp {
         Parameters(input): Parameters<ExtractInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "files");
+        workspace_guard!(auth, &input.path);
+        workspace_guard!(auth, &input.dest);
         audit(&self.state, &auth, "extract_archive", &input.dest);
         let extract_detail = format!("{} -> {}", input.path, input.dest);
         approval_gate!(self.state, auth, "extract_archive", &extract_detail);
@@ -2731,6 +2758,7 @@ impl CarbonMcp {
         Parameters(input): Parameters<PatchFileInput>,
     ) -> Result<CallToolResult, ErrorData> {
         let auth = guard!(ctx, "files");
+        workspace_guard!(auth, &input.path);
         audit(&self.state, &auth, "patch_file", &input.path);
         let patch_detail = format!(
             "{} target={} sha256={} replacement={} sha256={} replace_all={}",

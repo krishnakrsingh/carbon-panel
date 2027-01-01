@@ -265,12 +265,15 @@ fn handle_client(
                 error: Some(format!("unauthorized peer uid {peer_uid}")),
             };
             let _ = write_response(&mut stream, &resp);
-            return Err(format!("unauthorized peer uid {peer_uid} (expected {expected})"));
+            return Err(format!(
+                "unauthorized peer uid {peer_uid} (expected {expected})"
+            ));
         }
     }
 
     let mut line = String::new();
-    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?).take((MAX_REQUEST_BYTES + 1) as u64);
+    let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?)
+        .take((MAX_REQUEST_BYTES + 1) as u64);
     reader
         .read_line(&mut line)
         .map_err(|e| format!("read request: {e}"))?;
@@ -285,7 +288,11 @@ fn handle_client(
     }
 
     let resp = match serde_json::from_str::<SocketRequest>(line.trim()) {
-        Ok(req) => match dispatch_action(&req.action, req.file_name.as_deref(), req.content.as_deref()) {
+        Ok(req) => match dispatch_action(
+            &req.action,
+            req.file_name.as_deref(),
+            req.content.as_deref(),
+        ) {
             Ok(msg) => SocketResponse {
                 ok: true,
                 message: Some(msg),
@@ -355,7 +362,8 @@ fn peer_uid(_stream: &std::os::unix::net::UnixStream) -> Result<u32, String> {
 
 #[cfg(unix)]
 fn chown_path(path: &str, uid: u32, gid: u32) -> Result<(), String> {
-    let c_path = std::ffi::CString::new(path).map_err(|_| "socket path contains NUL".to_string())?;
+    let c_path =
+        std::ffi::CString::new(path).map_err(|_| "socket path contains NUL".to_string())?;
     // SAFETY: c_path is a valid NUL-terminated string.
     let rc = unsafe { libc::chown(c_path.as_ptr(), uid, gid) };
     if rc != 0 {
@@ -420,7 +428,12 @@ fn validate_slug(stem: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn install_atomic_file(dir: &Path, file_name: &str, content: &str, mode: u32) -> Result<PathBuf, String> {
+fn install_atomic_file(
+    dir: &Path,
+    file_name: &str,
+    content: &str,
+    mode: u32,
+) -> Result<PathBuf, String> {
     let path = dir.join(file_name);
     let tmp = dir.join(format!(".{file_name}.tmp"));
     {

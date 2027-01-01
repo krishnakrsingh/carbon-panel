@@ -26,9 +26,9 @@ npm run build
 python3 scripts/golden_path.py
 ```
 
-CI (`.github/workflows/build.yml`) runs: UI build/tests, Rust fmt/clippy/tests, `rustsec/audit-check`, installer syntax, golden-path script, then static musl builds for amd64/arm64.
+CI (`.github/workflows/build.yml`) runs: UI build/tests, Rust fmt/clippy/tests, `rustsec/audit-check`, installer syntax (`install.sh`, `uninstall.sh`, `install_smoke.sh`), golden-path script, static musl builds for amd64/arm64, and an `installer-smoke` job that runs `scripts/install_smoke.sh` against the built Linux binary with a fake local release (init, upgrade backups, `set-public-url`). `.github/workflows/golden-path-pebble.yml` runs the real Docker + Nginx + Pebble ACME golden path on pull requests, daily, and on demand (no cloud secret). `.github/workflows/release.yml` builds/signs/publishes on `v*` tags and manual dispatch (not yet executed on a real tag).
 
-The nightly real-VPS validation lives in `.github/workflows/nightly-vps.yml` (see `docs/OPERATIONS.md` and `docs/ROADMAP.md` Phase 1). It requires the `HCLOUD_TOKEN` secret; without it the workflow exits after a notice.
+The nightly real-VPS validation lives in `.github/workflows/nightly-vps.yml` (see `docs/OPERATIONS.md` and `docs/ROADMAP.md` Phase 1). It requires the `HCLOUD_TOKEN` secret; without it the workflow exits after a notice. `scripts/install_smoke.sh` can also be run manually on a Linux root host/container with a Linux `carbon` binary.
 
 ## Project layout
 

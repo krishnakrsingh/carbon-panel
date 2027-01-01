@@ -3,7 +3,6 @@ name: Build Carbon Panel
 on:
   push:
     branches: [ main ]
-    tags: [ "v*" ]
   pull_request:
     branches: [ main ]
 
@@ -49,13 +48,41 @@ jobs:
         working-directory: carbon-server
         run: cargo test --locked
       - name: Installer syntax check
-        run: bash -n packaging/install.sh
+        run: |
+          bash -n packaging/install.sh
+          bash -n packaging/uninstall.sh
+          bash -n scripts/install_smoke.sh
       - name: Golden-path smoke test (build binary, auth, MCP tool call)
         working-directory: carbon-server
         run: |
           cargo build --locked
           cd ..
           python3 scripts/golden_path.py
+
+  installer-smoke:
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: carbon-ui/package-lock.json
+      - name: Build embedded UI
+        working-directory: carbon-ui
+        run: |
+          npm ci
+          npm run build
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: carbon-server
+      - name: Build debug binary
+        working-directory: carbon-server
+        run: cargo build --locked
+      - name: Installer smoke (fake release, init, upgrade, set-public-url)
+        run: sudo bash scripts/install_smoke.sh "$PWD/carbon-server/target/debug/carbon"
 
   build:
     needs: test

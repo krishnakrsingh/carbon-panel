@@ -41,11 +41,7 @@ impl SandboxMode {
 /// Pure mode parser: defaults to [`SandboxMode::Container`] unless explicitly
 /// opted out via `host`, `unsafe-host`, `none`, `0`, or `false`.
 pub fn parse_mode(raw: Option<&str>) -> SandboxMode {
-    match raw
-        .map(str::trim)
-        .map(str::to_ascii_lowercase)
-        .as_deref()
-    {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
         Some("host" | "unsafe-host" | "none" | "0" | "false") => SandboxMode::Host,
         _ => SandboxMode::Container,
     }

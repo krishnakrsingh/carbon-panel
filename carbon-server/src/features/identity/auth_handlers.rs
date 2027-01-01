@@ -45,6 +45,10 @@ pub struct SetupRequest {
     pub exposure_mode: Option<ExposureMode>,
     #[serde(default)]
     pub cloudflare_enabled: Option<bool>,
+    /// Optional public origin for this panel (e.g. `https://panel.example.com`)
+    /// used for pairing commands, OAuth metadata and GitHub webhooks.
+    #[serde(default)]
+    pub public_url: Option<String>,
 }
 
 /// Validate a panel username. Session tokens are dot-delimited
@@ -149,8 +153,28 @@ pub async fn setup(
                 return crate::core::error::CarbonError::bad_request(e).into_response();
             }
         };
+    let parsed_public_url = match body.public_url.as_deref() {
+        Some(raw) => match crate::features::edge::profile::validate_public_url(raw) {
+            Ok(v) => v,
+            Err(e) => {
+                auth.record_failure(&rate_key);
+                return crate::core::error::CarbonError::bad_request(e).into_response();
+            }
+        },
+        None => None,
+    };
+    // The running process is still bound to the pre-setup address. Only ask
+    // the operator to restart when the chosen bind actually differs from it.
+    let previous_bind = auth
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .bind
+        .clone();
+    let restart_required = bind != previous_bind;
     let mut cfg = default_config(&user, &body.password);
     cfg.bind = bind.clone();
+    cfg.public_url = parsed_public_url;
     let mode = body.exposure_mode.unwrap_or(ExposureMode::Direct);
     cfg.cloudflare_enabled = body
         .cloudflare_enabled
@@ -188,7 +212,7 @@ pub async fn setup(
             "bind": bind,
             "exposure_mode": exposure_mode,
             "cloudflare_enabled": cloudflare_enabled,
-            "restart_required": true
+            "restart_required": restart_required
         })),
     )
         .into_response()

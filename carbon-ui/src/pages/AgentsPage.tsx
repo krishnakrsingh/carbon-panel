@@ -75,6 +75,7 @@ export function AgentsPage({
   const [scopes, setScopes] = useState<string[]>(['read', 'deploy', 'files']);
   const [preset, setPreset] = useState('launchpad');
   const [pairPreset, setPairPreset] = useState('launchpad');
+  const [pairWorkspaceRoot, setPairWorkspaceRoot] = useState('');
   const [days, setDays] = useState('');
   const [workspaceRoot, setWorkspaceRoot] = useState('');
   const [requireApproval, setRequireApproval] = useState(true);
@@ -251,7 +252,7 @@ export function AgentsPage({
       const pairScopes = selected?.recommended_scopes?.length
         ? selected.recommended_scopes
         : ['read', 'files', 'deploy'];
-      const r = await agentsApi.createPair('paired-agent', pairScopes, pairPreset);
+      const r = await agentsApi.createPair('paired-agent', pairScopes, pairPreset, pairWorkspaceRoot);
       setPairCode(r);
       toast(`Pairing code ${r.code} ready (5m TTL)`);
     } catch (e: unknown) {
@@ -647,16 +648,28 @@ export function AgentsPage({
                     </option>
                   ))}
                 </select>
+                <input
+                  aria-label="Pairing workspace root (optional)"
+                  value={pairWorkspaceRoot}
+                  onChange={(e) => setPairWorkspaceRoot(e.target.value)}
+                  placeholder="Workspace root (optional), e.g. /srv/my-app"
+                  className="h-8.5 min-w-[220px] flex-1 rounded-lg bg-surface-muted px-3 font-mono text-[12px] text-fg placeholder:text-fg-faint outline-none focus:bg-surface-hover"
+                />
                 <Button size="md" variant="primary" onClick={createPair}>
                   <KeyRound className="h-3.5 w-3.5" /> Generate pairing code
                 </Button>
               </div>
+              <p className="mt-2 text-[11.5px] text-fg-muted">
+                Optional workspace root confines this agent's file tools and the default container sandbox
+                for shell commands. Required before exec tools can run in the sandbox.
+              </p>
 
               {pairCode && (
                 <div className="mt-3.5 space-y-2 rounded-xl bg-ok-subtle p-3.5">
                   <div className="flex items-center justify-between gap-2 text-[12px]">
                     <span className="font-semibold text-ok">
                       Code <code className="font-mono">{pairCode.code}</code> · {pairCode.preset || 'launchpad'}
+                      {pairCode.workspace_root ? ` · ${pairCode.workspace_root}` : ''}
                     </span>
                     <button
                       type="button"
@@ -667,6 +680,13 @@ export function AgentsPage({
                     </button>
                   </div>
                   <CodeBlock code={pairCode.setup_command} />
+                  {pairCode.public_url_configured === false && (
+                    <p className="rounded-lg bg-warn-subtle px-3 py-2 text-[12px] text-warn">
+                      No public panel URL is configured, so this command uses the address in your
+                      browser bar. If your agent runs on another machine, set the public URL (or a
+                      panel domain) first and generate a fresh code.
+                    </p>
+                  )}
                 </div>
               )}
             </Panel>

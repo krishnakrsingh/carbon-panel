@@ -84,6 +84,62 @@ pub fn cwd_within_workspace(root: &str, cwd: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// True when `path` resolves inside `root` (which must be an existing absolute
+/// directory). Existing path components are canonicalized so symlinks cannot
+/// escape; not-yet-existing tail components are appended to the canonical
+/// deepest existing ancestor. `..` is rejected outright.
+pub fn path_within_workspace(root: &str, path: &str) -> Result<(), String> {
+    let root_path = Path::new(root);
+    if !root_path.is_absolute() || !root_path.is_dir() {
+        return Err(format!(
+            "token workspace root is not an existing absolute directory: {root}"
+        ));
+    }
+    let target = Path::new(path);
+    if path.contains('\0') || !target.is_absolute() {
+        return Err(format!("path must be absolute: {path}"));
+    }
+    if target
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!("path must not contain '..': {path}"));
+    }
+    let root_canon = root_path
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve workspace root '{root}': {e}"))?;
+    let mut probe = target.to_path_buf();
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    // Use symlink_metadata (not exists()) so a dangling symlink stops the walk
+    // and then fails canonicalization instead of being treated as a missing
+    // in-workspace filename that a write could follow outside the root.
+    while probe.symlink_metadata().is_err() {
+        let Some(name) = probe.file_name().map(|n| n.to_os_string()) else {
+            return Err(format!(
+                "path is outside this token's workspace root: {path}"
+            ));
+        };
+        missing.push(name);
+        if !probe.pop() {
+            return Err(format!(
+                "path is outside this token's workspace root: {path}"
+            ));
+        }
+    }
+    let mut resolved = probe
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve path '{path}': {e}"))?;
+    while let Some(part) = missing.pop() {
+        resolved.push(part);
+    }
+    if !resolved.starts_with(&root_canon) {
+        return Err(format!(
+            "path '{path}' is outside this token's workspace root '{root}'"
+        ));
+    }
+    Ok(())
+}
+
 /// Run `command` through `/bin/sh -lc` in `cwd`, returning the captured result.
 ///
 /// Returns `Err` only for setup problems (bad cwd, spawn failure). A non-zero
@@ -858,11 +914,12 @@ mod tests {
 
     #[tokio::test]
     async fn default_container_mode_fails_closed_without_workspace_root() {
+        let cwd = std::env::temp_dir();
         let err = run_with_mode(
             limits(),
             ExecRequest {
                 command: "echo hi",
-                cwd: "/",
+                cwd: cwd.to_str().unwrap(),
                 timeout: None,
                 env: None,
                 workspace_root: None,
@@ -871,7 +928,55 @@ mod tests {
         )
         .await
         .expect_err("container mode must fail closed without workspace_root");
-        assert!(err.contains("container sandbox requires"));
+        assert!(
+            err.contains("container sandbox requires"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn path_within_workspace_allows_inside_and_rejects_escapes() {
+        let base = std::env::temp_dir().join(format!("carbon-ws-path-test-{}", std::process::id()));
+        let root_dir = base.join("project");
+        let inside = root_dir.join("sub");
+        let outside = base.join("other");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let root = root_dir.to_string_lossy().into_owned();
+        let inside_s = inside.to_string_lossy().into_owned();
+        let outside_s = outside.to_string_lossy().into_owned();
+
+        assert!(path_within_workspace(&root, &root).is_ok());
+        assert!(path_within_workspace(&root, &inside_s).is_ok());
+        assert!(path_within_workspace(&root, &format!("{inside_s}/new-file.txt")).is_ok());
+        assert!(path_within_workspace(&root, &format!("{inside_s}/new-dir/nested")).is_ok());
+        assert!(path_within_workspace(&root, &outside_s).is_err());
+        assert!(path_within_workspace(&root, &format!("{outside_s}/new-file.txt")).is_err());
+        assert!(path_within_workspace(&root, &format!("{root}/../other")).is_err());
+        assert!(path_within_workspace("/definitely/not/here/12345", &inside_s).is_err());
+        assert!(path_within_workspace(&root, "relative/path").is_err());
+
+        #[cfg(unix)]
+        {
+            let link = root_dir.join("escape-link");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert!(
+                path_within_workspace(&root, &link.to_string_lossy()).is_err(),
+                "symlink out of workspace must be rejected"
+            );
+            assert!(
+                path_within_workspace(&root, &format!("{}/new.txt", link.to_string_lossy()))
+                    .is_err(),
+                "new file under escaping symlink must be rejected"
+            );
+            let dangling = root_dir.join("dangling-link");
+            std::os::unix::fs::symlink(outside.join("not-yet-created"), &dangling).unwrap();
+            assert!(
+                path_within_workspace(&root, &dangling.to_string_lossy()).is_err(),
+                "dangling symlink out of workspace must be rejected"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

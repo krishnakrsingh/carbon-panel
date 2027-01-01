@@ -7,9 +7,11 @@
 //! user or on a development machine.
 //!
 //! Bulk data (compose stacks, backups, site docroots) lives under the *data*
-//! dir (`CARBON_DATA_DIR`). Legacy installs used `/home/arduino/server-data`;
-//! that path is still honoured when it exists so upgrades don't orphan state,
-//! otherwise the panel uses `$HOME/server-data` — no board-specific hardcoding.
+//! dir (`CARBON_DATA_DIR`). Production installs use `/var/lib/carbon/data`
+//! (created by the installer); legacy installs used
+//! `/home/arduino/server-data`, which is still honoured when it exists so
+//! upgrades don't orphan state. Otherwise the panel falls back to
+//! `$HOME/server-data` — no board-specific hardcoding.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,6 +19,9 @@ use std::sync::OnceLock;
 
 /// Production location of the panel state directory.
 pub const DEFAULT_CONFIG_DIR: &str = "/etc/carbon-panel";
+
+/// Production location of bulk data (compose stacks, backups, sites).
+pub const DEFAULT_DATA_DIR: &str = "/var/lib/carbon/data";
 
 static CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
 static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -69,6 +74,17 @@ pub fn data_dir() -> &'static PathBuf {
         let legacy = PathBuf::from("/home/arduino/server-data");
         if legacy.exists() {
             return legacy;
+        }
+        // Standard installer-managed location. Only selected when the parent
+        // directory exists (the installer creates it with the right owner) so
+        // local dev/unit tests keep using $HOME/server-data.
+        let standard = PathBuf::from(DEFAULT_DATA_DIR);
+        if standard
+            .parent()
+            .map(|p| p.exists())
+            .unwrap_or(false)
+        {
+            return standard;
         }
         home_dir().join("server-data")
     })

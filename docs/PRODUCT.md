@@ -31,7 +31,7 @@ Primary stacks for the first release (everything else is "supported if it works"
 ## What we keep (and invest in)
 
 - **MCP control plane**: scoped tokens, presets/toolsets, approvals, pause switch, audit, sessions.
-- **Agent-safe execution**: deny-listed shell, bounded exec, path guards, future sandbox.
+- **Agent-safe execution**: container sandbox by default (host mode explicit opt-out), deny-listed shell, bounded exec, path guards.
 - **Deploy**: Git pipeline for the three golden-path stacks, rollback.
 - **Runtime**: Docker containers/Compose, core databases (Postgres, MySQL/MariaDB, SQLite), Nginx + TLS, local + S3 backups.
 - **Undo snapshots** and activity log.

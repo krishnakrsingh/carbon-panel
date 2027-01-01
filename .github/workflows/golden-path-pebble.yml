@@ -12,6 +12,8 @@ name: Golden path (Docker + Nginx + Pebble ACME)
 # restore -> undo_change rollback.
 
 on:
+  pull_request:
+    branches: [ main ]
   workflow_dispatch:
   schedule:
     - cron: "41 4 * * *"

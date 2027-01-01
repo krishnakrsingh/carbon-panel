@@ -17,16 +17,43 @@ pub fn is_safe_path(p: &Path) -> bool {
 
 /// Resolve symlinks (of the path itself, or its parent for not-yet-existing
 /// targets) so protected-path checks can't be bypassed with a symlink.
+///
+/// For a dangling symlink `fs::canonicalize` fails; follow `read_link` manually
+/// (bounded) so a write through that link to a not-yet-existing protected
+/// target is still recognised as protected.
 pub fn canonical_or_parent(p: &Path) -> PathBuf {
     if let Ok(c) = fs::canonicalize(p) {
         return c;
     }
-    match (p.parent(), p.file_name()) {
+    let mut current = p.to_path_buf();
+    for _ in 0..16 {
+        let is_link = fs::symlink_metadata(&current)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+        if !is_link {
+            break;
+        }
+        let Ok(target) = fs::read_link(&current) else {
+            break;
+        };
+        current = if target.is_absolute() {
+            target
+        } else {
+            current
+                .parent()
+                .unwrap_or_else(|| Path::new("/"))
+                .join(target)
+        };
+        if let Ok(c) = fs::canonicalize(&current) {
+            return c;
+        }
+    }
+    match (current.parent(), current.file_name()) {
         (Some(parent), Some(name)) => match fs::canonicalize(parent) {
             Ok(c) => c.join(name),
-            Err(_) => p.to_path_buf(),
+            Err(_) => current,
         },
-        _ => p.to_path_buf(),
+        _ => current,
     }
 }
 

@@ -23,8 +23,11 @@ ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
-# Optional overrides: CARBON_BIND, CARBON_CONFIG_DIR, CARBON_DATA_DIR,
-# CARBON_COOKIE_SECURE=1 (behind TLS-terminating proxy/tunnel).
+# Standard data location (shared with `carbon backup` / `carbon restore`).
+# EnvironmentFile values override this if an operator relocates data.
+Environment=CARBON_DATA_DIR=/var/lib/carbon/data
+# Optional overrides: CARBON_BIND, CARBON_CONFIG_DIR, CARBON_COOKIE_SECURE=1
+# (behind TLS-terminating proxy/tunnel), CARBON_PANEL_DOMAIN/CARBON_ACME_EMAIL.
 EnvironmentFile=-/etc/carbon-panel/carbon.env
 
 [Install]

@@ -60,7 +60,7 @@ fn clean_scopes(scopes: Vec<String>) -> Result<Vec<String>, String> {
 
 /// Validate an optional per-token workspace root. Must be an existing
 /// absolute directory without traversal segments; returned normalized.
-fn clean_workspace_root(raw: Option<String>) -> Result<Option<String>, String> {
+pub(super) fn clean_workspace_root(raw: Option<String>) -> Result<Option<String>, String> {
     let Some(raw) = raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };

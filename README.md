@@ -87,7 +87,14 @@ sudo journalctl -u carbon | grep 'setup token'   # grab the one-time token
 Or initialize headless:
 
 ```bash
-sudo carbon init --user admin --password 'a-12+-char-password' --bind 127.0.0.1:18080
+printf '%s' 'a-12+-char-password' | sudo carbon init --user admin --password-stdin --bind 127.0.0.1:18080
+sudo systemctl restart carbon
+```
+
+If you reach the panel through a domain, reverse proxy or Cloudflare Tunnel, set its public origin so pairing commands work from other machines:
+
+```bash
+sudo carbon set-public-url --url https://panel.example.com   # or pass --public-url to init
 sudo systemctl restart carbon
 ```
 
@@ -112,7 +119,7 @@ What is **actually enforced today** vs. what's still on the roadmap — no hand-
 | Argon2id admin auth, TOTP 2FA, revocable sessions, IP/CIDR allowlist | Enforced |
 | Scoped MCP tokens (SHA-256 at rest, shown once, expiry, instant revoke) | Enforced |
 | Per-token tool presets & narrow-only toolset overrides | Enforced |
-| Per-token `workspace_root` confinement for `run_command`, `batch_exec`, `start_job` | Enforced |
+| Per-token `workspace_root` confinement for `run_command`, `batch_exec`, `start_job`, and files-scope path tools | Enforced |
 | In-turn approvals for `exec` / `admin` tools + 15-min scoped tool grants | Enforced |
 | Global pause kill-switch for all agent access | Enforced |
 | Bounded shell exec (timeout, output cap, process-group kill, concurrency gate) | Enforced |
@@ -134,6 +141,7 @@ Carbon is at **v3.0.0**, focused on proving the golden path end-to-end: an agent
 
 - Golden path **passed on Ubuntu 24.04 (WSL2)** with real Docker + Nginx (clone → build → Postgres on `carbon-apps` → Nginx → seed → backup → mutate → restore → undo).
 - Next gate: live public VPS run with real Let's Encrypt TLS and nightly verification via [nightly-vps.yml](.github/workflows/nightly-vps.yml).
+- **Distribution status:** no GitHub release/tag has been published yet, so the default installer currently falls back to a source build on Ubuntu 22.04/24.04; `release.yml` is ready but not yet executed on a `v*` tag. The installer verifies SHA-256, keeps a `.bak` binary and config/state backups, restarts on upgrade, and detects existing proxies (see [docs/OPERATIONS.md](docs/OPERATIONS.md#upgrades-rollback-backups-uninstall)).
 - See [docs/ROADMAP.md](docs/ROADMAP.md) for the single live checklist and [docs/VERIFICATION.md](docs/VERIFICATION.md) for dated evidence.
 
 ---

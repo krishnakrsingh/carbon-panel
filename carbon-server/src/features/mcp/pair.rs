@@ -26,6 +26,7 @@ struct PendingPair {
     require_approval: bool,
     preset: Option<String>,
     toolsets: Vec<String>,
+    workspace_root: Option<String>,
     expires_epoch: u64,
     used: bool,
 }
@@ -37,6 +38,7 @@ type ConsumedPair = (
     bool,
     Option<String>,
     Vec<String>,
+    Option<String>,
 );
 
 /// Per-`McpState` store of pending single-use magic pairing codes.
@@ -64,6 +66,7 @@ impl PairStore {
                     p.require_approval,
                     p.preset.clone(),
                     p.toolsets.clone(),
+                    p.workspace_root.clone(),
                 ));
             }
         }
@@ -111,6 +114,10 @@ pub struct CreatePairBody {
     pub preset: Option<String>,
     #[serde(default)]
     pub toolsets: Vec<String>,
+    /// Optional per-token workspace root (confines file tools and the
+    /// default container sandbox for exec tools).
+    #[serde(default)]
+    pub workspace_root: Option<String>,
 }
 
 fn default_pair_preset() -> Option<String> {
@@ -137,6 +144,56 @@ pub struct PairResponse {
     pub require_approval: bool,
     pub preset: Option<String>,
     pub toolsets: Vec<String>,
+    pub workspace_root: Option<String>,
+    /// True when `setup_command`/OAuth metadata use the operator-configured
+    /// `public_url` instead of the request Host header (which is usually
+    /// loopback when the panel is reached through an SSH tunnel).
+    pub public_url_configured: bool,
+}
+
+/// Operator-configured external origin (`https://panel.example.com`), if set.
+fn configured_public_url(state: &super::McpState) -> Option<String> {
+    let cfg = state.auth.config.lock().unwrap_or_else(|e| e.into_inner());
+    cfg.public_url
+        .as_deref()
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Best-effort origin derived from the request (Host + X-Forwarded-Proto).
+fn request_base(headers: &HeaderMap) -> String {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("127.0.0.1:18080");
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim())
+        .filter(|s| *s == "http" || *s == "https")
+        .unwrap_or("http");
+    format!("{proto}://{host}")
+}
+
+/// Pure base-URL resolver: configured `public_url` wins over request headers.
+fn resolve_base(configured: Option<&str>, headers: &HeaderMap) -> (String, bool) {
+    match configured
+        .map(|s| s.trim().trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+    {
+        Some(url) => (url.to_string(), true),
+        None => (request_base(headers), false),
+    }
+}
+
+/// Public origin used in copy-paste pairing commands and MCP endpoints.
+/// Prefers the operator-configured `public_url` so commands printed while the
+/// operator is on an SSH-forwarded `127.0.0.1:18080` tab still work on the
+/// machine where the agent runs.
+pub fn resolve_public_base(state: &super::McpState, headers: &HeaderMap) -> (String, bool) {
+    let configured = configured_public_url(state);
+    resolve_base(configured.as_deref(), headers)
 }
 
 pub async fn create_pair(
@@ -150,6 +207,10 @@ pub async fn create_pair(
     };
     let toolsets = match super::toolsets::clean_toolsets(body.toolsets) {
         Ok(t) => t,
+        Err(e) => return crate::core::error::CarbonError::bad_request(e).into_response(),
+    };
+    let workspace_root = match super::tokens::clean_workspace_root(body.workspace_root) {
+        Ok(w) => w,
         Err(e) => return crate::core::error::CarbonError::bad_request(e).into_response(),
     };
     let code = generate_pair_code();
@@ -172,19 +233,12 @@ pub async fn create_pair(
             require_approval,
             preset: preset.clone(),
             toolsets: toolsets.clone(),
+            workspace_root: workspace_root.clone(),
             expires_epoch,
             used: false,
         });
     }
-    let host = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("127.0.0.1:18080");
-    let proto = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("http");
-    let base = format!("{proto}://{host}");
+    let (base, public_url_configured) = resolve_public_base(&state, &headers);
     let setup_command = format!("curl -fsSL \"{base}/mcp/setup.sh?code={code}\" | bash");
     crate::features::observability::activity::record(
         "mcp.pair.create",
@@ -203,6 +257,8 @@ pub async fn create_pair(
         require_approval,
         preset,
         toolsets,
+        workspace_root,
+        public_url_configured,
     })
     .into_response()
 }
@@ -217,7 +273,7 @@ pub async fn exchange_pair(
     headers: HeaderMap,
     Json(body): Json<ExchangeBody>,
 ) -> impl IntoResponse {
-    let Some((name, scopes, days, require_approval, preset, toolsets)) =
+    let Some((name, scopes, days, require_approval, preset, toolsets, workspace_root)) =
         state.pair.consume(&body.code)
     else {
         return crate::core::error::CarbonError::unauthorized(
@@ -226,23 +282,17 @@ pub async fn exchange_pair(
         .into_response();
     };
     let expires = super::TokenStore::expiry_from_days(days);
-    match state.tokens.create_with_profile(
+    match state.tokens.create_with_profile_in_workspace(
         &name,
         scopes,
         expires,
         require_approval,
         preset,
         toolsets,
+        workspace_root,
     ) {
         Ok((record, token)) => {
-            let host = headers
-                .get(header::HOST)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("127.0.0.1:18080");
-            let proto = headers
-                .get("x-forwarded-proto")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("http");
+            let (base, _) = resolve_public_base(&state, &headers);
             crate::features::observability::activity::record(
                 "mcp.pair.exchange",
                 &format!(
@@ -254,12 +304,13 @@ pub async fn exchange_pair(
                 "ok",
             );
             Json(serde_json::json!({
-                "endpoint": format!("{proto}://{host}/mcp"),
+                "endpoint": format!("{base}/mcp"),
                 "token": token,
                 "name": record.name,
                 "scopes": record.scopes,
                 "preset": record.preset,
                 "toolsets": record.toolsets,
+                "workspace_root": record.workspace_root,
                 "require_approval": record.require_approval,
             }))
             .into_response()
@@ -335,19 +386,13 @@ echo "  (Restart your agent client to load the carbon MCP server.)"
 }
 
 pub async fn setup_script(
+    axum::Extension(state): axum::Extension<std::sync::Arc<super::McpState>>,
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     let code = q.get("code").map(|s| s.trim()).unwrap_or("");
-    let host = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("127.0.0.1:18080");
-    let proto = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("http");
-    let script = render_setup_script(&format!("{proto}://{host}"), code);
+    let (base, _) = resolve_public_base(&state, &headers);
+    let script = render_setup_script(&base, code);
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/x-shellscript; charset=utf-8")],
@@ -388,13 +433,69 @@ mod tests {
                 require_approval: true,
                 preset: Some("launchpad".into()),
                 toolsets: Vec::new(),
+                workspace_root: None,
                 expires_epoch: now_secs() + 60,
                 used: false,
             });
         }
         let consumed = store.consume(&code.to_lowercase()).expect("should consume");
         assert_eq!(consumed.4.as_deref(), Some("launchpad"));
+        assert_eq!(consumed.6, None);
         assert!(store.consume(&code).is_none());
+    }
+
+    #[test]
+    fn pairing_code_carries_workspace_root_to_exchange() {
+        let store = PairStore::new();
+        let code = generate_pair_code();
+        {
+            let mut list = store.pairs.lock().unwrap_or_else(|e| e.into_inner());
+            list.push(PendingPair {
+                code_hash: hash_code(&code),
+                name: "op-agent".into(),
+                scopes: vec!["read".into(), "exec".into()],
+                expires_days: None,
+                require_approval: true,
+                preset: Some("operator".into()),
+                toolsets: Vec::new(),
+                workspace_root: Some("/srv/my-app".into()),
+                expires_epoch: now_secs() + 60,
+                used: false,
+            });
+        }
+        let consumed = store.consume(&code).expect("should consume");
+        assert_eq!(consumed.6.as_deref(), Some("/srv/my-app"));
+        assert!(store.consume(&code).is_none());
+    }
+
+    #[test]
+    fn configured_public_url_overrides_loopback_host_header() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "127.0.0.1:18080".parse().unwrap());
+        headers.insert("x-forwarded-proto", "http".parse().unwrap());
+
+        let (base, configured) = resolve_base(Some("https://panel.example.com/"), &headers);
+        assert_eq!(base, "https://panel.example.com");
+        assert!(configured);
+
+        // Empty/whitespace public_url falls back to the request origin.
+        let (base, configured) = resolve_base(Some("   "), &headers);
+        assert_eq!(base, "http://127.0.0.1:18080");
+        assert!(!configured);
+
+        // Header fallback honours X-Forwarded-Proto only for http/https.
+        let mut proxied = HeaderMap::new();
+        proxied.insert(header::HOST, "panel.example.com".parse().unwrap());
+        proxied.insert("x-forwarded-proto", "https".parse().unwrap());
+        assert_eq!(
+            resolve_base(None, &proxied),
+            ("https://panel.example.com".to_string(), false)
+        );
+        proxied.insert("x-forwarded-proto", "javascript".parse().unwrap());
+        assert_eq!(
+            resolve_base(None, &proxied),
+            ("http://panel.example.com".to_string(), false)
+        );
     }
 
     #[test]

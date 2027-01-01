@@ -702,6 +702,25 @@ mod tests {
         )));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn test_protected_paths_reject_dangling_symlink_to_protected_tree() {
+        let dir =
+            std::env::temp_dir().join(format!("carbon-files-dangling-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = dir.join("evil-link");
+        std::os::unix::fs::symlink("/etc/cron.d/carbon-test-new-file", &link).unwrap();
+        assert!(
+            is_protected_canonical(&link),
+            "dangling symlink into /etc must be treated as protected"
+        );
+        let outside_link = dir.join("outside-link");
+        std::os::unix::fs::symlink("/etc/hosts", &outside_link).unwrap();
+        assert!(is_protected_canonical(&outside_link));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn test_safe_trash_id() {
         assert!(safe_trash_id("abc123def456"));

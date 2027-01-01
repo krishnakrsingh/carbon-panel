@@ -74,8 +74,8 @@ export function SetupScreen({
   const brandSubcopy = setupComplete
     ? 'Admin access is locked in. Review your summary and jump into the dashboard.'
     : isTunnel
-      ? 'Carbon enables Cloudflare Tunnel automatically so you can reach your home server safely from anywhere.'
-      : 'Carbon configures Nginx and Let\'s Encrypt HTTPS for your public IP. You can also add Cloudflare Tunnel anytime.';
+      ? 'For a home server behind NAT. After setup, connect a Cloudflare Tunnel from Settings to reach the panel with no open ports.'
+      : 'For a VPS with a public IP. After setup, add a panel domain in Settings to enable Nginx and Let\'s Encrypt HTTPS.';
 
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -116,7 +116,6 @@ export function SetupScreen({
               <span className="text-[#8f8f8f]">Environment</span>
               <span className="font-medium text-[#171717]">
                 {modeLabel}
-                {isTunnel ? ' (Cloudflare Tunnel)' : setupCfEnabled ? ' + Tunnel' : ' (Nginx + HTTPS)'}
               </span>
             </div>
             <div className="flex items-center justify-between px-3.5 py-2.5">
@@ -238,7 +237,7 @@ export function SetupScreen({
                 </div>
                 <span className="text-[13.5px] font-semibold text-[#171717]">Public VPS</span>
                 <span className="mt-1 text-[11.5px] leading-snug text-[#8f8f8f]">
-                  Cloud VM with a public IP. Uses Nginx &amp; free Let&apos;s Encrypt HTTPS.
+                  Cloud VM with a public IP. Add a panel domain in Settings after setup for Nginx &amp; Let&apos;s Encrypt HTTPS.
                 </span>
                 <div className="mt-3 flex items-center gap-1.5 border-t border-[#ebebeb]/80 pt-2.5">
                   <span className="inline-flex items-center gap-1 rounded-[5px] bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
@@ -273,7 +272,7 @@ export function SetupScreen({
                 </div>
                 <span className="text-[13.5px] font-semibold text-[#171717]">Homelab / Behind NAT</span>
                 <span className="mt-1 text-[11.5px] leading-snug text-[#8f8f8f]">
-                  Home PC, Pi, or LAN box. Uses free Cloudflare Tunnel with no open ports.
+                  Home PC, Pi, or LAN box. Connect a Cloudflare Tunnel from Settings after setup — no open ports.
                 </span>
                 <div className="mt-3 flex items-center gap-1.5 border-t border-[#ebebeb]/80 pt-2.5">
                   <span className="inline-flex items-center gap-1 rounded-[5px] bg-orange-50 px-1.5 py-0.5 text-[10px] font-medium text-orange-700 dark:bg-orange-950/50 dark:text-orange-300">
@@ -293,12 +292,12 @@ export function SetupScreen({
                   className="accent-[#171717]"
                 />
                 <CloudflareLogo className="h-4 w-4 shrink-0" />
-                <span>Also enable Cloudflare Tunnel alongside Nginx</span>
+                <span>Plan to use Cloudflare Tunnel alongside Nginx (connect after setup)</span>
               </label>
             ) : (
               <div className="mt-3.5 flex items-center gap-2.5 rounded-[8px] border border-[#fed7aa] bg-[#fff7ed] px-3 py-2.5 text-[12px] text-[#9a3412] dark:border-[#7c2d12] dark:bg-[#431407]/50 dark:text-[#fdba74]">
                 <CloudflareLogo className="h-4 w-4 shrink-0" />
-                <span>Cloudflare Tunnel will be enabled automatically — no port forwarding needed.</span>
+                <span>Cloudflare Tunnel is connected from Settings after setup. Nothing is exposed during setup.</span>
               </div>
             )}
 
@@ -331,7 +330,7 @@ export function SetupScreen({
                     className={INPUT_CLS}
                   >
                     <option value="127.0.0.1:18080">127.0.0.1:18080 — Loopback only (recommended)</option>
-                    <option value="0.0.0.0:18080">0.0.0.0:18080 — All interfaces (trusted LAN only)</option>
+                    <option value="0.0.0.0:18080">0.0.0.0:18080 - All interfaces (plain HTTP; trusted LAN only)</option>
                   </select>
                 </label>
               )}

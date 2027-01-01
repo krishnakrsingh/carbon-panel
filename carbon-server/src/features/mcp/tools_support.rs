@@ -79,7 +79,29 @@ macro_rules! guard_tool {
     };
 }
 
-/// `approval_gate!(self.state, auth, "run_command", &input.command);` — when
+/// Enforce a token's optional `workspace_root` on a filesystem path, returning
+/// a tool error result when the path escapes (or is relative). No-op when the
+/// token has no workspace root.
+pub(super) fn enforce_workspace(auth: &McpAuth, path: &str) -> Result<(), CallToolResult> {
+    if let Some(root) = auth.workspace_root.as_deref() {
+        if let Err(e) = super::exec::path_within_workspace(root, path) {
+            return Err(tool_error(e));
+        }
+    }
+    Ok(())
+}
+
+/// `workspace_guard!(auth, &input.path);` - early-returns a tool error if the
+/// path is outside this token's workspace root.
+macro_rules! workspace_guard {
+    ($auth:expr, $path:expr) => {
+        if let Err(result) = crate::features::mcp::tools_support::enforce_workspace(&$auth, $path) {
+            return Ok(result);
+        }
+    };
+}
+
+/// `approval_gate!(self.state, auth, "run_command", &input.command);` - when
 /// the calling token requires approval, records a pending request and waits
 /// up to `wait_for_approval_secs` (default 60s) so the operator can approve
 /// in Carbon UI and the agent continues *in the same turn*. Falls back cleanly

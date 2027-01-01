@@ -141,8 +141,7 @@ pub async fn create_token(
             None
         }
     });
-    let require_approval =
-        super::tokens::resolve_require_approval(&scopes, body.require_approval);
+    let require_approval = super::tokens::resolve_require_approval(&scopes, body.require_approval);
     match state.tokens.create_with_profile_in_workspace(
         &body.name,
         scopes,

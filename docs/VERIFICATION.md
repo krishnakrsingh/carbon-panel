@@ -2,6 +2,37 @@
 
 Honest, dated record of what has actually been run and what has not. Update this file with every release and every nightly run.
 
+## 2027-01-01 - Installer/reachability hardening + docs reconciliation (Windows local checks)
+
+| Check | Result |
+| --- | --- |
+| Windows `cargo test --locked` | **251 passed**, 0 failed + 2 `carbon-priv-helper` tests |
+| Linux `cargo test --locked` (`rust:1-bookworm`) | **256 passed** (includes Unix-only symlink tests), 0 failed + 2 helper tests |
+| `cargo clippy --locked --all-targets -- -D warnings` | pass |
+| `cargo fmt --check` | pass (ran `cargo fmt` first; normalized pre-existing wrapping in `carbon-priv-helper.rs`, `exec_sandbox.rs`, `rest.rs`, `undo.rs`, `cli.rs`) |
+| UI `npm test` | **92 passed (13 files)** |
+| UI `npm run build` | pass |
+| Windows `python scripts/golden_path.py` | **GOLDEN PATH OK** (124 tools registered, observer preset 18 tools, revoke -> 401) |
+| `bash -n` via WSL Ubuntu 24.04 | pass for `packaging/install.sh`, `packaging/uninstall.sh`, `scripts/install_smoke.sh` |
+| Workflow/issue-template YAML parse (PyYAML) | all 10 files parse |
+| `scripts/install_smoke.sh` (real Linux install/upgrade flow, WSL Ubuntu 24.04 + `rust:1-bookworm` Linux binary) | **INSTALL SMOKE OK** (release download + sha256, missing-checksum fail-closed, init refusal, upgrade `.bak` + config/state backups, `set-public-url`) |
+| Tagged GitHub release publish + real download/cosign verification | **not executed** (no tag/release published) |
+| Live public VPS Let's Encrypt + 14-night gate | **still not executed** |
+
+What changed in this batch:
+
+- **Reachable public origin:** pairing commands, exchange endpoint and OAuth/setup paths prefer the configured `public_url` over the request `Host` header (SSH-tunnel-safe); `PairResponse` exposes `public_url_configured`, UI warns when the command is loopback-only; tested by `configured_public_url_overrides_loopback_host_header`.
+- **CLI:** `carbon init --password-stdin --public-url URL`, `carbon set-public-url --url URL|--clear`; setup API accepts `public_url` via the existing validator and reports `restart_required` only when the bind changes.
+- **Setup UI honesty:** removed claims that Carbon auto-configures Nginx/Let's Encrypt/Cloudflare Tunnel; warns on plain-HTTP `0.0.0.0` binds.
+- **Installer (`packaging/install.sh`):** Ubuntu/arch checks, existing-install and proxy/port preflight, checksum fail-closed, optional cosign/minisign verification, atomic binary swap with `.bak`, stop-before-backup of `config.json` + `state.redb`, restart trap on failed upgrade, Node 22.22+/24.15+/26+ check for source builds, resource warnings, `python3`-parsed bind probe, `--password-stdin` init.
+- **Uninstaller + smoke test:** new `packaging/uninstall.sh` (`--yes`/`--purge`, keeps deployed apps untouched by default) and `scripts/install_smoke.sh` (fake local release, upgrade backups, init refusal, `set-public-url`); `build.yml` runs shell syntax checks and an `installer-smoke` job.
+- **CI/release:** removed `v*` tag trigger from `build.yml` so `release.yml` is the sole publisher; `release.yml` bundle includes `uninstall.sh`; `golden-path-pebble.yml` now runs on PRs as well as schedule/dispatch.
+- **Docs:** corrected stale sandbox-default/host-shell, tool-count, hardened-unit, undo-coverage, installer and release claims across `README.md`, `docs/OPERATIONS.md`, `docs/SECURITY.md`, `docs/ARCHITECTURE.md`, `docs/PRODUCT.md`, `docs/ROADMAP.md`, `docs/DEVELOPMENT.md`, `docs/launch/LAUNCH_POST.md`, `scripts/README.md`.
+- **File-tool workspace confinement:** the token `workspace_root` now bounds every `files`-scope path tool (in addition to shell `cwd`) through `exec::path_within_workspace`; symlink and dangling-symlink escapes are rejected; unit test `path_within_workspace_allows_inside_and_rejects_escapes`. Protected-path checks also resolve dangling symlinks (`files_guard::canonical_or_parent`), covered by `test_protected_paths_reject_dangling_symlink_to_protected_tree`.
+- **Pairing workspace root:** optional `workspace_root` can be attached during quick pairing (UI + `POST /api/mcp/pair`), validated and carried through single-use exchange to the created token; the token bounds both shell `cwd` and all `files`-scope path tools via `exec::path_within_workspace` (symlink-canonicalized; omitted list/search paths default to the root).
+- **Fixed during local installer smoke:** release downloads were left non-executable (`chmod 0755` added after checksum verification); smoke test now exports `CARBON_CONFIG_DIR`/`CARBON_DATA_DIR` to every CLI step so it cannot touch a host `/etc/carbon-panel`.
+- **Still open / not done:** automatic pre-mutation container/volume snapshots (only manual `RestoreContainerSpec`/`RestoreVolumeArchive` undo steps exist); frozen non-goal modules remain present (demoted in "Advanced & frozen" nav) rather than deleted; unsatisfied default sandbox root fails closed, so operators must set a token `workspace_root` or `CARBON_MCP_EXEC_SANDBOX_ROOT`/`CARBON_MCP_WORKSPACE`; first real tagged release and public VPS run remain pending.
+
 ## 2026-12-31 - Phase 2 remainder + Phase 3/4 code-complete (local + WSL verification)
 
 | Check | Result |
@@ -18,7 +49,7 @@ Honest, dated record of what has actually been run and what has not. Update this
 
 What landed in this batch (see `docs/ROADMAP.md` checkboxes):
 
-- **Exec container sandbox** (`mcp/exec_sandbox.rs`, opt-in `CARBON_MCP_EXEC_SANDBOX=container`): locked-down `docker run` with `--cap-drop ALL`, `no-new-privileges`, pids/memory caps, workspace bind-mount, env-key forwarding, timeout `docker kill`; argv builder unit-tested.
+- **Exec container sandbox** (`mcp/exec_sandbox.rs`; now **default-on**, opt-out `CARBON_MCP_EXEC_SANDBOX=host`; this entry originally said opt-in `container` and has been corrected): locked-down `docker run` with `--cap-drop ALL`, `no-new-privileges`, pids/memory caps, workspace bind-mount, env-key forwarding, timeout `docker kill`; argv builder unit-tested.
 - **Nginx config undo**: bounded 10-copy history before every vhost overwrite/removal, explicit undo snapshots, `UndoStep::RestoreNginxConfig` wired into `publish_app`; Caddy publishes record `RemoveCaddySite`.
 - **Reverse-proxy coexistence** (`edge/proxy_coexist.rs`): `ss -ltnp` parser (Nginx/Caddy/Apache/other), managed Caddy adapter (`sites.d/*.caddy` + import + validate/reload), conflict guidance; launch treats Caddy TLS as Caddy-managed.
 - **Privilege-separation foundation**: `src/bin/carbon-priv-helper.rs` (stdin content, slug-only names, 2 MiB cap, `nginx -t` gate + rollback), `platform/privileged.rs` broker, `packaging/carbon.sudoers`, `carbon-hardened.service`, `harden-privsep.sh`; Nginx write/remove/reload route via helper only when non-root (root path unchanged).
@@ -155,7 +186,7 @@ All launch -> Nginx fetch -> DB network -> backup -> mutate -> restore -> `undo_
 ### Still not verified after Phase 2 changes
 
 - No live public VPS run; Let's Encrypt HTTP-01/TLS, Hetzner provisioning, and 14 consecutive green nightly runs remain blocked on `HCLOUD_TOKEN`.
-- Privilege separation (service still root), exec container sandbox, container/nginx snapshot undo, and key rotation remain open.
+- Privilege separation (default service still root; hardened unit opt-in), container/nginx snapshot undo, and key rotation remain open. (Exec container sandbox is now default-on; see the 2027-01-01 entry.)
 
 ### Pending / known risks for the first live run
 

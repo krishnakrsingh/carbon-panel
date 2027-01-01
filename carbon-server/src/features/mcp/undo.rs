@@ -59,14 +59,11 @@ pub fn safe_volume_archive_path(raw: &str) -> bool {
     if !p.is_absolute() || raw.contains('\0') || raw.contains("..") {
         return false;
     }
-    let name_ok = p
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| {
-            (n.ends_with(".tar.gz") || n.ends_with(".tar"))
-                && n.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        });
+    let name_ok = p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+        (n.ends_with(".tar.gz") || n.ends_with(".tar"))
+            && n.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    });
     let base = crate::platform::paths::data_dir().join("undo-volumes");
     name_ok && p.starts_with(&base)
 }
@@ -599,10 +596,16 @@ pub async fn restore_snapshot_async(id: &str) -> Result<(String, Vec<String>), S
                     if let Some(net) = network.as_deref().filter(|n| safe_docker_ref(n)) {
                         cmd.args(["--network", net]);
                     }
-                    for p in ports.iter().filter(|p| !p.starts_with('-') && !p.contains('\0')) {
+                    for p in ports
+                        .iter()
+                        .filter(|p| !p.starts_with('-') && !p.contains('\0'))
+                    {
                         cmd.args(["-p", p]);
                     }
-                    for m in mounts.iter().filter(|m| !m.starts_with('-') && !m.contains('\0')) {
+                    for m in mounts
+                        .iter()
+                        .filter(|m| !m.starts_with('-') && !m.contains('\0'))
+                    {
                         cmd.args(["-v", m]);
                     }
                     cmd.arg(&image);
@@ -616,9 +619,7 @@ pub async fn restore_snapshot_async(id: &str) -> Result<(String, Vec<String>), S
                                     env_keys.join(", ")
                                 )
                             };
-                            actions.push(format!(
-                                "recreated container {name} from {image}{note}"
-                            ));
+                            actions.push(format!("recreated container {name} from {image}{note}"));
                         }
                         Ok(o) => actions.push(format!(
                             "skipped container restore {name}: {}",
@@ -676,9 +677,8 @@ pub async fn restore_snapshot_async(id: &str) -> Result<(String, Vec<String>), S
                         .output()
                         .await;
                     match out {
-                        Ok(o) if o.status.success() => actions.push(format!(
-                            "restored volume {volume} from archive {file_name}"
-                        )),
+                        Ok(o) if o.status.success() => actions
+                            .push(format!("restored volume {volume} from archive {file_name}")),
                         Ok(o) => actions.push(format!(
                             "skipped volume restore {volume}: {}",
                             String::from_utf8_lossy(&o.stderr).trim()

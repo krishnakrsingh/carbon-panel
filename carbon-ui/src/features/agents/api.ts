@@ -101,8 +101,10 @@ export interface McpPairCode {
   code: string;
   setup_command: string;
   expires_epoch: number;
+  public_url_configured?: boolean;
   preset?: string | null;
   toolsets?: string[];
+  workspace_root?: string | null;
 }
 
 const jsonHeaders = { 'Content-Type': 'application/json' };
@@ -120,8 +122,17 @@ export const agentsApi = {
   getPauseState: () => api<{ paused_all?: boolean }>('/api/mcp/pause'),
   setPaused: (paused_all: boolean) =>
     api<{ paused_all?: boolean }>('/api/mcp/pause', { method: 'POST', body: JSON.stringify({ paused_all }), headers: jsonHeaders }),
-  createPair: (name: string, scopes: string[], preset = 'launchpad') =>
-    api<McpPairCode>('/api/mcp/pair', { method: 'POST', body: JSON.stringify({ name, scopes, preset }), headers: jsonHeaders }),
+  createPair: (name: string, scopes: string[], preset = 'launchpad', workspaceRoot?: string) =>
+    api<McpPairCode>('/api/mcp/pair', {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
+        scopes,
+        preset,
+        ...(workspaceRoot?.trim() ? { workspace_root: workspaceRoot.trim() } : {}),
+      }),
+      headers: jsonHeaders,
+    }),
   listSessions: () => api<McpSession[]>('/api/mcp/sessions'),
   listUndos: () => api<McpUndoSnapshot[]>('/api/mcp/undo'),
   restoreUndo: (id: string) =>

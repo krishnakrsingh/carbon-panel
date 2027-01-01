@@ -6,7 +6,14 @@
 curl -fsSL https://raw.githubusercontent.com/krishnakrsingh/carbon-panel/main/packaging/install.sh | sudo bash
 ```
 
-The installer verifies the release checksum, backs up an existing binary, installs the systemd unit and starts `carbon`. If no GitHub release exists yet it builds from source (`CARBON_INSTALL_MODE=release` fails closed instead).
+What the installer does:
+
+1. **Preflight:** checks Ubuntu 22.04/24.04 (override only with `CARBON_ALLOW_NON_UBUNTU=1`), detects an existing install, and inspects `:80/:443` listeners. If Caddy/Apache already owns those ports it does **not** install or start Nginx; if Nginx already serves them it reuses it. It also warns if `:18080` is already in use.
+2. **Fetch + verify:** downloads the arch-matched binary from the pinned/latest GitHub release, verifies its SHA-256 (missing checksum fails), and optionally verifies keyless cosign `.sig`/`.pem` (`CARBON_VERIFY_COSIGN=1`) or a minisign signature (`CARBON_MINISIGN_PUBKEY`, older releases). `CARBON_INSTALL_MODE=release` fails closed; the default `auto` falls back to a source build of the matching tag (or `main`) if no release asset exists, installing Node 22.22+/24.15+ and Rust as needed — warn: a source build takes 20-40 minutes and needs ~2 GiB RAM / ~5 GiB disk.
+3. **Install:** stages the new binary and atomically renames it over `/usr/local/bin/carbon`, keeping the previous binary as `/usr/local/bin/carbon.bak` for rollback.
+4. **Dependencies:** installs missing `docker.io`, `nginx` (unless another proxy owns `:80/:443`), `git`, `curl`, `openssl` via apt; `CARBON_SKIP_DEPS=1` skips this.
+5. **Unit + state:** installs `packaging/carbon.service`, briefly stops an existing `carbon.service`, and on upgrade copies `config.json` and `state.redb` to `/etc/carbon-panel/backups/*.bak-<timestamp>`. First run with `CARBON_ADMIN_PASSWORD` (or `CARBON_ADMIN_PASSWORD_FILE`) runs `carbon init --password-stdin`; without it the panel starts in loopback-only setup mode. `CARBON_BIND` and `CARBON_PUBLIC_URL` are honoured on first init.
+6. **Start + probe:** starts/restarts `carbon.service` and polls `/livez` on the configured bind (wildcard binds are probed on loopback). If a failed upgrade stopped a running service, the exit trap restarts it.
 
 ## First run
 
@@ -17,10 +24,12 @@ ssh -L 18080:127.0.0.1:18080 <user>@<server>
 sudo journalctl -u carbon | grep 'setup token'
 ```
 
-Headless init:
+Headless init (prefer `--password-stdin` so the password is not in argv/history):
 
 ```bash
-sudo carbon init --user admin --password 'a-12+-char-password' --bind 127.0.0.1:18080
+printf '%s' 'a-12+-char-password' | sudo carbon init --user admin --password-stdin --bind 127.0.0.1:18080
+# optional: set the reachable public origin used by pairing commands/webhooks
+sudo carbon init --user admin --password-stdin --bind 127.0.0.1:18080 --public-url https://panel.example.com
 sudo systemctl restart carbon
 ```
 
@@ -29,6 +38,7 @@ Other CLI commands:
 ```bash
 carbon version
 carbon reset-password --password 'new-12+-char-password'
+carbon set-public-url --url https://panel.example.com   # or --clear
 carbon mcp-token create --name agent --scopes read,deploy --preset launchpad
 carbon mcp-token list
 carbon mcp-token revoke --id <id>
@@ -52,8 +62,13 @@ carbon mcp-token revoke --id <id>
 | `CARBON_SECRET_KEY` | generated file `<config-dir>/secret.key` (`0600`) | 64-hex key used to seal stored secrets (deploy env vars, Cloudflare/GitHub/tunnel credentials, webhooks) with XChaCha20-Poly1305. |
 | `CARBON_ACME_WEBROOT` | `/var/lib/carbon/acme-webroot` | Directory Nginx serves `/.well-known/acme-challenge/` from for HTTP-01. Must be readable/traversable by the Nginx user; Carbon manages `0755`/`0644` permissions. Override only if you also change the generated vhost root. |
 | `CARBON_ACME_DIRECTORY` | Let's Encrypt production | ACME directory URL override (used by the Pebble local test CA; not for normal operation). |
-| `CARBON_MCP_EXEC_SANDBOX` | unset (`host`) | Set `container` to run agent shell commands inside a locked-down ephemeral Docker container (`--cap-drop ALL`, no-new-privileges, pids/mem caps, workspace bind-mount). |
+| `CARBON_MCP_EXEC_SANDBOX` | unset (`container`) | Agent shell commands (`run_command`, `start_job`) run inside a locked-down ephemeral Docker container by default: `--cap-drop ALL`, `no-new-privileges`, `--read-only` + tmpfs `/tmp`, `--network none`, `--user 65534:65534`, pids/mem caps, workspace-only bind mount. Only an explicit `host` (also `unsafe-host`/`none`/`0`/`false`) opts out and logs a warning on every run. |
+| `CARBON_MCP_EXEC_SANDBOX_ROOT` / `CARBON_MCP_WORKSPACE` | unset | Root directory bind-mounted into the sandbox. `run_command` uses the token's `workspace_root`, else `CARBON_MCP_EXEC_SANDBOX_ROOT`, else `CARBON_MCP_WORKSPACE`; `start_job` background jobs read only `CARBON_MCP_EXEC_SANDBOX_ROOT` / `CARBON_MCP_WORKSPACE`. Without a root the sandbox fails closed ("container sandbox requires ..."). The default host cwd (`$HOME`, `/root`, `/srv`, `/opt`) is **not** implicitly mounted. |
 | `CARBON_MCP_EXEC_SANDBOX_IMAGE` | `ubuntu:24.04` | Image used by the exec sandbox. |
+| `CARBON_MCP_EXEC_SANDBOX_NETWORK` | `none` | Container network mode (`none` prevents exfiltration/SSRF; override only if the command truly needs network). |
+| `CARBON_MCP_EXEC_SANDBOX_USER` | `65534:65534` | UID:GID inside the sandbox container. |
+| `CARBON_MCP_EXEC_SANDBOX_MEMORY` / `CARBON_MCP_EXEC_SANDBOX_PIDS` | `1073741824` / `256` | Sandbox memory (bytes) and pids limits. |
+| `CARBON_MCP_FULL_SURFACE` | unset | Set `1` to expose the extended 124-tool catalog. Default surface is only `launchpad` (23) + `observer` (18) = 34 unique tools. |
 | `CARBON_PRIV_HELPER` | `/usr/local/libexec/carbon-priv-helper` | Root helper used by the optional unprivileged `carbon` service for Nginx writes/reload. |
 | `CARBON_CADDY_SITES_DIR` / `CARBON_CADDYFILE` | `/etc/caddy/sites.d`, `/etc/caddy/Caddyfile` | Caddy coexistence adapter paths (used when Caddy owns :80/:443). |
 | `CARBON_ALLOW_LOCAL_REPO_HOSTS` | unset | **Test-only.** Set `1` to let the golden-path runner clone its loopback fixture repo. Never set in production. |
@@ -67,15 +82,26 @@ Systemd environment file: `/etc/carbon-panel/carbon.env`.
 
 ## Pairing an agent
 
-1. In the panel, open **Agents & MCP** → pairing.
-2. Choose client + preset (`launchpad` by default) and generate a one-time code (5-minute TTL).
+1. In the panel, open **Agents & MCP** and the pairing tab.
+2. Choose client + preset (`launchpad` by default), optionally set a workspace root (e.g. `/srv/my-app`), and generate a one-time code (5-minute TTL). The workspace root is attached to the token created at exchange time and confines its `files`-scope paths as well as shell working directories; the default container sandbox also fails closed for shell commands until a root (token or `CARBON_MCP_EXEC_SANDBOX_ROOT`/`CARBON_MCP_WORKSPACE`) is set.
 3. Run the printed command on the machine where your agent runs; it exchanges the code for a scoped token and writes the client's MCP config (with a `.bak` of the existing file).
+
+**Reachable address:** pairing commands and the exchange endpoint use the configured `public_url` when set (`https://panel.example.com`, set via the setup API/wizard, Settings panel domain, `CARBON_PUBLIC_URL` on init, or `carbon set-public-url --url ...`). Without it they fall back to the request `Host`/`X-Forwarded-Proto`, which behind an SSH tunnel is `127.0.0.1:18080` and will not work on another machine. The API returns `public_url_configured` and the UI warns when the generated command is loopback-only.
 
 Manual fallback: mint a token via CLI/UI and point the client at `https://<your-panel-host>/mcp` with `Authorization: Bearer cbn_...`. Put the panel behind HTTPS (Cloudflare Tunnel or Nginx + Let's Encrypt) before exposing `/mcp` to the internet.
 
+## Upgrades, rollback, backups, uninstall
+
+- **Upgrade:** re-run the installer (same command, or `sudo bash install.sh v3.0.0` for a pinned release). It verifies the new binary, keeps the old one as `/usr/local/bin/carbon.bak`, stops `carbon.service`, copies `/etc/carbon-panel/config.json` and `state.redb` into `/etc/carbon-panel/backups/*.bak-<timestamp>`, keeps existing config, restarts the service and probes `/livez`. Re-running the installer is idempotent for config and unit files.
+- **Rollback binary:** `sudo cp /usr/local/bin/carbon.bak /usr/local/bin/carbon && sudo systemctl restart carbon`. If a release upgrade fails partway before restarting, the installer's exit trap restarts the previous service.
+- **Back up state:** archive `/etc/carbon-panel/` **including `secret.key`** (or set `CARBON_SECRET_KEY`) and `/var/lib/carbon` (or your `CARBON_DATA_DIR`). Copying state without the key makes sealed fields unreadable. `state.redb` is the authoritative store; `config.json` is a mirror.
+- **Public URL:** `sudo carbon set-public-url --url https://panel.example.com` (or `--clear`), then restart `carbon.service` if it is running.
+- **Uninstall:** `sudo bash packaging/uninstall.sh` (prompts; `--yes` skips, `--purge` also removes `/etc/carbon-panel` and `/var/lib/carbon`). It removes the Carbon service/binary/helper but leaves containers, volumes, Nginx sites and databases created through the panel untouched.
+- **Installer smoke test (Linux root):** `sudo bash scripts/install_smoke.sh <linux-carbon-binary>` serves a fake local release, runs the installer in strict release mode, checks init/upgrade backups and `set-public-url`. It runs in CI as the `installer-smoke` job.
+
 ## Golden-path verification
 
-Two levels of end-to-end checks:
+Four ways to validate end-to-end (plus the installer smoke test above):
 
 **1. Any machine / CI (`scripts/golden_path.py`, no Docker):** boots the compiled binary against a temp config dir, runs init, logs in, mints a scoped token, speaks MCP (`initialize` → `tools/list` → `tools/call whoami`), revokes the token and asserts 401.
 
@@ -110,7 +136,7 @@ python3 scripts/remote_golden_path.py --host 203.0.113.10 --user root --yes
 #   --binary <linux-carbon>    # defaults to target-linux/debug/carbon
 ```
 
-The manual workflow `.github/workflows/golden-path-remote.yml` runs the same over `workflow_dispatch` using the `VPS_SSH_KEY` or `VPS_PASSWORD` repository secret. The scheduled `.github/workflows/nightly-vps.yml` remains the *disposable Hetzner* option and skips cleanly without `HCLOUD_TOKEN`; Hetzner is only one way to obtain a throwaway public box — the product and validators do not depend on it. See `docs/VERIFICATION.md` for the dated verification log.
+The manual workflow `.github/workflows/golden-path-remote.yml` runs the same over `workflow_dispatch` using the `VPS_SSH_KEY` or `VPS_PASSWORD` repository secret. `.github/workflows/golden-path-pebble.yml` runs the real Docker + Nginx + Pebble golden path on every pull request, on a daily schedule, and on demand (no cloud secret). The scheduled `.github/workflows/nightly-vps.yml` remains the *disposable Hetzner* option and skips cleanly without `HCLOUD_TOKEN`; Hetzner is only one way to obtain a throwaway public box - the product and validators do not depend on it. See `docs/VERIFICATION.md` for the dated verification log.
 
 ### ACME / TLS notes
 
@@ -120,7 +146,7 @@ The manual workflow `.github/workflows/golden-path-remote.yml` runs the same ove
 
 ## Privilege separation (optional hardening)
 
-The default install runs the panel as root (needed for Docker/Nginx/systemd). An opt-in hardened mode runs the service as an unprivileged `carbon` user and delegates Nginx mutations to a narrow root helper:
+The default install runs the panel as root (needed for Docker/Nginx/systemd) with baseline unit flags (`NoNewPrivileges`, `PrivateTmp`, `ProtectKernelTunables/Modules/ControlGroups`, `RestrictSUIDSGID`). An opt-in hardened mode runs the service as an unprivileged `carbon` user and delegates Nginx mutations to a narrow root helper:
 
 ```bash
 # build both binaries first
@@ -136,7 +162,8 @@ Current scope: Nginx + Docker-group access. WAF include generation, `/etc/cron.d
 
 ## Troubleshooting
 
-- **Panel unreachable after install**: check `sudo systemctl status carbon` and `journalctl -u carbon`; first run only binds loopback.
+- **Panel unreachable after install**: check `sudo systemctl status carbon` and `journalctl -u carbon`; first run only binds loopback. If port 18080 was already in use, set `CARBON_BIND` on first init or edit the bind via setup/CLI and restart.
+- **Upgrade failed after stopping the service**: the installer trap restarts the previous service; check `journalctl -u carbon -n 100`, fix the cause, or roll back with `cp /usr/local/bin/carbon.bak /usr/local/bin/carbon && systemctl restart carbon`.
 - **Locked out**: `sudo carbon reset-password --password '...'`; sessions are invalidated.
 - **Agent calls rejected**: check token scope/toolset (`/api/mcp/info`, Agents page), global pause state, and pending approvals.
 - **MCP 401/403**: token revoked/expired, wrong `Authorization` header, or request blocked by origin/allowlist.

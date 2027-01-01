@@ -45,7 +45,7 @@ database backup, and record a **composite undo snapshot**. Then
 site, backup policy and pipeline.
 
 The agent never gets an SSH key. It gets a narrow token and a curated
-`launchpad` tool preset (~20 tools instead of the full 124), and the
+`launchpad` tool preset (23 tools instead of the full 124), and the
 operator keeps the console: **watch, approve, roll back.**
 
 ### The safety model: prevent, pause, recover
@@ -73,7 +73,7 @@ webhooks) are encrypted at rest with XChaCha20-Poly1305.
 On a fresh Ubuntu 22.04/24.04 box (or a WSL2 Ubuntu 24.04 shell):
 
 ```bash
-# 1) Install the checksummed binary + hardened systemd unit (loopback-first).
+# 1) Install the checksummed binary + systemd unit with baseline hardening (loopback-first).
 #    Add CARBON_ADMIN_PASSWORD='<12+ chars>' to initialise headlessly, or finish
 #    the web setup wizard on first boot.
 curl -fsSL https://raw.githubusercontent.com/krishnakrsingh/carbon-panel/main/packaging/install.sh | sudo bash

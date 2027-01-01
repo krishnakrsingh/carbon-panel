@@ -18,6 +18,8 @@ pub fn run_cli() -> Option<i32> {
             let mut user = "admin".to_string();
             let mut password = String::new();
             let mut bind = "127.0.0.1:18080".to_string();
+            let mut password_stdin = false;
+            let mut public_url = String::new();
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -29,12 +31,29 @@ pub fn run_cli() -> Option<i32> {
                         password = args[i + 1].clone();
                         i += 2;
                     }
+                    "--password-stdin" => {
+                        password_stdin = true;
+                        i += 1;
+                    }
                     "--bind" if i + 1 < args.len() => {
                         bind = args[i + 1].clone();
                         i += 2;
                     }
+                    "--public-url" if i + 1 < args.len() => {
+                        public_url = args[i + 1].clone();
+                        i += 2;
+                    }
                     _ => i += 1,
                 }
+            }
+            if password_stdin {
+                use std::io::Read;
+                let mut buf = String::new();
+                if let Err(e) = std::io::stdin().read_to_string(&mut buf) {
+                    eprintln!("error: reading password from stdin: {e}");
+                    return Some(1);
+                }
+                password = buf.trim_end_matches(['\r', '\n']).to_string();
             }
             if let Err(e) = auth::validate_password(&password) {
                 eprintln!("error: --password {e}");
@@ -51,6 +70,14 @@ pub fn run_cli() -> Option<i32> {
                 eprintln!("error: --bind '{bind}' is not a valid host:port address");
                 return Some(1);
             }
+            let parsed_public_url =
+                match crate::features::edge::profile::validate_public_url(&public_url) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("error: --public-url {e}");
+                        return Some(1);
+                    }
+                };
             if auth::is_initialized() {
                 eprintln!(
                     "error: panel is already initialized ({}); refusing to overwrite it with `init` — use `reset-password` to change the admin password",
@@ -60,6 +87,7 @@ pub fn run_cli() -> Option<i32> {
             }
             let mut cfg = auth::default_config(&user, &password);
             cfg.bind = bind;
+            cfg.public_url = parsed_public_url;
             match auth::save_config(&cfg) {
                 Ok(_) => {
                     println!(
@@ -113,11 +141,69 @@ pub fn run_cli() -> Option<i32> {
                 }
             }
         }
+        "set-public-url" => Some(run_set_public_url_cli(&args)),
         "mcp-token" => Some(run_mcp_token_cli(&args)),
         "pair" => Some(run_pair_cli(&args)),
         _ => {
-            eprintln!("Usage: carbon [serve | version | init --user U --password P --bind ADDR | reset-password --password P | mcp-token <create|list|revoke> | pair [--server URL] [--code CODE]]");
+            eprintln!("Usage: carbon [serve | version | init --user U --password P | --password-stdin [--bind ADDR] [--public-url URL] | reset-password --password P | set-public-url --url URL | mcp-token <create|list|revoke> | pair [--server URL] [--code CODE]]");
             Some(1)
+        }
+    }
+}
+
+/// Set or clear the panel's public origin (`public_url`). Used so pairing
+/// commands and MCP endpoints work when the operator browses via an SSH
+/// tunnel or when a reverse proxy does not forward the original host.
+fn run_set_public_url_cli(args: &[String]) -> i32 {
+    let mut url = String::new();
+    let mut i = 2;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--url" if i + 1 < args.len() => {
+                url = args[i + 1].clone();
+                i += 2;
+            }
+            "--clear" => {
+                url.clear();
+                i += 1;
+            }
+            other if !other.starts_with("--") && url.is_empty() => {
+                url = other.to_string();
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    if !auth::is_initialized() {
+        eprintln!("error: panel is not initialized yet; run `carbon init ...` first");
+        return 1;
+    }
+    let parsed = match crate::features::edge::profile::validate_public_url(&url) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return 1;
+        }
+    };
+    let state = auth::AuthState::load_or_default();
+    let mut cfg = state
+        .config
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    cfg.public_url = parsed.clone();
+    match auth::save_config(&cfg) {
+        Ok(()) => {
+            match &parsed {
+                Some(u) => println!("public_url set to {u}"),
+                None => println!("public_url cleared"),
+            }
+            println!("Restart the service if it is already running: sudo systemctl restart carbon");
+            0
+        }
+        Err(e) => {
+            eprintln!("failed to save config: {e}");
+            1
         }
     }
 }
